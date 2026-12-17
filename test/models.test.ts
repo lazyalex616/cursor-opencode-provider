@@ -741,8 +741,8 @@ describe("modelsToConfig (context-tier materialization)", () => {
     })
   })
 
-  it("combines Fast and 1M into a -1m-fast catalog id", () => {
-    const composer: Parameters<typeof modelsToConfig>[0][number] = {
+  function composerWithFastAndLongContext(): Parameters<typeof modelsToConfig>[0][number] {
+    return {
       id: "composer-2.5",
       displayName: "Composer 2.5",
       maxContext: 200_000,
@@ -790,8 +790,10 @@ describe("modelsToConfig (context-tier materialization)", () => {
         },
       ],
     }
+  }
 
-    const config = modelsToConfig([composer])
+  it("combines Fast and 1M into a -1m-fast catalog id", () => {
+    const config = modelsToConfig([composerWithFastAndLongContext()])
     expect(Object.keys(config)).toEqual([
       "composer-2.5",
       "composer-2.5-fast",
@@ -813,56 +815,8 @@ describe("modelsToConfig (context-tier materialization)", () => {
   })
 
   it("avoids collisions with a real model id ending in -1m-fast", () => {
-    const composer: Parameters<typeof modelsToConfig>[0][number] = {
-      id: "composer-2.5",
-      displayName: "Composer 2.5",
-      maxContext: 200_000,
-      maxContextForMaxMode: 1_000_000,
-      variants: [
-        {
-          key: "slow",
-          displayName: "Composer 2.5",
-          isDefaultNonMax: true,
-          isDefaultMax: false,
-          parameterValues: [
-            { id: "fast", value: "false" },
-            { id: "context", value: "200k" },
-          ],
-        },
-        {
-          key: "fast",
-          displayName: "Composer 2.5 Fast",
-          isDefaultNonMax: false,
-          isDefaultMax: false,
-          parameterValues: [
-            { id: "fast", value: "true" },
-            { id: "context", value: "200k" },
-          ],
-        },
-        {
-          key: "long",
-          displayName: "Composer 2.5 1M",
-          isDefaultNonMax: false,
-          isDefaultMax: false,
-          parameterValues: [
-            { id: "fast", value: "false" },
-            { id: "context", value: "1m" },
-          ],
-        },
-        {
-          key: "long-fast",
-          displayName: "Composer 2.5 1M Fast",
-          isDefaultNonMax: false,
-          isDefaultMax: true,
-          parameterValues: [
-            { id: "fast", value: "true" },
-            { id: "context", value: "1m" },
-          ],
-        },
-      ],
-    }
     const config = modelsToConfig([
-      composer,
+      composerWithFastAndLongContext(),
       { id: "composer-2.5-1m-fast", displayName: "Real 1M Fast model", variants: [] },
     ])
     expect(Object.keys(config)).toContain("composer-2.5-1m-2-fast")

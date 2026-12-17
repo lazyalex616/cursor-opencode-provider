@@ -1,12 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import fs from "node:fs"
 import http2 from "node:http2"
-import net from "node:net"
+import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
 import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { cacheHttp2SessionForTests, closeCachedHttp2SessionsForTests } from "../src/transport/connect.js"
 import { sessionManager } from "../src/session.js"
@@ -17,7 +18,6 @@ import { resetConversationPersistenceForTests } from "../src/protocol/conversati
 import { getHostCacheDirOverride, setHostCacheDirOverride } from "../src/context/paths.js"
 
 const ORIGIN = "https://agentn.lifecycle-isolation-test.cursor.sh"
-const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
 
 let server: http2.Http2Server
 let client: http2.ClientHttp2Session
@@ -34,23 +34,16 @@ function frame(payload: Uint8Array, flags = 0): Buffer {
 }
 
 beforeAll(async () => {
-  for (const key of PROXY_KEYS) {
-    savedProxy[key] = process.env[key]
-    delete process.env[key]
-  }
+  suspendProxy(savedProxy)
   server = http2.createServer()
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
     stream.on("error", () => {})
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     let run = 0
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
-        const message = decodeMessage<Record<string, unknown>>("AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }))
-        pending = pending.subarray(5 + length)
+      for (const envelope of receive(chunk)) {
+        const message = decodeMessage<Record<string, unknown>>("AgentClientMessage", decodeFramePayload(envelope))
         if (!message.run_request) {
           if (run === 1) parentWrites.push(Object.keys(message).join(","))
           continue
@@ -73,26 +66,13 @@ beforeAll(async () => {
       }
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address() as net.AddressInfo
-  client = http2.connect(`http://127.0.0.1:${address.port}`)
-  await new Promise<void>((resolve, reject) => {
-    client.once("connect", () => resolve())
-    client.once("error", reject)
-  })
+  await listenLoopback(server)
+  client = connectLoopback(server)
+  await waitForConnect(client)
 })
 
 afterAll(async () => {
-  closeCachedHttp2SessionsForTests()
-  client?.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  for (const key of PROXY_KEYS) {
-    if (savedProxy[key] === undefined) delete process.env[key]
-    else process.env[key] = savedProxy[key]
-  }
+  await closeLoopback(server, client, closeCachedHttp2SessionsForTests, savedProxy)
 })
 
 // `createCursor({ cacheDir })` sets the process-wide host cache root; a later

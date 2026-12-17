@@ -10,6 +10,8 @@ export type ReplayBarrierReason =
   | "non-control-exec"
   | "stateful-interaction"
   | "unknown-or-malformed-frame"
+  /** The turn read more frames than its event log keeps (`src/run-frames.ts`). */
+  | "frame-event-overflow"
 
 /** Host output without execution authority: sending the turn again repeats no side effect. */
 const OUTPUT_ONLY_BARRIERS: ReadonlySet<ReplayBarrierReason> = new Set([
@@ -73,12 +75,13 @@ export function takeAppendedInjection(
  * - `missing-read`: the typed `file_not_found` / `invalid_file` of a read whose target is missing;
  * - `edit-handshake`: the empty read before an edit creates a new file;
  * - `task-attachment`: the placeholder read of a Task's attachment;
+ * - `input-image-copy`: an acknowledged skip of Cursor's own copy of an image already in the Run;
  * - `force-background`: the bare `NOT_FOUND` status refusing Cursor's request to move a call it
  *   already sent to the background. It names no new call and tells the model nothing.
  * `edit-handshake` and `task-attachment` are only complete with their call's host result: the
  * edit's write, the Task.
  */
-export type ProviderAnswer = "terminal-read" | "missing-read" | "edit-handshake" | "task-attachment" | "force-background"
+export type ProviderAnswer = "terminal-read" | "missing-read" | "edit-handshake" | "task-attachment" | "force-background" | "input-image-copy"
 
 const OWNED_ANSWERS: ReadonlySet<ProviderAnswer> = new Set(["edit-handshake", "task-attachment"])
 
@@ -90,7 +93,13 @@ export type ReplaySafetyState = {
    * `callId` is the display call the exec claims. `answer` marks an exec the provider answered
    * itself (`ProviderAnswer`); history holds no result for it.
    */
-  execs?: Array<{ sessionId: string; id: number; callId?: string; answer?: ProviderAnswer }>
+  execs?: Array<{
+    sessionId: string; id: number; callId?: string; answer?: ProviderAnswer
+    /** A strict wire request, independent of the tool name the host remaps it to. */
+    searchField?: string
+    /** Last arrival after the final write and any buffered drain completed. */
+    searchResultAfterFrame?: number
+  }>
   /** Display calls Cursor announced; history holds one only through the host exec that claims it. */
   announcedCalls?: string[]
   /** Only strict inline catalog lookups qualify; spilled catalogs remain barriers. */
@@ -217,20 +226,31 @@ export class AttemptReplaySafety {
     this.mark("display-tool-lifecycle", false)
   }
 
-  recordExec(id: unknown, callId?: string): void {
+  recordExec(id: unknown, callId?: string, payload?: Uint8Array): void {
     const execs = this.state.execs ??= []
-    if (typeof id !== "number" || !Number.isSafeInteger(id)
+    if (execs.length >= 2048 || typeof id !== "number" || !Number.isSafeInteger(id)
       || execs.some(exec => exec.sessionId === this.sessionId && exec.id === id)) {
       this.markHistoryUnsafe(`invalid-or-repeated-exec-id id=${String(id)}`)
       return
     }
-    execs.push({ sessionId: this.sessionId, id, ...(callId ? { callId } : {}) })
+    const searchField = payload && strictSearchField(payload, id)
+    execs.push({ sessionId: this.sessionId, id, ...(callId ? { callId } : {}), ...(searchField ? { searchField } : {}) })
   }
 
   /** The provider answered this exec itself; nothing ran on the host. */
   recordProviderAnswer(id: number, answer: ProviderAnswer): void {
     const exec = this.state.execs?.find(exec => exec.sessionId === this.sessionId && exec.id === id)
     if (exec) exec.answer = answer
+  }
+
+  /** An abort that arrived before delivery can sit in the queue until after it.
+   * Processing time is not evidence that the server had already received a result. */
+  isLateSearchAbort(id: number, arrival: number | undefined): boolean {
+    if (arrival === undefined || this.state.historyRebaseUnsafe) return false
+    const exec = this.state.execs?.find(exec => exec.sessionId === this.sessionId && exec.id === id)
+    if (!exec?.searchField || exec.answer || exec.searchResultAfterFrame === undefined || arrival <= exec.searchResultAfterFrame) return false
+    delete exec.searchResultAfterFrame
+    return true
   }
 
   /**
@@ -296,17 +316,21 @@ export type ReplayToolLifecycle = {
 }
 
 /** Validate the raw oneof and its nested fields; decoding alone drops unknown bytes. */
-function inlineCatalog(topLevel: StrictRawField | undefined, completed: boolean): boolean {
+function lifecycleVariant(topLevel: StrictRawField | undefined, completed: boolean): StrictRawField | undefined {
   const update = nestedFields(topLevel, 1).find(field => field.fn === (completed ? 3 : 2))
   const lifecycle = update?.bytes && readAllFieldsStrict(update.bytes)
   const call = lifecycle && lifecycle.find(field => field.fn === 2)
   const toolFields = call?.bytes && readAllFieldsStrict(call.bytes)
   // Cursor CLI: tool_call_id #57, started_at_ms #59, completed_at_ms #60.
   if (!toolFields || !optionalField(toolFields, 57, 2)
-    || !optionalField(toolFields, 59, 0) || !optionalField(toolFields, 60, 0)) return false
+    || !optionalField(toolFields, 59, 0) || !optionalField(toolFields, 60, 0)) return
   const variants = toolFields.filter(field => ![57, 59, 60].includes(field.fn))
-  if (variants.length !== 1 || variants[0]!.fn !== 44 || variants[0]!.wt !== 2) return false
-  const catalog = variants[0]!.bytes && readAllFieldsStrict(variants[0]!.bytes!)
+  return variants.length === 1 && variants[0]!.wt === 2 ? variants[0] : undefined
+}
+
+function inlineCatalog(variant: StrictRawField, completed: boolean): boolean {
+  if (variant.fn !== 44) return false
+  const catalog = variant.bytes && readAllFieldsStrict(variant.bytes)
   if (!catalog || !catalog.every(field => [1, 2].includes(field.fn) && field.wt === 2)
     || ![1, 2].every(field => optionalField(catalog, field, 2))) return false
   const args = catalog.find(field => field.fn === 1)?.bytes
@@ -347,6 +371,29 @@ function soleField(bytes: Uint8Array | undefined, fn: number): Uint8Array | unde
   return fields?.length === 1 && fields[0]!.fn === fn && fields[0]!.wt === 2 ? fields[0]!.bytes : undefined
 }
 
+/** AgentServerMessage #5 → abort #1 → optional uint32 id #1. Protobuf decoding
+ * drops unknown fields; only an unmixed notification qualifies for fast handling. */
+export function soleExecAbortId(payload: Uint8Array): number | undefined {
+  const fields = onlyFields(soleField(soleField(payload, 5), 1), { 1: 0 })
+  if (!fields) return undefined
+  const id = fields[0]?.varint ?? 0n
+  return id <= 0xffff_ffffn ? Number(id) : undefined
+}
+
+/** Never grant the late-abort exception from a host tool alias alone. */
+export function strictSearchField(payload: Uint8Array, id: number): string | undefined {
+  const fields = onlyFields(soleField(payload, 2), { 1: 0, 5: 2, 15: 2, 19: 2, 49: 2, 50: 2, 55: 0 })
+  if (!fields || (fields.find(f => f.fn === 1)?.varint ?? 0n) !== BigInt(id)) return
+  const calls = fields.filter(f => f.fn === 5 || f.fn === 49 || f.fn === 50)
+  if (calls.length !== 1) return
+  const call = calls[0]!
+  const args = call.fn === 5 ? onlyFields(call.bytes, { 1: 2, 2: 2, 3: 2, 4: 2, 8: 0, 10: 0, 14: 2, 16: 0 })
+    : call.fn === 49 ? onlyFields(call.bytes, { 1: 2, 2: 2, 3: 2, 4: 0, 5: 0, 6: 0, 7: 0 })
+    : onlyFields(call.bytes, { 1: 2, 2: 2, 3: 0 })
+  if (!args) return
+  return call.fn === 5 ? "grep_result" : call.fn === 49 ? "pi_grep_result" : "pi_find_result"
+}
+
 /**
  * An AwaitShell Cursor ran itself whose result tells the model nothing host history lacks, from the
  * raw lifecycle bytes: a wait on a task that timed out with the task still running, or a sleep (no
@@ -356,17 +403,10 @@ function soleField(bytes: Uint8Array | undefined, fn: number): Uint8Array | unde
  * something history lacks, so they stay unaccounted for.
  */
 function cursorWait(
-  topLevel: StrictRawField | undefined, completed: boolean,
+  variant: StrictRawField, completed: boolean,
 ): Pick<ReplayToolLifecycle, "waitArgs" | "finalWaitArgs"> | undefined {
-  const update = nestedFields(topLevel, 1).find(field => field.fn === (completed ? 3 : 2))
-  const lifecycle = update?.bytes && readAllFieldsStrict(update.bytes)
-  const call = lifecycle && lifecycle.find(field => field.fn === 2)
-  const toolFields = call?.bytes && readAllFieldsStrict(call.bytes)
-  if (!toolFields || !optionalField(toolFields, 57, 2)
-    || !optionalField(toolFields, 59, 0) || !optionalField(toolFields, 60, 0)) return
-  const variants = toolFields.filter(field => ![57, 59, 60].includes(field.fn))
-  if (variants.length !== 1 || variants[0]!.fn !== 42 || variants[0]!.wt !== 2) return
-  const wait = onlyFields(variants[0]!.bytes, { 1: 2, 2: 2 })
+  if (variant.fn !== 42) return
+  const wait = onlyFields(variant.bytes, { 1: 2, 2: 2 })
   const args = onlyFields(wait?.find(field => field.fn === 1)?.bytes, AWAIT_ARGS)
   if (!wait || !args) return
   const task = args.find(field => field.fn === 1)?.bytes
@@ -590,8 +630,9 @@ export function describeFrameLayout(payload: Uint8Array, depth = 3): string {
 export function analyzeReplayFrame(
   payload: Uint8Array,
   decoded: DecodedReplayFrame,
+  fields: readonly StrictRawField[] | undefined = readAllFieldsStrict(payload),
 ): ReplayFrameAnalysis {
-  const allTopLevel = readAllFieldsStrict(payload) ?? []
+  const allTopLevel = fields ?? []
   const ttftValid = optionalField(allTopLevel, SERVER_MESSAGE_TTFT, 2)
   const topLevelFields = allTopLevel.filter((field) => field.fn !== SERVER_MESSAGE_TTFT)
   const topLevel = ttftValid && topLevelFields.length === 1 ? topLevelFields[0] : undefined
@@ -609,8 +650,9 @@ export function analyzeReplayFrame(
   const completed = decoded.interactionUpdate?.tool_call_completed as Record<string, unknown> | undefined
   if (started || completed) {
     const callId = (started ?? completed)?.call_id
-    const catalog = !malformed && inlineCatalog(topLevel, !!completed)
-    const wait = !malformed && !catalog ? cursorWait(topLevel, !!completed) : undefined
+    const variant = malformed ? undefined : lifecycleVariant(topLevel, !!completed)
+    const catalog = variant && inlineCatalog(variant, !!completed)
+    const wait = variant && cursorWait(variant, !!completed)
     return {
       barrier: "display-tool-lifecycle",
       ...(!malformed && typeof callId === "string" && callId.length > 0

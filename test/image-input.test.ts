@@ -9,6 +9,17 @@ import {
 } from "../src/image-input.js"
 
 describe("tool-result images", () => {
+  it("sends paired hosted media once and skips media already held by the checkpoint", async () => {
+    const call = { type: "tool-call", toolCallId: "a", toolName: "image", providerExecuted: true }
+    const result = { type: "tool-result", toolCallId: "a", toolName: "image", output: { type: "content", value: [
+      { type: "image-data", mediaType: "image/png", data: "AQID" },
+    ] } }
+    const history = [{ role: "assistant", content: [call, result] }]
+    const first = await extractCursorHistoryImages(history)
+    expect(first.images).toHaveLength(1)
+    expect((await extractCursorHistoryImages(history, { seenHashes: new Set(first.hashes) })).images).toHaveLength(0)
+    expect((await extractCursorHistoryImages([{ role: "assistant", content: [result] }])).images).toHaveLength(0)
+  })
   it("accepts AI SDK image-url parts with no mediaType", async () => {
     const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     const part = { type: "image-url", url: `data:image/png;base64,${Buffer.from(bytes).toString("base64")}` }
@@ -100,6 +111,21 @@ describe("tool-result images", () => {
     })
     expect(next.images).toEqual([])
     expect(next.duplicateCount).toBe(1)
+  })
+
+  it("tags each sent hash as this turn's attachment, tool media or earlier history", async () => {
+    const earlier = { role: "user", content: [{ type: "file", mediaType: "image/png", data: "BAUG" }] }
+    const attached = { role: "user", content: [{ type: "text", text: "look" }, { type: "file", mediaType: "image/png", data: "AQID" }] }
+    const turn = await extractCursorPromptImages([earlier, attached], attached)
+    expect(turn.images.map(image => [...image.data])).toEqual([[1, 2, 3], [4, 5, 6]])
+    expect(turn.sources).toEqual(["user-turn", "history"])
+    const caption = { role: "user", content: [
+      { type: "text", text: "Attached media from tool result:" },
+      { type: "file", mediaType: "image/png", url: "data:image/png;base64,AQID" },
+    ] }
+    expect((await extractCursorPromptImages([earlier, caption], caption)).sources).toEqual(["tool-result", "history"])
+    const bare = { role: "user", content: [{ type: "text", text: "nothing attached" }] }
+    expect(await extractCursorPromptImages([bare], bare)).not.toHaveProperty("sources")
   })
 
   it("deduplicates multiple detached caption parts in a recovery Run", async () => {

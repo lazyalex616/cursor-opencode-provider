@@ -1,16 +1,21 @@
-# cursor-opencode-provider
+# cursor-for-opencode
+
+> **`0.10.1` is the `refined` branch's own version.** This fork builds on
+> [oakimov/cursor-opencode-provider at `46b9ed15`](https://github.com/oakimov/cursor-opencode-provider/tree/46b9ed15e5ad940ae1978d76f951652e3ed84e18)
+> by Oleksiy Akimov under the [MIT license](LICENSE). Build it from source;
+> this branch does not publish to npm. See the [changelog](CHANGELOG.md).
 
 Use [Cursor](https://cursor.com) subscription models from [OpenCode](https://opencode.ai) by speaking Cursor's Connect-RPC agent protocol.
 
 AI SDK `LanguageModelV3` provider plus an OpenCode plugin for auth and model discovery. Runs encode/decode Cursor's protobuf agent protocol over HTTP/2 — not a generic chat-completions API.
 
-> **OpenCode 1.x / 2.x natively**, and unchanged through [OCP](https://github.com/oakimov/opencode-plugin-compat) on Kilo Code, MiMo Code, pi, oh-my-pi, and DeepSeek Harness. See [Coding-agent compatibility](#coding-agent-compatibility).
->
-> **Status:** Auth, discovery, streaming, and tools work end-to-end. See [Known limitations](#known-limitations).
+See [Known limitations](#known-limitations) and the host guides below.
 
 ## Coding-agent compatibility
 
-One package. Other hosts adapt through [OCP](https://github.com/oakimov/opencode-plugin-compat) — no provider fork.
+OpenCode loads the local build directly. The other hosts below use upstream
+[OCP](https://github.com/oakimov/opencode-plugin-compat) adapters. Their guides
+describe upstream installations; compatibility with this branch is unverified.
 
 | Coding agent | How this package runs |
 |---|---|
@@ -34,7 +39,7 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 - Tools from the advertised OpenCode catalog (Task → `task` / `subagent`; OCP translates other host vocabularies)
 - Native Cursor compaction (`summarize_action`) for Cursor models; image input only where live probes recorded a positive result
 - Reasoning deltas, plan/todo display bridges, and priced Fast / long-context catalog entries
-- OpenCode 2.x: Cursor plan usage (lanes, pace, reset, 7-day spend, extra usage) in the TUI sidebar and prompt footer, as a desktop app composer pill, and as the `cursor.usage` RPC ([guide](docs/opencode-2.md#usage-limits))
+- OpenCode 2.x: remaining Cursor allowance in the TUI sidebar and prompt footer. *Toggle Cursor usage details* adds lane cards, pace, reset and the 7-day cost grid ([guide](docs/opencode-2.md#usage-limits)).
 
 ## Requirements
 
@@ -47,34 +52,40 @@ Host guides: [OpenCode clones](https://github.com/oakimov/opencode-plugin-compat
 | Host | Guide |
 |------|--------|
 | **OpenCode 1.x** | [docs/opencode-1.md](docs/opencode-1.md) — classic `plugin`, optional 1.18 `plugin/v2` |
-| **OpenCode 2.x** | [docs/opencode-2.md](docs/opencode-2.md) — package name in `plugins`, no subpath |
+| **OpenCode 2.x** | [docs/opencode-2.md](docs/opencode-2.md) — local plugin directory in `plugins` |
 | **Other agents** | [Coding-agent compatibility](#coding-agent-compatibility) |
 
 Do not load the 1.x and 2.x entrypoints in the same host.
+
+This branch does not publish to npm. Never put its package name, or the upstream
+`cursor-opencode-provider`, in a `plugin` / `plugins` list: the host would
+install whatever npm holds under that name. Build a clone and load its files:
+
+```bash
+git clone --branch refined --single-branch https://github.com/lazyalex616/cursor-opencode-provider.git cursor-for-opencode
+cd cursor-for-opencode
+bun install --frozen-lockfile
+bun run build
+```
 
 OpenCode 1.x (`~/.config/opencode/opencode.json`):
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["cursor-opencode-provider"]
+  "plugin": ["file:///absolute/path/to/cursor-for-opencode/dist/plugin.js"]
 }
 ```
 
-OpenCode 2.x (prefer a dedicated `OPENCODE_CONFIG_DIR`):
+OpenCode 2.x loads the built checkout by absolute directory path. Replace the example with the root containing `package.json` and `dist/`. A [wrapper](docs/opencode-2.md#config-isolation) is optional.
 
 ```json
 {
-  "plugins": ["cursor-opencode-provider@latest"]
+  "plugins": ["/absolute/path/to/cursor-for-opencode"]
 }
 ```
 
-```bash
-npm install cursor-opencode-provider   # or: bun add cursor-opencode-provider
-# pin if desired: cursor-opencode-provider@0.10.0
-```
-
-From source: `git clone … && bun install && bun run build`. Local clones, `plugin/v2`, and leftover `providers.cursor` cleanup are in the host guides.
+The upstream package registers the same provider and plugin ids; load one of the two, not both. `plugin/v2` and leftover `providers.cursor` cleanup are in the host guides.
 
 ## OpenCode setup
 
@@ -127,9 +138,41 @@ Context limits prefer live `AvailableModels`, then the generated Cursor docs tab
 
 #### Image input and Max mode
 
-Image input is advertised only for models with a positive probe in [`src/image-input-data.ts`](src/image-input-data.ts). Probe with `bun run generate:images`; check coverage with `bun run generate:images:check`. Attachments go through Cursor's selected-images path; generated / copied images save via `cursor_image_save` under host write permissions.
+Image input is advertised only for models with a positive probe in [`src/image-input-data.ts`](src/image-input-data.ts). Probe with `bun run generate:images`; check coverage with `bun run generate:images:check`. Input images travel as bytes; [saving a file](#saving-cursor-images) is separate.
 
 Max mode follows Cursor's variant markers (including `*-1m` and other max tiers) or `providerOptions.cursor.maxMode`. There is no separate Max Mode chrome in OpenCode.
+
+#### Saving Cursor images
+
+Pasting an image, reading one or switching to Cursor with images in history does
+not normally create another file. Cursor may ask the client to copy those bytes
+into its cache. This build answers a copy of this turn's attachment without
+saving it only when it names a file directly in the project's cache `assets/`
+directory, with no tool call or generation in progress. A copy of an image from
+an earlier turn, and any binary write whose origin or target cannot be verified,
+is refused without saving. The model can still see the image, but a local cache
+path is not guaranteed; a later read of a skipped copy's path returns the
+attachment itself while its bytes are still held, otherwise it fails and points
+to the attachment. To save copies of this turn's attachments, pass
+`copyInputImages: true` to `createCursor`. Plan mode and session edit
+restrictions still take precedence.
+
+Generated outputs and explicit writes still go through the permission-gated
+`cursor_image_save` bridge. It accepts a single-use image id, not a path or
+content from the model, and only this provider's saver, in the session that
+staged the image, can commit it. A save never overwrites: a name that holds other
+bytes, a link or a directory moves to `<name>-<hash12>[-<n>]<ext>`, permission is
+asked again for that path, and Cursor is told the path actually written. Bytes
+that are not a PNG, JPEG, GIF or WebP image are refused. Staging is limited to
+50 MiB per image, 400 MiB total.
+
+#### Tool discovery
+
+The conversation keeps a stable prefix of tool names. Each request, including
+a tool continuation, independently supplies the available definitions for
+discovery and execution. A disabled or empty catalog returns no tools. A new
+definition under an old name takes effect immediately. OpenCode controls which
+tools appear directly and which remain inside Code Mode `execute`.
 
 #### Compaction
 
@@ -137,19 +180,34 @@ On a Cursor model, OpenCode compaction uses Cursor's own `summarize_action`. Mid
 
 A history import follows the provider's Run retry policy. Its reply is discarded.
 
+When switching to Cursor without a usable checkpoint, the provider includes
+completed tools and failures as host observations, including results paired
+with provider-executed calls inside an assistant message. It keeps text and
+image attachments separate and excludes typed reasoning and signatures.
+These observations are history only. The current user request stays separate.
+
+A tool withdrawn by Cursor has an unknown outcome. Rebuilding history keeps
+the withdrawal and excludes any late output from that call. The provider
+retains up to 256 withdrawals per session; after overflow, other Cursor tool
+results in a rebuild are marked unconfirmed. Only a single, strictly matched
+search cancellation received after the complete reply has drained can be
+ignored. A cancellation during delivery still blocks automatic history replay.
+
 ### Progress notes
 
-On OpenCode 1.x and 2.x, a progress note appears as ordinary assistant text
-even with reasoning hidden. This works across models. Cursor can mark a note
-only at the end of a thinking block, so on tool-enabled turns thinking appears
-one block at a time. An explicit `narration: false` keeps the block in reasoning.
+OpenCode starts timing each thinking block at its first nonempty delta. The
+provider ends it on completion or the next boundary, such as text or a tool.
+This measures local event delivery. Network buffering and queued frames can
+make the displayed time differ from the model's own duration.
 
-When the marker is absent, the provider infers a note only from a pair of
-completed, nonempty default-style blocks just before a tool, question, answer
-or turn end. The second can still be a reasoning summary. Other unmarked
-styles and incomplete blocks stay in reasoning. Tool-free titles and summaries
-never promote thinking. As with other text, a visible note can enter assistant
-history when a conversation is rebuilt.
+On tool-enabled turns the provider holds the content until classification.
+Only an explicit `narration: true` makes a block visible as assistant text.
+Missing, false, malformed and incomplete markers leave it in reasoning. A
+marked note closes an empty, metadata-free timing span before its text appears.
+Both terminal interfaces hide that span. Ordinary assistant text, including
+explanations before questions, stays visible independently of the marker.
+Tool-free titles and summaries never promote thinking. Visible notes can enter
+assistant history when a conversation is rebuilt.
 
 ### apply_patch / patch on GPT models
 
@@ -164,7 +222,8 @@ See [OpenCode 1.x](docs/opencode-1.md) and [OpenCode 2.x](docs/opencode-2.md).
 ## Programmatic usage
 
 ```ts
-import { createCursor } from "cursor-opencode-provider"
+// From a module at the root of the built checkout:
+import { createCursor } from "./dist/index.js"
 
 const cursor = createCursor({
   name: "cursor",
@@ -198,8 +257,7 @@ Shell results, terminal files, and `agent-tools/` spills are covered in [OpenCod
 | `CURSOR_PROVIDER_DEBUG_ROTATE_BACKUPS` | Archives to keep (1–100, default 5) |
 | `CURSOR_PROVIDER_CACHE_TTL_MS` | Snapshot retention ms (default `86400000`). Same value in every process that shares the cache |
 | `CURSOR_AGENT_TRANSCRIPTS_FOLDER` | Existing directory advertised as past-chat transcripts; frozen per conversation |
-| `CURSOR_OPENCODE2_DEV_ENTRY` | Absolute built entry for local 2.x (`aisdk:file://…`); set before `opencode2 service start` |
-| `CURSOR_OPENCODE2_USE_LOCAL_DIST` | Local 2.x build publishes its `dist/index.js` unless `0`; `DEV_ENTRY` wins |
+| `CURSOR_OPENCODE2_DEV_ENTRY` | Absolute built entry for 2.x (`aisdk:file://…`), instead of the plugin's own `dist/index.js`; set before `opencode2 service start` |
 | `CURSOR_OPENCODE2_TODOS` | `1` / `true` registers in-memory 2.x `todowrite` / `todoread` |
 | `XDG_CACHE_HOME` / `XDG_DATA_HOME` | Native OpenCode cache / auth roots when no bridge or `cacheDir` |
 
@@ -208,19 +266,19 @@ Shell results, terminal files, and `agent-tools/` spills are covered in [OpenCod
 Docs index: [docs/README.md](docs/README.md). Review harness: [docs/review-harness.md](docs/review-harness.md). Architecture and release gates: [AGENTS.md](AGENTS.md).
 
 ```bash
-bun install
+bun install --frozen-lockfile
 bun run build
 bun run typecheck
+bun run test:package        # build and check all 12 local export paths
 bun test
 bun run test:node-http2
-bun run live-test           # needs CURSOR_API_KEY
-bun run generate:pricing && bun run check:pricing
-bun run generate:images     # live image probes; :check for coverage
 ```
+
+`live-test`, `generate:pricing` and `generate:images` contact external services. Image probes invoke models and can incur charges. None is required for a local build.
 
 Cross-platform harness: `python3 -B scripts/test-harness.py` (`--diagnose` for prerequisites).
 
-**HARD STOP before a version bump or `v*` tag:** in the same session, `generate:pricing` + `check:pricing` (map new display names, commit pricing data), `generate:images` (commit `image-input-data.ts`), finalize [`CHANGELOG.md`](CHANGELOG.md), **then** bump `package.json` / tag. Publish CI regenerates rates as a backstop only.
+`refined` has no npm release workflow. `private: true` and a failing `prepublishOnly` guard the local build. For a clean build use a fresh checkout; `tsc` leaves obsolete files in an existing `dist/`.
 
 ## Architecture
 
@@ -228,9 +286,14 @@ Cross-platform harness: `python3 -B scripts/test-harness.py` (`--diagnose` for p
 OpenCode
   └── CursorPlugin (auth, model cache)
         └── createCursor() → LanguageModelV3
-              ├── session / activity   held Run + exec bridge
-              ├── protocol/            protobuf, tools, thinking
-              └── transport/           Connect-RPC HTTP/2
+              ├── prompt-history / turn-tools   history and current capabilities
+              ├── session / activity            held Run and leases
+              ├── run-frames / run-exec         ordered input and exec admission
+              ├── run-interaction / narration   host calls and display boundaries
+              ├── run-finish                    step settlement and follow-ups
+              ├── run-recovery / run-cancellation
+              ├── protocol/                     protobuf and persistence
+              └── transport/                    Connect-RPC HTTP/2
 ```
 
 Module ownership and invariants live in [AGENTS.md](AGENTS.md). Cache / token / billing log reading: [docs/cache-log-runbook.md](docs/cache-log-runbook.md).
@@ -242,10 +305,9 @@ Module ownership and invariants live in [AGENTS.md](AGENTS.md). Cache / token / 
 | `.` | `createCursor`, classic plugin |
 | `./plugin` | Classic OpenCode 1.x plugin |
 | `./plugin/v2` | OpenCode 1.18 v2 (load beside classic) |
-| `./plugin/opencode2` / `./server` | OpenCode 2.x plugin. An npm install loads `./server`, which also re-exports classic for the 1.18 loader |
+| `./plugin/opencode2` / `./server` | OpenCode 2.x plugin. A host loading the package directory resolves `./server`, which also re-exports classic for the 1.18 loader |
 | `./tui` | OpenCode 2.x TUI plugin: Cursor usage in the sidebar and prompt footer |
 | `./rpc` | `cursorUsageRpc` definition for `client.rpc(...)` callers |
-| `./gui-experimental` | OpenCode 2.x desktop app plugin (experimental host API): Cursor usage as a composer pill |
 | `./errors`, `./models`, `./pricing`, `./auth`, `./image-save` | Subpath APIs |
 
 ## Troubleshooting
@@ -255,7 +317,7 @@ Module ownership and invariants live in [AGENTS.md](AGENTS.md). Cache / token / 
 | Disconnects / sleep-wake | `CURSOR_PROVIDER_RECOVERY_DEBUG=1`; search `recovery:` by `hostSessionId` |
 | Auth / 401 mid-session | Browser sessions renew via `/oauth/token`; API keys re-exchange near JWT expiry. Sign in again if the session or key was rejected |
 | Content refusal that looks like auth | A model-provider content refusal can reuse Cursor's unauthenticated/login shape. It is reported as refused (OpenCode 2: content-filter), final, with no token renewal — do not re-authenticate for that message |
-| Local 2.x loads npm package | Rebuild, load the worktree plugin (not `node_modules`), unset `CURSOR_OPENCODE2_USE_LOCAL_DIST`, restart; or set `CURSOR_OPENCODE2_DEV_ENTRY` |
+| 2.x publishes `…/cursor-for-opencode-unverified-entry.js` | The plugin's build is not verified, so the host's fallback fails instead of installing from npm. Rebuild so `dist/index.js` exists, keep its `package.json` (`cursor-for-opencode`, root entry `dist/index.js`), restart; or set `CURSOR_OPENCODE2_DEV_ENTRY` |
 | Silent HTTP 200 | Need `turn_ended` / trailers; enable `CURSOR_PROVIDER_DEBUG=1` |
 | Wire dumps | `CURSOR_PROVIDER_DEBUG=1` or `2`; optional `CURSOR_PROVIDER_DEBUG_FILE` |
 
@@ -265,6 +327,7 @@ Trust model and reporting: [SECURITY.md](SECURITY.md). Disclaimer: [DISCLAIMER.m
 
 ## Known limitations
 
+- Only validated edit requests open a tool row. Failed or unfinished edits that never reached the host appear as notices. Switching providers projects matching old Cursor display rows as text in the outgoing request only.
 - Progress-only fragments may get one follow-up Run so the model can call a tool or finish; opt out with `CURSOR_PROGRESS_CONTINUATION=0`
 - Title / compaction helper turns (`allowTools=false`) do not continue that way
 - Auto stays unpriced when billing can vary by route; priced catalog rows use Cursor's published rates (including Fast and long-context)

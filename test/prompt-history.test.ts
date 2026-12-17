@@ -295,11 +295,16 @@ describe("buildOpenCodeInteractionGuidance", () => {
     expect(executeOnly).not.toContain("call OpenCode `shell`")
     expect(executeOnly).not.toContain("call OpenCode `bash`")
     expect(executeOnly).toContain("host Code Mode catalog")
+    expect(executeOnly).toContain("GetDynamicTools")
+    expect(executeOnly).toContain('"namespace":"opencode","toolName":"execute"')
+    expect(executeOnly).toContain('"arguments":{"code":')
+    expect(executeOnly).toContain("return search(")
 
     const withoutExecute = buildOpenCodeInteractionGuidance([
       { name: "shell" },
     ], false, "/workspace/project")
     expect(withoutExecute).not.toContain("host Code Mode catalog")
+    expect(withoutExecute).not.toContain('"toolName":"execute"')
   })
 
   it("prefers edit and write over shell file mutation", () => {
@@ -415,6 +420,28 @@ describe("buildOpenCodeInteractionGuidance", () => {
 })
 
 describe("extractPromptHistory", () => {
+  it("seeds hosted observations once in order without private reasoning, signatures or the live request", () => {
+    const call = { type: "tool-call", toolCallId: "lookup", toolName: "lookup", providerExecuted: true, input: {} }
+    const result = { type: "tool-result", toolCallId: "lookup", toolName: "lookup", output: { type: "text", value: "verified" } }
+    const history = extractPromptHistory([
+      { role: "assistant", content: [{ type: "text", text: "Before" }, call,
+        { type: "reasoning", text: "private", providerOptions: { other: { signature: "secret-signature" } } },
+        result, { type: "text", text: "After" }] },
+      { role: "tool", content: [result] }, { role: "user", content: [{ type: "text", text: "live" }] },
+    ] as LanguageModelV3CallOptions["prompt"], { toolResults: "all" })
+    expect(history).toEqual([{ role: "assistant", content: "Before" },
+      { role: "user", content: 'OpenCode host observation {"source":"opencode-tool","tool":"lookup","callId":"lookup","status":"completed"}:\nverified' },
+      { role: "assistant", content: "After" }])
+  })
+
+  it("keeps a hosted error as an observation, excluding orphan results and hidden blocks", () => {
+    const history = extractPromptHistory([{ role: "assistant", content: [
+      { type: "tool-call", toolCallId: "a", toolName: "web", providerExecuted: true, input: {} },
+      { type: "tool-result", toolName: "web", toolCallId: "b", output: { type: "text", value: "orphan" } },
+      { type: "tool-result", toolName: "web", toolCallId: "a", output: { type: "error-text", value: "interrupted" } },
+    ] }] as LanguageModelV3CallOptions["prompt"], { toolResults: "all" })
+    expect(history).toEqual([{ role: "user", content: 'OpenCode host observation {"source":"opencode-tool","tool":"web","callId":"a","status":"error"}:\ninterrupted' }])
+  })
   it("keeps prior turns without system messages and drops the trailing live user message", () => {
     const history = extractPromptHistory([
       { role: "system", content: "Be brief." },

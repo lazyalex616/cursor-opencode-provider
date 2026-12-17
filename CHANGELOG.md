@@ -2,8 +2,25 @@
 
 ## [Unreleased]
 
+## [0.10.1]
+
+`refined` uses its own version for local builds of `cursor-for-opencode`.
+This version is based on upstream [46b9ed15](https://github.com/oakimov/cursor-opencode-provider/tree/46b9ed15e5ad940ae1978d76f951652e3ed84e18)
+and includes the upstream fixes pending at that commit. This fork does not publish to npm.
+
+### Breaking Changes
+
+- Build `cursor-for-opencode` from the `refined` branch and load its local directory. The fork keeps the `cursor` provider, `cursor.provider` plugin and `cursor.usage` RPC. The experimental desktop widget and its export are removed.
+
+### Changed
+
+- Input images stay in the conversation. Enable `copyInputImages` for automatic copies. Generated images and explicit file saves still require host permission.
+- The TUI sidebar and footer use the total remaining allowance or the tightest lane. Toggle details for individual cards and spending. The local AI SDK entry and process-wide state are isolated from the upstream package.
+
 ### Fixed
 
+- Keep tool permissions, prompt history and recovery consistent across model switches, cancellations and repeated plugin setup. Keep internal tool and request metadata out of other providers' requests.
+- Check image bytes, ownership and save receipts. Keep distinct files on name collisions and report successful writes only after confirmation.
 - OpenCode 2.x usage view shows the allowance of Enterprise and team members for whom Cursor's usage service reports no plan usage, read from the Cursor dashboard's usage summary for the account's team: the member's own allowance as Total, otherwise the team's pooled allowance as Team, with on-demand usage and the dashboard's billing cycle. An empty billing cycle no longer sets a wrong reset ([#272](https://github.com/oakimov/cursor-opencode-provider/issues/272), [@lazyalex616](https://github.com/lazyalex616)).
 - OpenCode 2.x keeps usage separate across accounts on case-insensitive filesystems and retains service data when the dashboard URL is invalid.
 - Keep native edits small on CRLF files and avoid wrong-line replacements on repeated or mixed-ending lines. Handle a leading UTF-8 BOM and single blank lines ([#280](https://github.com/oakimov/cursor-opencode-provider/issues/280), [#281](https://github.com/oakimov/cursor-opencode-provider/pull/281), [@lazyalex616](https://github.com/lazyalex616)).

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } fro
 import http2 from "node:http2"
 import net from "node:net"
 import tls from "node:tls"
+import { startTunnelProxy } from "./tunnel-proxy.js"
 import { CursorProviderError } from "../src/errors.js"
 import { decodeFramePayload, encodeFrame, streamFrames } from "../src/protocol/framing.js"
 import { resetClientVersionCache } from "../src/protocol/client-version.js"
@@ -150,39 +151,6 @@ async function startFakeCursor() {
       dropAll()
       await new Promise((resolve) => proxy.close(resolve))
       for (const session of serverSessions.keys()) session.destroy()
-      await new Promise((resolve) => server.close(resolve))
-    },
-  }
-}
-
-/** An HTTPS_PROXY CONNECT tunnel to the fake Cursor; TLS over the tunnel is a pass-through. */
-async function startTunnelProxy(cursorPort: number) {
-  const requests: string[] = []
-  const sockets = new Set<net.Socket>()
-  const server = net.createServer((client) => {
-    sockets.add(client)
-    client.on("error", () => {})
-    client.once("data", (head) => {
-      requests.push(head.toString("utf8"))
-      const upstream = net.connect(cursorPort, "127.0.0.1", () => {
-        client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
-        client.pipe(upstream).pipe(client)
-      })
-      sockets.add(upstream)
-      upstream.on("error", () => {})
-    })
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  ;(tls as { connect: unknown }).connect = ({ socket }: { socket: net.Socket }) => {
-    setImmediate(() => socket.emit("secureConnect"))
-    return socket
-  }
-  return {
-    port: (server.address() as net.AddressInfo).port,
-    requests,
-    async close() {
-      ;(tls as { connect: unknown }).connect = realTlsConnect
-      for (const socket of sockets) socket.destroy()
       await new Promise((resolve) => server.close(resolve))
     },
   }

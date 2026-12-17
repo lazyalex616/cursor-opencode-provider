@@ -1,4 +1,5 @@
 import { processShared } from "./process-shared.js"
+import { stringOrEmpty as text } from "./values.js"
 
 /** A host tool may keep its Run open this long from its own start. */
 export const RUNNING_TOOL_CAP_MS = 4 * 60 * 60 * 1_000
@@ -257,7 +258,6 @@ export function applyHostPromptEvent(
   payload: unknown,
 ): void {
   const data = payload && typeof payload === "object" ? payload as Record<string, unknown> : {}
-  const text = (value: unknown) => typeof value === "string" ? value : ""
   switch (type) {
     case "permission.asked":
     case "permission.updated":
@@ -292,7 +292,6 @@ export function applyHostToolEvent(
   payload: unknown,
 ): void {
   const data = payload && typeof payload === "object" ? payload as Record<string, unknown> : {}
-  const text = (value: unknown) => typeof value === "string" ? value : ""
   if (type === "message.part.updated") {
     const part = data.part && typeof data.part === "object" ? data.part as Record<string, unknown> : undefined
     if (!part || part.type !== "tool") return

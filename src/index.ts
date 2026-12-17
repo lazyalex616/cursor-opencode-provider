@@ -35,6 +35,8 @@ export type CreateCursorOptions = {
   headers?: Record<string, string>
   /** Opt in to telemetry on the GetServerConfig endpoint lookup. Defaults to false. */
   telemetryEnabled?: boolean
+  /** Also save Cursor's automatic copies of input images in cache assets. Off by default. */
+  copyInputImages?: boolean
   /** OpenCode project / worktree directory for request_context collectors. */
   workspaceRoot?: string
   /**
@@ -61,10 +63,10 @@ export default CursorPlugin
 
 // Keep root runtime exports plugin-safe. OpenCode's legacy plugin loader
 // treats package-root exports as potential plugins, so extra public runtime
-// APIs belong on subpaths such as "cursor-opencode-provider/errors".
+// APIs belong on subpaths such as "cursor-for-opencode/errors".
 //
 // CursorPluginV2 is NOT re-exported here — see plugin-v2.ts.
 // OpenCode's legacy plugin loader (getLegacyPlugins) iterates all exports
 // and calls getServerPlugin on each; the v2 define() return is not a
 // function, causing "Plugin export is not a function". Load it via
-// the separate "cursor-opencode-provider/plugin/v2" export path.
+// the separate "cursor-for-opencode/plugin/v2" export path.

@@ -14,6 +14,7 @@ import { resetConversationBindingsForTests } from "../src/protocol/conversation-
 import { resetConversationPersistenceForTests } from "../src/protocol/conversation-persistence.js"
 import { resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { sessionManager } from "../src/session.js"
 import { CURSOR_DROPPED_VARIANT_OPTION, MODEL_CACHE_SCHEMA_VERSION } from "../src/shared.js"
@@ -43,16 +44,12 @@ beforeAll(async () => {
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
     stream.on("error", () => {})
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
+      for (const envelope of receive(chunk)) {
         const message = decodeMessage<{ run_request?: typeof requests[number] }>(
-          "AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }),
+          "AgentClientMessage", decodeFramePayload(envelope),
         )
-        pending = pending.subarray(5 + length)
         if (!message.run_request) continue
         requests.push(message.run_request)
         stream.write(frame(encodeMessage("AgentServerMessage", {

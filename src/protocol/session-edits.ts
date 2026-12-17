@@ -6,6 +6,8 @@
  * approving a plan cannot mean implementation is now permitted.
  */
 
+import { asRecord, rememberBounded } from "../values.js"
+
 /** Shared refusal clause for a mutation the session or this turn still forbids. */
 export const SHELL_NOT_FOR_FILE_WRITES = "Do not create or change files through the shell."
 
@@ -14,12 +16,6 @@ export const SESSION_PERMISSIONS_UNAVAILABLE_REASON =
   + "End this turn without implementing or writing files through the shell. Retry on a new user message."
 
 const FILE_MUTATION_TOOLS = new Set(["edit", "write", "apply_patch", "patch"])
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined
-}
 
 /** OpenCode wildcard match: `*` and `?` in the rule, anchored to the whole input. */
 function wildcardMatch(input: string, pattern: string): boolean {
@@ -138,12 +134,8 @@ export function restoreSessionEditsDenySent(conversationId: string, denySent: bo
 }
 
 function setEditGuidance(conversationId: string, state: { last?: boolean; denySent: boolean }): void {
-  editGuidanceByConversation.delete(conversationId)
-  editGuidanceByConversation.set(conversationId, state)
   // An evicted conversation safely restates its current state on checkpoint reuse.
-  if (editGuidanceByConversation.size > MAX_EDIT_GUIDANCE_CONVERSATIONS) {
-    editGuidanceByConversation.delete(editGuidanceByConversation.keys().next().value!)
-  }
+  rememberBounded(editGuidanceByConversation, conversationId, state, MAX_EDIT_GUIDANCE_CONVERSATIONS)
 }
 
 export function resetSessionEditsGuidanceForTests(): void {

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, mock, setSystemTime } from "bun:test"
+import { cursorUsageRpc } from "../src/opencode2/usage-rpc.js"
 import type { UsageState } from "../src/usage-cache.js"
 import { localDay, USAGE_SNAPSHOT_VERSION } from "../src/usage-limits.js"
 import { solidJsStub } from "./solid-js-stub.js"
@@ -15,6 +16,7 @@ mock.module("@opentui/solid", () => ({
 mock.module("solid-js", () => solidJsStub)
 
 const { default: plugin, USAGE_SETTINGS_KEY } = await import("../src/tui/index.js")
+const { USAGE_CLOCK_MS, USAGE_POLL_MS } = await import("../src/usage-feed.js")
 
 function value(input: unknown): unknown {
   let current = input
@@ -58,21 +60,27 @@ function host(options: { get?: () => Promise<unknown>; provider?: string } = {})
   const slots = new Map<string, (input: Record<string, unknown>) => unknown>()
   let layer: (() => { commands: readonly { id: string; title: string; run: () => void }[] }) | undefined
   let changed: ((event: { data?: unknown }) => void) | undefined
+  const definitions: unknown[] = []
+  const subscriptions: string[] = []
   const disposed: string[] = []
   const ctx = {
     client: {
-      rpc: () => ({
-        get: async (input: unknown) => {
-          calls.push(input)
-          return options.get ? options.get() : state
-        },
-        events: {
-          on: (_name: string, handler: (event: { data?: unknown }) => void) => {
-            changed = handler
-            return () => { disposed.push("events") }
+      rpc: (definition: unknown) => {
+        definitions.push(definition)
+        return {
+          get: async (input: unknown) => {
+            calls.push(input)
+            return options.get ? options.get() : state
           },
-        },
-      }),
+          events: {
+            on: (name: string, handler: (event: { data?: unknown }) => void) => {
+              subscriptions.push(name)
+              changed = handler
+              return () => { disposed.push("events") }
+            },
+          },
+        }
+      },
     },
     data: { session: { get: () => ({ model: { providerID: options.provider ?? "cursor" } }) } },
     theme: { text: { base: "base", muted: "muted", action: { primary: { base: "accent" } }, feedback: { warning: { base: "warn" }, error: { base: "err" } } } },
@@ -96,6 +104,8 @@ function host(options: { get?: () => Promise<unknown>; provider?: string } = {})
     ctx,
     settings,
     calls,
+    definitions,
+    subscriptions,
     slots,
     command,
     disposed,
@@ -118,11 +128,13 @@ describe("Cursor usage TUI plugin", () => {
     expect(plugin.id).toBe("cursor.usage")
     expect(h.calls).toEqual([{}])
     await settle()
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+    h.command("cursor.usage.details").run()
     const sidebar = text(h.slots.get("sidebar.content")!({ sessionID: "s" })).split("\n")
-    expect(sidebar.slice(0, 4)).toEqual(["▼", "Cursor Usage", " · Pro", "Total 75% left"])
+    expect(sidebar.slice(0, 4)).toEqual(["▼", "Cursor Usage", " · Pro", "Total 75.00% left"])
     expect(sidebar[4]).toBe("━".repeat(27))
     expect(sidebar[5]).toBe("─".repeat(9))
-    expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("Total 75% left")
+    expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("剩余 75.00%")
     expect(text(h.slots.get("prompt.footer.status")!({}))).toBe("")
   })
 
@@ -139,10 +151,11 @@ describe("Cursor usage TUI plugin", () => {
     })
     cleanup = plugin.setup(h.ctx as never)
     await settle()
+    h.command("cursor.usage.details").run()
     const section = value(h.slots.get("sidebar.content")!({ sessionID: "s" })) as Node
     expect(section.props.gap).toBe(1)
     const parts = value(section.props.children) as Node[]
-    expect(parts.map((part) => text(part).split("\n")[0])).toEqual(["▼", "Cursor 50% left", "Total 75% left", "Cursor-metered"])
+    expect(parts.map((part) => text(part).split("\n")[0])).toEqual(["▼", "Cursor 50.00% left", "Total 75.00% left", "Cursor-metered"])
     const grid = value(parts[3]!.props.children) as Node[]
     expect(grid.map((row) => text(row).split("\n"))).toEqual([
       ["Cursor-metered", "$338.33", "Today", "$70.28"],
@@ -165,10 +178,92 @@ describe("Cursor usage TUI plugin", () => {
     await settle()
     expect(answers).toBe(2)
     expect(h.subscribed()).toBe(true)
-    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("Total 75% left")
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
     expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("")
     h.changed({ snapshot: { ...state.snapshot!, lanes: [{ id: "total", label: "Total", usedPercent: 90 }] } })
-    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("Total 10% left")
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 10.00%")
+  })
+
+  it("ticks the reset clock every 30 seconds and polls once per five minutes on one subscription", async () => {
+    const realSetInterval = globalThis.setInterval
+    const ticks: (() => void)[] = []
+    const h = host({ get: async () => ({ snapshot: { ...state.snapshot!, resetsAt: NOW + 60_000 } }) })
+    try {
+      setSystemTime(new Date(NOW))
+      globalThis.setInterval = ((tick: () => void, delay: number) => {
+        expect(delay).toBe(30_000)
+        ticks.push(tick)
+        return realSetInterval(() => {}, 1 << 30)
+      }) as typeof setInterval
+      cleanup = plugin.setup(h.ctx as never)
+      globalThis.setInterval = realSetInterval
+      await settle()
+      expect(ticks).toHaveLength(1)
+      expect(h.definitions).toEqual([cursorUsageRpc])
+      expect(h.calls).toEqual([{}])
+      expect(USAGE_POLL_MS).toBe(300_000)
+      h.command("cursor.usage.details").run()
+      const sidebar = h.slots.get("sidebar.content")!({ sessionID: "s" })
+      expect(text(sidebar)).toContain("Resets in 1m")
+      setSystemTime(new Date(NOW + USAGE_CLOCK_MS))
+      ticks[0]!()
+      expect(text(sidebar)).toContain("Resets in 0m")
+      setSystemTime(new Date(NOW + USAGE_POLL_MS - 1))
+      ticks[0]!()
+      expect(h.calls).toEqual([{}])
+      setSystemTime(new Date(NOW + USAGE_POLL_MS))
+      ticks[0]!()
+      await settle()
+      expect(h.calls).toEqual([{}, {}])
+      expect(h.subscriptions).toEqual(["changed"])
+      h.command("cursor.usage.toggle").run()
+      await settle()
+      setSystemTime(new Date(NOW + 2 * USAGE_POLL_MS))
+      ticks[0]!()
+      expect(h.calls).toEqual([{}, {}])
+      h.command("cursor.usage.toggle").run()
+      await settle()
+      expect(h.calls).toEqual([{}, {}, {}])
+      expect(h.subscriptions).toEqual(["changed"])
+    } finally {
+      globalThis.setInterval = realSetInterval
+      setSystemTime()
+    }
+  })
+
+  it("updates detail cards, extra usage and the footer from the same event", async () => {
+    const h = host()
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    const sidebar = h.slots.get("sidebar.content")!({ sessionID: "s" })
+    const footer = h.slots.get("prompt.footer.status")!({ sessionID: "s" })
+    expect(text(sidebar)).not.toContain("Total 75.00% left")
+    h.command("cursor.usage.details").run()
+    expect(text(sidebar)).toContain("Total 75.00% left")
+    h.changed({ snapshot: { ...state.snapshot!, lanes: [{ id: "total", label: "Total", usedPercent: 100 }],
+      extra: { usedUsd: 5, limitUsd: 20, pooled: false } } })
+    expect(colors(sidebar)).toContainEqual(["err", "Total 0.00% left"])
+    expect(text(sidebar)).toContain("Extra usage: $5.00 / $20.00")
+    expect(colors(footer)).toEqual([["err", "剩余 0.00%"]])
+    h.command("cursor.usage.details").run()
+    expect(text(sidebar)).not.toContain("Total 0.00% left")
+    expect(colors(sidebar)).toContainEqual(["err", "剩余 0.00%"])
+    expect(h.calls).toEqual([{}])
+  })
+
+  it("ignores a late RPC answer after the TUI unloads and subscribes on a new setup", async () => {
+    let finish!: (value: UsageState) => void
+    const first = host({ get: () => new Promise(resolve => { finish = resolve }) })
+    const stop = plugin.setup(first.ctx as never)
+    stop()
+    finish(state)
+    await settle()
+    expect(first.subscriptions).toEqual([])
+    const next = host()
+    cleanup = plugin.setup(next.ctx as never)
+    await settle()
+    expect(next.subscriptions).toEqual(["changed"])
+    expect(text(next.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("剩余 75.00%")
   })
 
   it("shows a failed refresh with the RPC failure's message", async () => {
@@ -190,10 +285,14 @@ describe("Cursor usage TUI plugin", () => {
     ;(header().props.onMouseDown as () => void)()
     await settle()
     expect(h.settings).toMatchObject({ open: false })
-    expect(text(sidebar).split("\n")).toEqual(["▶", "Cursor Usage", " (Total 75%)"])
+    expect(text(sidebar).split("\n")).toEqual(["▶", "Cursor Usage", " (剩余 75.00%)"])
+    h.changed({ snapshot: { ...state.snapshot!, lanes: [{ id: "cursor", label: "Cursor", usedPercent: 17.5 },
+      { id: "thirdParty", label: "Third Party", usedPercent: 99.8 }] } })
+    expect(colors(sidebar)).toContainEqual(["err", " (剩余 0.20%)"])
+    expect(colors(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toEqual([["err", "剩余 0.20%"]])
     ;(header().props.onMouseDown as () => void)()
     await settle()
-    expect(text(sidebar)).toContain("Total 75% left")
+    expect(colors(sidebar)).toContainEqual(["err", "剩余 0.20%"])
   })
 
   it("colors each line by its tone from the host theme", async () => {
@@ -214,20 +313,21 @@ describe("Cursor usage TUI plugin", () => {
     })
     cleanup = plugin.setup(h.ctx as never)
     await settle()
+    h.command("cursor.usage.details").run()
     const sidebar = colors(h.slots.get("sidebar.content")!({ sessionID: "s" }))
     const of = (line: string) => sidebar.filter(([, text]) => text === line).map(([fg]) => fg)
     expect(of("▼")).toEqual(["base"])
     expect(of(" · Pro")).toEqual(["muted"])
-    expect(of("Total 75% left")).toEqual(["base"])
-    expect(of("Cursor 5% left")).toEqual(["warn"])
-    expect(of("Third Party 0% left")).toEqual(["err"])
+    expect(of("Total 75.00% left")).toEqual(["base"])
+    expect(of("Cursor 5.00% left")).toEqual(["err"])
+    expect(of("Third Party 0.00% left")).toEqual(["err"])
     expect(of("━".repeat(27))).toEqual(["accent"])
-    expect(of("━".repeat(2))).toEqual(["warn"])
+    expect(of("━".repeat(2))).toEqual(["err"])
     expect(of("─".repeat(36))).toEqual(["muted"])
     expect(sidebar.filter(([, text]) => text.startsWith("Resets in")).map(([fg]) => fg)).toEqual(["muted", "muted", "muted"])
     expect(of("Cursor-metered")).toEqual(["muted"])
     expect(of("$1.00")).toEqual(["base"])
-    expect(colors(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toEqual([["err", "Cursor 5% · 3P 0% left"]])
+    expect(colors(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toEqual([["base", "剩余 75.00%"]])
   })
 
   it("toggles off and on, refreshes on request, and cleans up", async () => {
@@ -251,6 +351,9 @@ describe("Cursor usage TUI plugin", () => {
     await settle()
     h.command("cursor.usage.refresh").run()
     expect(h.calls).toEqual([{}, {}, { refresh: true }])
+    await settle()
+    expect(h.subscriptions).toEqual(["changed"])
+    expect(h.definitions).toEqual([cursorUsageRpc])
     cleanup()
     cleanup = undefined
     expect(h.disposed.sort()).toEqual(["events", "prompt.footer.status", "sidebar.content"])

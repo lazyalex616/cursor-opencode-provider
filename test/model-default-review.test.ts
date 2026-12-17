@@ -1,20 +1,7 @@
 import { describe, expect, it } from "bun:test"
-import { CURSOR_VARIANT_PARAMETERS_KEY, resolveVariantParameters, resolveVariantMaxMode, type ModelInfo, type ModelVariant } from "../src/models.js"
+import { CURSOR_VARIANT_PARAMETERS_KEY, resolveVariantParameters, resolveVariantMaxMode, type ModelInfo } from "../src/models.js"
 import { modelsToConfig } from "../src/model-config.js"
-
-function variant(context: string, effort: string, fast = false): ModelVariant {
-  return {
-    key: `${context}-${effort}-${fast}`,
-    displayName: `${context} ${effort} ${fast}`,
-    isDefaultNonMax: context === "256k" && effort === "high" && fast,
-    isDefaultMax: context !== "256k" && effort === "high" && fast,
-    parameterValues: [
-      { id: "context", value: context },
-      { id: "reasoning_effort", value: effort },
-      { id: "fast", value: String(fast) },
-    ],
-  }
-}
+import { variant } from "./model-variant.js"
 
 describe("catalog effort defaults", () => {
   it("uses declared effort defaults for both standard and Fast synthetic catalog entries", () => {

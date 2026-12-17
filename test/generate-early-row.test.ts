@@ -1,12 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import fs from "node:fs"
 import http2 from "node:http2"
-import net from "node:net"
+import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
 import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { cacheHttp2SessionForTests, closeCachedHttp2SessionsForTests } from "../src/transport/connect.js"
 import { sessionManager } from "../src/session.js"
@@ -17,7 +18,6 @@ import { resetConversationPersistenceForTests } from "../src/protocol/conversati
 import { getHostCacheDirOverride, setHostCacheDirOverride } from "../src/context/paths.js"
 
 const ORIGIN = "https://agentn.generate-early-row-test.cursor.sh"
-const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
 
 let server: http2.Http2Server
 let client: http2.ClientHttp2Session
@@ -33,22 +33,15 @@ function frame(message: Record<string, unknown>): Buffer {
 }
 
 beforeAll(async () => {
-  for (const key of PROXY_KEYS) {
-    savedProxy[key] = process.env[key]
-    delete process.env[key]
-  }
+  suspendProxy(savedProxy)
   server = http2.createServer()
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
     stream.on("error", () => {})
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
-        const message = decodeMessage<Record<string, unknown>>("AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }))
-        pending = pending.subarray(5 + length)
+      for (const envelope of receive(chunk)) {
+        const message = decodeMessage<Record<string, unknown>>("AgentClientMessage", decodeFramePayload(envelope))
         if (!message.run_request) continue
         if (withNarration) {
           for (const interaction_update of [
@@ -69,26 +62,13 @@ beforeAll(async () => {
       }
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address() as net.AddressInfo
-  client = http2.connect(`http://127.0.0.1:${address.port}`)
-  await new Promise<void>((resolve, reject) => {
-    client.once("connect", () => resolve())
-    client.once("error", reject)
-  })
+  await listenLoopback(server)
+  client = connectLoopback(server)
+  await waitForConnect(client)
 })
 
 afterAll(async () => {
-  closeCachedHttp2SessionsForTests()
-  client?.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  for (const key of PROXY_KEYS) {
-    if (savedProxy[key] === undefined) delete process.env[key]
-    else process.env[key] = savedProxy[key]
-  }
+  await closeLoopback(server, client, closeCachedHttp2SessionsForTests, savedProxy)
 })
 
 // `createCursor({ cacheDir })` sets the process-wide host cache root; a later
@@ -106,19 +86,21 @@ afterEach(() => {
 })
 
 describe("doGenerate with an announced edit that never runs", () => {
-  it.each([false, true])("preserves order without the closed row's tool call (narration %s)", async (narrated) => {
+  it.each([[false, true], [true, true], [false, false], [true, false]] as const)("preserves order without a hosted tool (narration %s, existing %s)", async (narrated, existing) => {
     withNarration = narrated
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-generate-row-"))
     try {
       editPath = path.join(root, "notes.txt")
-      fs.writeFileSync(editPath, "one\n")
+      // Existing files wait for the authorized read. Only a new file has a
+      // pending write prediction to close when the turn ends without an exec.
+      if (existing) fs.writeFileSync(editPath, "one\n")
       cacheHttp2SessionForTests(ORIGIN, client)
       const model = createCursor({
         name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, cacheDir: root, workspaceRoot: root,
       }).languageModel("composer-2.5")
       const result = await model.doGenerate({
         prompt: [{ role: "user", content: [{ type: "text", text: "Check notes.txt" }] }],
-        tools: [{ type: "function", name: "edit", description: "Edit a file", inputSchema: { type: "object", properties: {} } }],
+        tools: [{ type: "function", name: existing ? "edit" : "write", description: "Edit a file", inputSchema: { type: "object", properties: {} } }],
         headers: { "x-opencode-session-id": "ses_generate_row" },
       } as LanguageModelV3CallOptions)
 
@@ -127,6 +109,7 @@ describe("doGenerate with an announced edit that never runs", () => {
           { type: "reasoning", text: "First" }, { type: "text", text: "Note" }, { type: "reasoning", text: "Last" },
         ] as const : []),
         { type: "text", text: "No change was needed." },
+        ...(existing ? [] : [{ type: "text", text: "Cursor did not finish this tool call." }] as const),
       ])
     } finally {
       fs.rmSync(root, { recursive: true, force: true })

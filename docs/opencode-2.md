@@ -1,15 +1,19 @@
 # OpenCode 2.x
 
-Add the package name, `cursor-opencode-provider`, to `plugins`: OpenCode 2.x loads its 2.x entry through the `./server` export. Do **not** also load the classic `plugin` entry or `plugin/v2` under OpenCode 2.x — they target OpenCode 1.x APIs.
+Load the built `cursor-for-opencode` directory once ([Install](#install)). Its `./server` export resolves to `dist/plugin-opencode2.js`. The classic `plugin` entry and `plugin/v2` target OpenCode 1.x APIs.
 
 For OpenCode 1.x, see [opencode-1.md](./opencode-1.md). Shared catalog behavior (variants, 1M, Fast, images) lives in the [root README](../README.md#select-a-model).
 
 If you previously ran this plugin against **OpenCode next** (`ctx.catalog`) or against a build that **wrote Cursor models into `opencode.json`**, start at [Safe transition](#safe-transition).
 
-This guide follows the development checkout. Check [Unreleased](../CHANGELOG.md#unreleased)
-for fixes that require a rebuilt local install until the next release.
+This guide covers the `refined` branch's [0.10.1 local build](../CHANGELOG.md).
 
 ## How models register (current)
+
+The `./server` and `./plugin/opencode2` exports point to the same module.
+Repeated setup on one host context shares its registrations until the last
+cleanup. A new Location receives independent registrations even at the same
+directory. Load one entry only; separate installations have separate lifetimes.
 
 Discovered Cursor models are published **in memory** through `ctx.provider.transform` → `editor.add({ info, models })` → `ctx.provider.reload()`. The plugin does **not** write a model list into `opencode.json`.
 
@@ -144,23 +148,21 @@ Name-resolution and routing outages wait inside the provider under the
 even before a Run opens or while its replacement cannot connect. Another
 session's Stop does not cancel this turn.
 
-## From npm
+## Install
+
+Build a [local clone](#from-a-local-clone). In `opencode.json(c)`, add the absolute checkout directory to `plugins`. This loads `./server` and `./tui`. On Windows use forward slashes, for example `C:/projects/cursor-for-opencode`.
 
 ```json
-{
-  "plugins": ["cursor-opencode-provider@latest"]
-}
+{ "plugins": ["/absolute/path/to/cursor-for-opencode"] }
 ```
 
-`@latest` follows new releases: OpenCode checks at startup and every 24 hours. The bare name
-`"cursor-opencode-provider"` stays on the version it installed until `opencode2 plugin update`.
-Pin an exact version with `"cursor-opencode-provider@0.10.0"`.
+Use the [wrapper](#config-isolation) only if you need separate control over the TUI. Choose one installation method.
+Never put `cursor-for-opencode`, with or without a version or subpath, in `plugins`:
+OpenCode 2.x hands a package spec to npm and would install whatever npm holds under that name.
 
-Do not add a subpath. `plugins` accepts npm and Git package specs, so OpenCode 2.x reads
-`cursor-opencode-provider/plugin/opencode2` as a local directory and the install fails
-([#282](https://github.com/oakimov/cursor-opencode-provider/issues/282)).
-
-OpenCode 2.x installs the published package into its host cache and loads the AI SDK entry from there (`aisdk:cursor-opencode-provider`). No extra env vars are required.
+The upstream `cursor-opencode-provider` uses the same plugin id, `cursor.provider`, and
+provider id `cursor`. OpenCode 2.x activates only the first plugin with an id, so load one
+of the two packages, not both.
 
 ## Config isolation
 
@@ -170,7 +172,7 @@ OpenCode 2.x installs the published package into its host cache and loads the AI
 export OPENCODE_CONFIG_DIR=~/.config/opencode2
 ```
 
-To load a [local build](#from-a-local-clone) instead of the npm package, create a **plugin directory** under `$OPENCODE_CONFIG_DIR/plugins/` (OpenCode 2.x rejects a bare `.js` path in config — it must be a directory with `package.json`):
+To load a [local build](#from-a-local-clone), create a **plugin directory** under `$OPENCODE_CONFIG_DIR/plugins/` (OpenCode 2.x rejects a bare `.js` path in config — it must be a directory with `package.json`):
 
 ```bash
 mkdir -p "$OPENCODE_CONFIG_DIR/plugins/cursor"
@@ -178,16 +180,14 @@ cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/package.json" <<'EOF'
 { "name": "cursor-local", "type": "module", "main": "./index.js" }
 EOF
 cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/index.js" <<EOF
-export { default } from "/absolute/path/to/cursor-opencode-provider/dist/plugin-opencode2.js"
+export { default } from "/absolute/path/to/cursor-for-opencode/dist/plugin-opencode2.js"
 EOF
 cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/tui.js" <<EOF
-export { default } from "/absolute/path/to/cursor-opencode-provider/dist/tui/index.js"
+export { default } from "/absolute/path/to/cursor-for-opencode/dist/tui/index.js"
 EOF
-ln -sf /absolute/path/to/cursor-opencode-provider/dist/gui-experimental.cjs \
-  "$OPENCODE_CONFIG_DIR/plugins/cursor/gui-experimental.cjs"
 ```
 
-`index.js` is the server half (provider, tools, the usage RPC); `tui.js` is the TUI half and `gui-experimental.cjs` the desktop app half that draw [usage limits](#usage-limits). A directory without `exports` in its `package.json` loads them by these file names. If you give it `exports`, map all three: `".": "./index.js"`, `"./tui": "./tui.js"` and `"./gui-experimental": "./gui-experimental.cjs"`. The desktop app evaluates that file's own text and lets it require only the modules the app provides, so link the built bundle rather than re-exporting it. Without a display half the provider works, but that client shows no Cursor usage.
+`index.js` loads the provider, tools and usage RPC. `tui.js` displays [usage limits](#usage-limits) in the terminal. A directory without `exports` in its `package.json` loads them by these file names. If you declare `exports`, map both `".": "./index.js"` and `"./tui": "./tui.js"`. The provider also works without the optional TUI entry.
 
 ## Authenticate
 
@@ -237,41 +237,34 @@ that hook also require the display label.
 
 The plugin supplies its own Cursor SDK even when the host's generic package loader already created one. Each new Run resolves the active integration credential and applies on-demand renewal; a token captured by the generic loader or its options cannot bypass that resolver.
 
-Image copies and generation use `cursor_image_save` with native permission
-assertions; see [image staging limits](../README.md#saving-cursor-images).
+Input images are available directly. Generated images, explicit saves and
+opted-in copies use [native image permissions](../README.md#saving-cursor-images).
+The host retains the save tool for Cursor's binary writes. It is omitted from
+Cursor's dynamic catalog and from other providers' per-request definitions.
 
 ## From a local clone
 
 ```bash
-cd /absolute/path/to/cursor-opencode-provider
-bun install && bun run build
+git clone --branch refined --single-branch https://github.com/lazyalex616/cursor-opencode-provider.git /absolute/path/to/cursor-for-opencode
+cd /absolute/path/to/cursor-for-opencode
+bun install --frozen-lockfile
+bun run build
 ```
 
-When the plugin's `sdk` hook leaves model creation to OpenCode, the host uses the AI SDK `package` from the provider catalog. A local build publishes `aisdk:file:///absolute/path/to/cursor-opencode-provider/dist/index.js`. After resolving symlinks, the plugin catalog and `dist/index.js` must belong to the same checkout outside `node_modules`. The checkout's `package.json` must name `cursor-opencode-provider` and directly declare `dist/index.js` as its root ESM entry. Registry installs, source runs and unverified layouts publish `aisdk:cursor-opencode-provider`, which OpenCode installs from npm.
+When the plugin's `sdk` hook leaves model creation to OpenCode, the host uses the AI SDK `package` from the provider catalog. A build publishes its own entry, `aisdk:file:///absolute/path/to/cursor-for-opencode/dist/index.js`. After resolving symlinks, the plugin catalog and `dist/index.js` must belong to the same package directory, whose `package.json` must name `cursor-for-opencode` and directly declare `dist/index.js` as its root ESM entry; the directory's own name does not matter. Source runs and unverified layouts publish `…/cursor-for-opencode-unverified-entry.js`, a file no build writes, so the host's fallback fails instead of installing a package from npm.
 
 ```bash
 export OPENCODE_CONFIG_DIR=~/.config/opencode2
 ```
 
-Example config for the plugin directory created above (with its own
-`package.json`, `index.js`, `tui.js` and `gui-experimental.cjs`):
-
-```json
-{
-  "plugins": [
-    "/absolute/path/to/cursor-plugin"
-  ]
-}
-```
-
-Use the wrapper directory, rather than the provider source root, as the local plugin entry. Its `index.js` loads the clone's `dist/plugin-opencode2.js`, so the clone's `dist/index.js` is published. Check the `package` of the `cursor` provider:
+If the wrapper is auto-discovered in `plugins/`, omit the explicit plugin entry. Both installation methods should point the catalog to the clone's `dist/index.js`. Check the `package` of the `cursor` provider:
 
 ```bash
 opencode2 api provider.list
 ```
 
-- **Choose another entry only when you need one.** `CURSOR_OPENCODE2_DEV_ENTRY`, an absolute path to a built entry file that exports `createCursor`, takes priority over every other choice. `CURSOR_OPENCODE2_USE_LOCAL_DIST=0` publishes `aisdk:cursor-opencode-provider` from a local build.
-- **Set them before starting the daemon.** `opencode2 serve` / `service start` inherit env at start time, and the package is chosen when the plugin loads. After changing `CURSOR_OPENCODE2_DEV_ENTRY`, `CURSOR_OPENCODE2_USE_LOCAL_DIST`, `OPENCODE_CONFIG_DIR`, or rebuilding `dist/`, restart the service:
+- **Choose another entry only when you need one.** `CURSOR_OPENCODE2_DEV_ENTRY`, an absolute path to a built entry file that exports `createCursor`, takes priority over every other choice.
+- **Set them before starting the daemon.** `opencode2 serve` / `service start` inherit env at start time, and the package is chosen when the plugin loads. After changing `CURSOR_OPENCODE2_DEV_ENTRY`, `OPENCODE_CONFIG_DIR`, or rebuilding `dist/`, restart the service:
 
   ```bash
   opencode2 service stop
@@ -280,7 +273,7 @@ opencode2 api provider.list
   opencode2 service start
   ```
 
-- **Unset `CURSOR_OPENCODE2_DEV_ENTRY` before returning to the npm plugin.** It also overrides a registry install, so the host's loader would keep importing that file.
+- **Unset `CURSOR_OPENCODE2_DEV_ENTRY` when you are done with it.** It overrides the plugin's own build, so the host's loader would keep importing that file.
 - **OpenCode does not install dependencies for local plugin files.** Keep the clone's `bun install` intact and load the plugin from inside the clone (a copied-out file will not resolve `protobufjs`).
 - **Rebuild after every change** (`bun run build`). The daemon reads `dist/`, not `src/`.
 - **Plugin reload does not refresh the running AI SDK.** The daemon caches SDKs and language models separately from plugin hooks. A new plugin `copy=#…` header can therefore appear while turns still use earlier code. Fully restart the daemon after rebuilding; for cost-reporting changes, confirm fresh `billing: step=` records on tool and final finishes.
@@ -289,6 +282,8 @@ opencode2 api provider.list
 
 [Progress notes](../README.md#progress-notes) appear as assistant text in the
 timeline. Hiding reasoning leaves these notes visible.
+The terminal omits the empty timing span of a marked note. For reasoning,
+the displayed duration runs from the first nonempty delta to the block's end.
 
 ## Usage and cost
 
@@ -309,28 +304,26 @@ When the service reports no plan usage, the plugin requests `GET /api/usage-summ
 
 The member's allowance appears as Total and a shared pool as Team. The summary's billing cycle sets the monthly reset. If the website setting or response is unusable, the view keeps the service data and tries the summary again at the next refresh.
 
-The package's `./tui` entry shows usage in the TUI:
+The TUI sidebar, its collapsed title and the prompt footer read the same Cursor plan allowance from `cursor.usage`. The default label `剩余 56.88%` means 56.88% remaining. A reported total takes precedence; otherwise the smallest remaining lane wins. The unrounded percentage sets the color: danger below 10%, warning from 10% to below 25%, normal otherwise. Tiny positive values show `<0.01%`. Only explicit unlimited usage without plan lanes shows `∞`. A failed refresh marks the last reading stale. An expired period shows no old percentage.
 
-- **Sidebar** (`Cursor Usage · <plan>`), laid out like CodexBar: a card per lane (Cursor for Auto; Third Party for API models; then Total, `Weekly` on a weekly plan, or `Team` for a team's pooled allowance) with `N% left` and `Resets in 5d 2h`, a bar, the pace (`N% in reserve/deficit · Lasts until reset` or `Runs out in …`) and, on a monthly plan, `≈ N% / day to last until reset`; then CodexBar's cost grid over the last 7 local days, today included: *Cursor-metered* (what the plan deducted, the events' `chargedCents`), *Today* and *Last 7 days Cost* (token cost at API rates), *Last 7 days tokens* and *Requests*. A sum with an event missing its amount shows `—`, and the grid is left out when the events cannot be read in full. Then extra usage against the spend limit (`(team)` for a pooled budget). Click the title to collapse it to `(Cursor 55% · 3P 47% · Total 55%)`, like the MCP section; the choice persists.
-- **Prompt footer**, for a session on a Cursor model: `Cursor 55% · 3P 47% left` (Total only for a plan that reports nothing else; the reset is on each card).
+*Toggle Cursor usage details* adds cards for Cursor, Third Party and Total (Weekly or Team where applicable), pace, reset, daily share and the seven-day cost grid. Missing amounts show `—`; an incomplete event list omits the grid. The sidebar remembers expansion and detail settings.
 
 Numbers use the runtime locale, as OpenCode's own counts do. `/cursor-usage` (also in the command palette as *Hide/Show Cursor usage*) turns the display off and on; it is on by default, and the choice is shared live by every running TUI. *Refresh Cursor usage* refetches unless the data is under 30 s old. While the display is off, the TUI makes no calls.
 
-**OpenCode Desktop** loads the `./gui-experimental` entry instead (OpenCode's GUI plugin API is experimental). A session on a Cursor model gets a composer pill with the footer's line, colored when a lane runs low; clicking it opens a popover with the sidebar's content: cards, cost grid and extra usage. *Refresh Cursor usage* is in the command palette. The desktop app's own switch in **Settings › Extensions › Plugins** turns the display off; it is on by default. The desktop app reads plugins from `opencode.json(c)` only, so list the plugin there.
-
-**One fetch for every session.** Sessions, Locations and OpenCode processes share one snapshot per Cursor account under `<host cache>/cursor-usage/` (keyed by the SHA-256 hash of the account subject). The first read after upgrading fetches fresh data because older filenames can collide on case-insensitive filesystems. One process fetches at a time under a lease; every other process picks up the new file. As in Cursor IDE, data is fresh for 30 s, refreshed after 5 min while a TUI or desktop window watches, and retried 30 min after a failure. A turn on a Cursor model refreshes it while one watches; nothing refreshes while none does.
+**One fetch for every session.** Sessions, Locations and OpenCode processes share one snapshot per Cursor account under `<host cache>/cursor-usage/` (keyed by the SHA-256 hash of the account subject). The first read after upgrading fetches fresh data because older filenames can collide on case-insensitive filesystems. One process fetches at a time under a lease; every other process picks up the new file. As in Cursor IDE, data is fresh for 30 s, refreshed after 5 min while the TUI watches, and retried 30 min after a failure. A turn on a Cursor model triggers a refresh only while an RPC client has read usage recently.
 
 **Other clients** call the server plugin's RPC with the definition from `./rpc`:
 
 ```ts
-import { cursorUsageRpc } from "cursor-opencode-provider/rpc"
+// From a module in the built checkout root (the ./rpc export):
+import { cursorUsageRpc } from "./dist/opencode2/usage-rpc.js"
 
 const usage = client.rpc(cursorUsageRpc)
 const state = await usage.get({})            // { snapshot, error?, retryAt? }
 usage.events.on("changed", (event) => event.data)
 ```
 
-The npm package exports `./tui` and `./gui-experimental`. A local wrapper directory needs its own `tui.js` and a linked `gui-experimental.cjs` next to `index.js`, mapped in `exports` when its `package.json` has them; see [Config isolation](#config-isolation).
+For the `./tui` entry in a local wrapper, see [Config isolation](#config-isolation).
 
 ## Workspace directory
 
@@ -346,11 +339,9 @@ The plugin also forces OpenCode 2.x's `path` / `shell` tool dialect when adverti
 
 OpenCode 2.x routes MCP servers through Code Mode unless their config sets `codemode: false` (the host default is `true`). Code Mode tools do not reach the model individually: the provider only sees a single `execute` tool, so Cursor cannot call an MCP tool such as `github_create_pull_request` by name.
 
-The plugin leaves that server config alone. `codemode` on the server also decides whether OpenCode asks a remote MCP server for its raw tools. Catalog placement is separate: `ctx.tool.transform` sets `options.codemode: false` on tools whose namespace belongs to an MCP server that did not set `"codemode": true`. Those tools join the direct catalog. Explicit `"codemode": true` stays inside `execute`, as do OpenCode's own Code Mode tools.
+OpenCode owns placement. This plugin leaves the shared registry and server configuration unchanged. The direct catalog can contain both `execute` and individually exposed tools. Only `execute` can resolve its nested catalog.
 
-The tool registry is shared by every provider in the process. A server that should stay in Code Mode for other models needs `"codemode": true` in its MCP config.
-
-**Cursor layer (OpenCode 1.x and 2.x):** joining the AI SDK / direct catalog is what lets this provider advertise the tool in RequestContext. Cursor still keeps those tools off its native top-level function list — models reach them through GetDynamicTools / CallDynamicTool (and the provider's `mcp_args` exec path). When the host advertises `skill` and/or tools of MCP servers configured in `opencode.json`, shared interaction guidance names those routes and mirrors OpenCode's load-when-matches / do-not-reinvoke rules. Mid-Conversation skill reminders fire only when the available-skills catalog changes after baseline admission (same contract as OpenCode `SkillGuidance` / `SkillInstructions`) — not on every user turn that happens to mention a skill id ([issue #29](https://github.com/oakimov/cursor-opencode-provider/issues/29)). Classic OpenCode 1.x already puts MCP tools in the AI SDK catalog; only OpenCode 2.x needs the direct-catalog transform above.
+**Cursor layer (OpenCode 1.x and 2.x):** Cursor discovers direct definitions through GetDynamicTools and invokes them with CallDynamicTool. The MCP-state reply (exec #36) and execution use the current request's permitted tools, exact namespaces, aliases and schemas. Cached names keep their prefix order but grant no access. A continuation can add, replace or withdraw tools without rebuilding the conversation.
 
 No extra configuration is needed. Declare MCP servers in `opencode.json` as usual:
 
@@ -358,7 +349,7 @@ No extra configuration is needed. Declare MCP servers in `opencode.json` as usua
 {
   "mcp": {
     "servers": {
-      "github": { "type": "local", "command": ["github-mcp-server", "stdio"] },
+      "github": { "type": "local", "command": ["github-mcp-server", "stdio"], "codemode": false },
       "docs": { "type": "remote", "url": "https://example.com/mcp" },
       "executor": { "type": "local", "command": ["my-executor"], "codemode": true }
     }
@@ -366,11 +357,7 @@ No extra configuration is needed. Declare MCP servers in `opencode.json` as usua
 }
 ```
 
-`github` and `docs` leave `codemode` unset, so their tools join the direct catalog and this provider can advertise them to Cursor (for example `github_create_pull_request` via GetDynamicTools / CallDynamicTool). `executor` sets `"codemode": true` and stays inside `execute`. The plugin does not rewrite these entries.
-
-Server names are normalized into tool namespaces (`my.docs` becomes `my_docs`). If names collide, an explicit `"codemode": true` prevents this plugin from moving that namespace. The `opencode` namespace is always left alone to preserve OpenCode's own tools; choose another MCP server name to use automatic direct placement.
-
-OpenCode's `<mcp_instructions>` still say to use `execute` for a server that left `codemode` unset, because that sentence reads the server config and not the tool option. The provider guidance tells Cursor to ignore that sentence for tools that are on the direct list. Discovery reloads replay the tool transform, so tools that connect after startup join the same catalog.
+Here `github` requests direct placement, `docs` follows the host default and `executor` explicitly uses Code Mode. Server names are normalized into tool namespaces (`my.docs` becomes `my_docs`). The longest configured prefix determines the server for a flattened host name.
 
 A prompt sent before those servers finish connecting will not see their tools. OpenCode connects MCP servers asynchronously and does not block startup on a slow server. The next turn in the same session includes the tools that have connected. That first-turn gap is expected host behavior, not a missing catalog placement.
 
@@ -393,14 +380,12 @@ A prompt sent before those servers finish connecting will not see their tools. O
 | — | `ctx.websearch.transform` publishes Exa results as `{url,title,content,time}` for OpenCode 2.x's native permission-gated `websearch` tool |
 | Package root / `plugin` | OpenCode 2.x `Host.resolve` loads `exports["./server"]` → this entry (`{ id, setup }`). The same module dual-exports `server: CursorPlugin` so OpenCode 1.18 still gets the classic plugin. |
 
-Edit rows use Cursor's own result when an edit finishes without a host write,
-including errors after the authorized read. A row still waiting for its exec
-may close as deferred when another tool ends the step; a terminal Run closes it
-as unfinished, and a refused exec as failed with the refusal reason, including
-when other calls are pending or Cursor later reports a different completion.
-A binary write staged for the image save tool hands its row to that tool.
-Failure labels use the permitted catalog without reading target files.
-See [shared early-row behavior](../README.md#known-limitations).
+Only validated host calls open edit rows. Deferrals and handoffs add no extra
+row. An outcome without a write, including a refusal after an authorized read,
+is text. For other providers the request hook converts only matching old
+Cursor-hosted empty edit call/result pairs to notices. It leaves stored history
+and real tools intact and does not add Cursor's private request options or
+status metadata.
 
 Native soft-background and spawn results come from the host shell tool. Cursor
 cancel-on-timeout still wraps the command so the process is killed at Cursor's
@@ -500,7 +485,7 @@ if no exec or started tool lifecycle arrived; it closes without execution.
 Stateful activity stays a replay barrier; Cursor summarizing an oversized
 history inside the turn is not one. Like Cursor CLI, an active Run with no
 pending host work fails after 30 s without an inbound frame; heartbeats and
-partial inputs renew that deadline, while client heartbeats do not. The 120 s
+partial inputs renew that deadline, while client heartbeats do not. The 600 s
 transport read-idle watchdog remains a backstop. A drop immediately after
 completed tool results can rebuild from complete host history
 before new output; missing results or unrepresented activity remain final.
@@ -523,10 +508,9 @@ Question, mode-switch and plan replies use the same acknowledgement guard;
 display-only todo mirrors do not wait for a second completion. Saves of
 Cursor's input-image copies, which name no call and are never completed, do
 not wait either; Cursor gets their reply at once, and a Run it finishes while a
-save waits for approval is kept until the save is answered. The provider skips
-passive copies into the cache assets folder in the plan agent or under a session-wide
-edit deny. The model still receives the image. Explicit workspace saves use the
-host's native path permissions. A generated image's save waits for its
+save waits for approval is kept until the save is answered. [Passive cache copies](../README.md#saving-cursor-images)
+are opt-in. A skipped copy is answered without staging bytes. Explicit workspace
+saves wait for the host result even if the bytes match an attachment. A generated image's save waits for its
 GenerateImage completion. A resumed Run counts the images
 the interrupted Run sent. Terminal drains
 recognize matching completions too. Follow-ups retain
@@ -589,7 +573,7 @@ continuation turn.
 
 OpenCode 2.x owns its full system prompt and its vendor-maintained Plan agent. The provider forwards the host prompt verbatim as Cursor's always-apply system-instructions rule (Cursor does not follow a client-seeded `system` message); it does not copy or replace the 2.x prompt templates. Provider-added guidance is limited to protocol facts the host cannot know, such as Cursor interaction bridging and the advertised direct tool catalog.
 
-MCP tools whose server did not set `"codemode": true` are on the direct catalog and are called by name. `execute` remains Code Mode for tools that are still absent from that list, including an explicit `"codemode": true` server and OpenCode's own Code Mode tools. Cursor calls `execute` with `{ code }` and uses the exact paths and signatures from the host Code Mode catalog (or its `search` function). OpenCode still applies its own tool availability and permission checks when `execute` runs.
+Call direct tools by their advertised names. For nested tools, Cursor calls `execute` with `{ code }` and uses the exact paths and signatures from the host Code Mode catalog (or its `search` function). OpenCode still applies its own tool availability and permission checks when `execute` runs.
 
 When Cursor raises SwitchMode for `plan` or `spec`, the plugin selects OpenCode 2.x's `plan` primary agent after the current Cursor Run has safely ended. Approved implementing targets select `build`. Cursor's read-only Ask targets (`chat`, `ask`, `search`) keep the current agent, so they are approved even under the `plan` agent or a session edit deny. While the session runs the `plan` agent and no native `plan_exit` tool exists, a Cursor SwitchMode out of plan mode is declined with a pointer to CreatePlan, whose `question` prompt is the approval to start implementing (without `question`, the user switches agents). A user switching agents in the OpenCode UI follows the same state path because `session.hook("context")` carries the active agent into the provider. After its own switch the plugin waits briefly for OpenCode's plan-mode note before continuing the turn, so that note is written once.
 
@@ -644,7 +628,7 @@ Three plugin shapes have existed for OpenCode 2.x. Only the last one is current.
    cp "$OPENCODE_CONFIG_DIR/opencode.json" "$OPENCODE_CONFIG_DIR/opencode.json.bak"
    ```
 
-4. **Install the current plugin** ([from npm](#from-npm), or a rebuilt local clone). Do not keep a next-era or dump-era `dist/` loaded via `$OPENCODE_CONFIG_DIR/plugins/cursor`.
+4. **Install the current plugin** (a rebuilt [local clone](#from-a-local-clone)). Do not keep a next-era or dump-era `dist/` loaded via `$OPENCODE_CONFIG_DIR/plugins/cursor`.
 
 ### Remove the deprecated catalog dump
 
@@ -673,15 +657,12 @@ Old `opencode.json.bak-*` copies from the dump era are safe to delete after the 
 
 ### Load only the OpenCode 2.x entrypoint
 
-Config should load **one** of:
-
-- `"plugins": ["cursor-opencode-provider@latest"]` (npm; see [From npm](#from-npm) for other version forms)
-- a `$OPENCODE_CONFIG_DIR/plugins/<name>/` directory that re-exports `dist/plugin-opencode2.js` (local)
+Load exactly one Cursor plugin: the built checkout or a wrapper that re-exports `dist/plugin-opencode2.js` ([Install](#install)).
 
 Remove, if present:
 
-- `"plugin": ["cursor-opencode-provider"]` (the 1.x key; 2.x uses `plugins`)
-- any `cursor-opencode-provider/…` subpath under `plugins`, including `/plugin/opencode2` and `/plugin/v2`
+- `cursor-for-opencode` or `cursor-opencode-provider` under `plugins`, with or without a version or subpath (an npm install of the upstream package, or of whatever npm holds under this package's name)
+- `"plugin": [...]` entries for either package (the 1.x key; 2.x uses `plugins`)
 - any `file://…/dist/plugin.js` or `plugin-v2.js` path under this config dir
 - `@opencode-ai/plugin-next` / “next” plugin pins in this package (the current 2.x entrypoint duck-types the host; it does not depend on `@opencode/plugin`)
 
@@ -700,11 +681,10 @@ Then `/connect` → **Cursor** if credentials are missing. Filter the picker by 
 
 | Problem | What to try |
 |---------|-------------|
-| `opencode2 plugin list` shows `-` for the ID and version, or the log says `Plugin entrypoint not found` or `Package checks only support registry and Git package specs` | The `plugins` entry has a subpath. Use the package name: `"cursor-opencode-provider@latest"` ([From npm](#from-npm)), then restart the service. |
-| No Cursor models in the picker | `/connect` → **Cursor** (or shared `auth.json`). Dedicated `OPENCODE_CONFIG_DIR`. npm: the `plugins` entry is the package name without a subpath. Local build: it is a **directory** re-exporting `dist/plugin-opencode2.js`, not a bare `.js`. Filter by provider **Cursor** (`time.released` is `0`). Remove leftover `providers.cursor` (see [Safe transition](#safe-transition)). |
-| Local daemon publishes the npm package | `opencode2 api provider.list` shows `"package": "aisdk:cursor-opencode-provider"` for `cursor`. Rebuild (`bun run build`) so `dist/index.js` exists, load the plugin from that build rather than a copy under `node_modules`, unset `CURSOR_OPENCODE2_USE_LOCAL_DIST`, and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local clone](#from-a-local-clone). |
+| `opencode2 plugin list` shows `-` for the ID and version, or the log says `Plugin entrypoint not found` or `Package checks only support registry and Git package specs` | The `plugins` entry is a package spec or subpath. Replace it with the local plugin directory ([Install](#install)), then restart the service. |
+| No Cursor models in the picker | `/connect` → **Cursor**. Use a dedicated `OPENCODE_CONFIG_DIR`. Check the built directory or wrapper ([Install](#install)). Filter by provider **Cursor** (`time.released` is `0`). Remove leftover `providers.cursor` (see [Safe transition](#safe-transition)). |
+| Daemon publishes an unverified entry | `opencode2 api provider.list` shows `"package": "aisdk:file:///…/cursor-for-opencode-unverified-entry.js"` for `cursor`, so a model the `sdk` hook does not create fails to load. Rebuild (`bun run build`) so `dist/index.js` exists, keep the build's `package.json` (name `cursor-for-opencode`, root entry `dist/index.js`), and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local clone](#from-a-local-clone). |
 | No *Cursor Usage* sidebar section or footer | **No `/cursor-usage` command in the palette:** the TUI half did not load. A local wrapper needs `tui.js`, or a `"./tui"` export when its `package.json` has `exports` ([Config isolation](#config-isolation)); restart OpenCode after adding it. **The command is there:** check that it reads *Hide Cursor usage*; *Show Cursor usage* means the display is off. The footer shows only in a session on a Cursor model, and so does the section until a first snapshot exists. **Still nothing:** the TUI waits for the server plugin's `cursor.usage` RPC, retrying up to every 30 s, so the server half (`index.js`) must load too. With `CURSOR_PROVIDER_DEBUG=1`, a host that refuses the RPC logs `opencode2 usage: rpc registration failed`. `Usage unavailable: …` in the section is the fetch's error; every process retries it 30 min later. |
-| No Cursor usage pill in OpenCode Desktop | The pill shows only on a session whose composer uses a Cursor model, once the server answered. Check that the plugin is listed in `opencode.json(c)` (the desktop app ignores `cli.json`) and that **Settings › Extensions › Plugins** lists it as loaded and switched on. A local wrapper needs the linked `gui-experimental.cjs`, or a `"./gui-experimental"` export when its `package.json` has `exports` ([Config isolation](#config-isolation)); rebuilding the clone (`bun run build`) reloads it. |
 | Usage cards but no cost grid | The grid needs every usage event of the last 7 days. A page that fails, a count that changes while paging, or a malformed event drops the grid until the next refresh; the cards stay. |
 | The model cannot find an MCP tool and searches files for it instead | The server set `"codemode": true`, so its tools stay inside `execute`. Remove that field to put them on the direct catalog; see [MCP tools](#mcp-tools). |
 | A prompt immediately after startup does not see MCP tools | Expected. OpenCode connects MCP servers asynchronously and does not block startup on a slow server. The next turn in the same session includes tools that have connected. Do not treat this as a catalog bug or delay startup to wait for MCP. |

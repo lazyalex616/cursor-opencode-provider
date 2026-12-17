@@ -1662,7 +1662,7 @@ async function fetchDocs(
     signal: AbortSignal.timeout(DOCS_FETCH_TIMEOUT_MS),
     headers: {
       accept,
-      "user-agent": "cursor-opencode-provider-pricing",
+      "user-agent": "cursor-for-opencode-pricing",
     },
   })
   if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect") {

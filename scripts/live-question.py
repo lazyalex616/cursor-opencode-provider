@@ -2,7 +2,8 @@
 """Ask for a choice through each OpenCode major's native question flow and
 check that the explanation before it is visible text, traced to its wire block."""
 
-import base64
+from functools import partial
+import runpy
 import contextlib
 import hashlib
 import http.client
@@ -11,15 +12,12 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import shutil
 import signal
 import socket
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -39,31 +37,9 @@ BOOT_TIMEOUT = 35
 TURN_TIMEOUT = 180
 
 
-class Failure(Exception):
-    pass
-
-
-def require(condition, message):
-    if not condition:
-        raise Failure(message)
-
-
-def wait_for(check, seconds, message):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.5)
-    raise Failure(message)
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+HOST = runpy.run_path(str(SCRIPTS / "lib" / "live-host.py"))
+Failure, require = HOST["Failure"], HOST["require"]
+wait_for = partial(HOST["wait_for"], interval=0.5)
 
 
 # Same normalization as digest() in scripts/narration-eval.mjs.
@@ -105,7 +81,7 @@ def defer_interrupts():
         raise KeyboardInterrupt
 
 
-class Server:
+class Server(HOST["LocalServer"]):
     def __init__(self, major, binary, tree, root, key, model, variant):
         self.major = major
         self.binary = binary
@@ -120,21 +96,7 @@ class Server:
         shutil.copytree(FIXTURES, self.workspace)
         self.evidence = root / "wire"
         self.evidence.touch()
-        home = root / "home"
-        home.mkdir()
-        self.env = {
-            "HOME": str(home), "PATH": os.environ["PATH"], "LANG": "C",
-            "SHELL": shutil.which("bash") or "/bin/bash",
-            "OPENCODE_CONFIG_ROOT": str(tree), "OPENCODE_REVIEW_HOME": str(root),
-            "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1",
-            "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
-        }
-        subprocess.run(["bash", str(SCRIPTS / "configure-opencode.sh")], env=self.env,
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        env_name = "env-opencode1" if major == 1 else "env"
-        for line in (root / env_name).read_text(encoding="utf-8").splitlines():
-            name, value = line.removeprefix("export ").split("=", 1)
-            self.env[name] = shlex.split(value)[0]
+        self.env = HOST["configured_environment"](SCRIPTS, root, tree, major)
         self.env["CURSOR_API_KEY"] = key
         if major == 2:
             self.env["OPENCODE_PTY_SOCKET_DIR"] = str(root)
@@ -155,25 +117,6 @@ class Server:
                         str(major), str(tree), str(self.evidence)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
-    def request(self, method, route, data=None, timeout=10):
-        require(route.startswith("/") and not route.startswith("//"), "Invalid review API route")
-        credential = base64.b64encode(f"opencode:{self.password}".encode()).decode()
-        request = urllib.request.Request(
-            self.base + route, method=method,
-            headers={"Authorization": f"Basic {credential}", "Content-Type": "application/json"},
-            data=None if data is None else json.dumps(data).encode(),
-        )
-        try:
-            with HTTP.open(request, timeout=timeout) as response:
-                body = response.read()
-        except urllib.error.HTTPError as error:
-            error.close()
-            raise Failure(f"Native API returned HTTP {error.code} for {method}") from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            operation = re.sub(r"/(?:ses|que|frm)_[^/?]+", "/<id>", route).split("?", 1)[0]
-            raise Failure(f"Native API did not answer {method} {operation}") from None
-        return json.loads(body) if body else None
-
     def start(self):
         self.stdout = self.root / "server.out"
         self.stderr = self.root / "server.err"
@@ -190,12 +133,7 @@ class Server:
             self.process = subprocess.Popen(command, cwd=self.workspace, env=self.env, stdin=subprocess.DEVNULL,
                                             stdout=output, stderr=errors, start_new_session=True)
 
-        def listen():
-            require(self.process.poll() is None, "OpenCode exited during server startup")
-            output = self.stdout.read_text(encoding="utf-8", errors="replace")
-            return re.search(r"server listening on http://127\.0\.0\.1:(\d+)", output)
-
-        match = wait_for(listen, BOOT_TIMEOUT, "OpenCode did not start listening")
+        match = wait_for(self.listen, BOOT_TIMEOUT, "OpenCode did not start listening")
         self.base = f"http://127.0.0.1:{match[1]}"
         if self.major == 2:
             # The poll returns where the password is, so the shared wait_for never carries the secret.
@@ -298,12 +236,6 @@ class Server:
             **({"variant": self.variant} if self.variant else {}),
             "parts": [{"type": "text", "text": PROMPT}],
         }, timeout=BOOT_TIMEOUT)
-
-    def messages(self, session):
-        path = f"/session/{session}/message"
-        if self.major == 2:
-            return self.request("GET", "/api" + path + "?order=asc&limit=200")["data"]
-        return self.request("GET", path)
 
     def pending(self, session):
         if self.major == 2:

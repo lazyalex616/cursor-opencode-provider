@@ -1,19 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { mapAvailableModelsResponse, normalizeModelCache, resolveVariantParameters, type ModelInfo, type ModelVariant } from "../src/models.js"
 
-function variant(context: string, effort: string, fast = false): ModelVariant {
-  return {
-    key: `${context}-${effort}-${fast}`,
-    displayName: `${context} ${effort} ${fast}`,
-    isDefaultNonMax: context === "256k" && effort === "high" && fast,
-    isDefaultMax: context !== "256k" && effort === "high" && fast,
-    parameterValues: [
-      { id: "context", value: context },
-      { id: "reasoning_effort", value: effort },
-      { id: "fast", value: String(fast) },
-    ],
-  }
-}
+import { variant } from "./model-variant.js"
 
 describe("effort and tuple validation", () => {
   it.each(["effort", "reasoning", "reasoning_effort"])(

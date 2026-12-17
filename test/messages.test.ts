@@ -9,6 +9,19 @@ import { readAllFields } from "../src/protocol/struct.js"
 import { mapAvailableModelsResponse } from "../src/models.js"
 
 describe("message round-trip", () => {
+  it("owns separate fields on equivalent contexts and distinct shell suffixes", () => {
+    const types = getMessageTypes()
+    const fields = (name: string) => types.lookupType(name).fieldsArray
+    const request = fields("RequestContext")
+    const payload = fields("RequestContextPayload")
+    expect(request.map(f => f.id)).toEqual([2, 4, 6, 7, 11, 13, 17, 22, 23, 24, 25, 29, 33, 34, 36, 39, 40, 41, 42, 43, 44, 45, 46, 47])
+    for (const [i, field] of request.entries()) {
+      expect(field).not.toBe(payload[i]!)
+      expect(payload[i]).toMatchObject({ id: field.id, name: field.name, type: field.type, repeated: field.repeated })
+    }
+    expect(fields("ShellSuccess").map(f => f.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14])
+    expect(fields("ShellFailure").map(f => f.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 10, 11])
+  })
   it("encodes system context injection at Cursor's declared wire fields", () => {
     const data = encodeMessage("ConversationAction", { inject_context_action: {
       injection_id: "i", expected_run_id: "r", system_context: { producer: "opencode", content: "note" },

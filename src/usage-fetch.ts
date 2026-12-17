@@ -7,6 +7,7 @@
 import { decodeJwtPayload } from "./auth.js"
 import { withAbortDeadline } from "./deadline.js"
 import { trace } from "./debug.js"
+import { asRecord as record } from "./values.js"
 import { CURSOR_WEBSITE_HOST } from "./shared.js"
 import { unaryDashboard, type DashboardUsageMethod } from "./transport/connect.js"
 import {
@@ -42,10 +43,6 @@ const EVENTS_PAGE_SIZE = 1_000
 const EVENTS_MAX_PAGES = 50
 /** One page carries up to a thousand events; the default unary deadline is for small answers. */
 const EVENTS_TIMEOUT_MS = 30_000
-
-function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-}
 
 /**
  * Every usage event of the window, or `undefined` when the pages do not add up

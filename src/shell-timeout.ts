@@ -3,6 +3,8 @@ import { tmpdir } from "node:os"
 import { basename, delimiter, dirname as pathDirectory, join, resolve } from "node:path"
 import { payloadShellLines, releaseUnstartedTerminal, START_IN_OWN_GROUP, TIMEOUT_EXIT_CODE } from "./terminal-runner.js"
 import { processShared } from "./process-shared.js"
+import { shellQuote } from "./shell-args.js"
+import { rememberBounded, stringOrEmpty } from "./values.js"
 import { nativeShellNumber, registerNativeBackgroundedShell } from "./shell-native.js"
 import { beginShellKillCall, endShellKillCall, trackNativeShellNotice, watchManagedShell } from "./shell-completion.js"
 
@@ -156,9 +158,7 @@ export function setCursorShellPath(shell: string | undefined, directory?: string
   const selected = shell?.trim() || undefined
   if (!directory) { shellConfiguration.defaultShell = selected; return }
   const root = canonicalDirectory(directory)
-  configuredShells.delete(root)
-  configuredShells.set(root, selected)
-  while (configuredShells.size > 512) configuredShells.delete(configuredShells.keys().next().value!)
+  rememberBounded(configuredShells, root, selected, 512)
 }
 
 function executableOnPath(name: string): boolean {
@@ -206,15 +206,7 @@ export function resolveCursorShellKind(
 }
 
 function remember<T>(map: Map<string, T>, key: string, value: T, onEvict?: (value: T) => void): void {
-  map.delete(key)
-  map.set(key, value)
-  while (map.size > MAX_TRACKED_SHELL_CALLS) {
-    const oldest = map.keys().next().value as string | undefined
-    if (!oldest) break
-    const evicted = map.get(oldest)
-    map.delete(oldest)
-    if (evicted !== undefined && onEvict) onEvict(evicted)
-  }
+  rememberBounded(map, key, value, MAX_TRACKED_SHELL_CALLS, onEvict)
 }
 
 function finiteNonNegative(value: unknown): number | undefined {
@@ -239,30 +231,14 @@ export function shellPolicyFromMetadata(
   const nativeOpenCode2 = metadata.native_opencode2 === true
   const terminalsFolder = typeof metadata.terminals_folder === "string" ? metadata.terminals_folder : undefined
   const sessionKey = typeof metadata.session_key === "string" ? metadata.session_key : undefined
-  if (metadata.background_shell_spawn === true) {
-    return {
-      command: typeof metadata.command === "string" ? metadata.command : "",
-      workingDirectory:
-        typeof metadata.working_directory === "string" ? metadata.working_directory : "",
-      timeoutMs: 0,
-      timeoutBehavior: 0,
-      backgroundSpawn: true,
-      ...(nativeOpenCode2 ? { nativeOpenCode2: true } : {}),
-      ...(terminalsFolder ? { terminalsFolder } : {}),
-      ...(sessionKey ? { sessionKey } : {}),
-      ...(hardTimeoutMs !== undefined && hardTimeoutMs > 0 ? { hardTimeoutMs } : {}),
-      ...managed,
-    }
-  }
-  if (metadata.shell_stream !== true) return undefined
-  const timeoutMs = finiteNonNegative(metadata.timeout_ms) ?? 30_000
-  const timeoutBehavior = finiteNonNegative(metadata.timeout_behavior) ?? 0
+  const spawn = metadata.background_shell_spawn === true
+  if (!spawn && metadata.shell_stream !== true) return undefined
   return {
-    command: typeof metadata.command === "string" ? metadata.command : "",
-    workingDirectory:
-      typeof metadata.working_directory === "string" ? metadata.working_directory : "",
-    timeoutMs,
-    timeoutBehavior,
+    command: stringOrEmpty(metadata.command),
+    workingDirectory: stringOrEmpty(metadata.working_directory),
+    timeoutMs: spawn ? 0 : finiteNonNegative(metadata.timeout_ms) ?? 30_000,
+    timeoutBehavior: spawn ? 0 : finiteNonNegative(metadata.timeout_behavior) ?? 0,
+    ...(spawn ? { backgroundSpawn: true } : {}),
     ...(nativeOpenCode2 ? { nativeOpenCode2: true } : {}),
     ...(terminalsFolder ? { terminalsFolder } : {}),
     ...(sessionKey ? { sessionKey } : {}),
@@ -280,10 +256,6 @@ export function registerCursorShellCall(
   if (!policy || !toolCallId.startsWith("cursor_")) return
   // A call evicted before the host ran it must not keep its reserved record.
   remember(policies, toolCallId, policy, (evicted) => releaseUnstartedTerminal(evicted.managedJobDirectory))
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 /**
@@ -587,6 +559,9 @@ export function prepareCursorShellArgs(
   if (!policy) return
   policy.shellPath = options.shellPath ?? policy.shellPath
   beginShellKillCall(toolCallId, policy.sessionKey, policy.command)
+  // The 2.x create hook never installs a POSIX adapter on Windows. Leave the
+  // actual host command and timeout alone; the 15 s grace is for that adapter.
+  if (process.platform === "win32" && policy.nativeOpenCode2) return
   if (!needsShellWrap(policy, options)) return
 
   pendingEnvWraps.add(toolCallId)
@@ -962,7 +937,10 @@ function parseHostBackgroundOutcome(
   if (!runningMeta && !hasHostBackgroundNotice(output)) return undefined
 
   const timeoutMs = hostBackgroundTimeoutMs(output, policy)
-  if (policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
+  // On Windows the host can hand a still-running command back at the foreground
+  // deadline. Reporting an aborted exit loses the handle and invites a second run.
+  const nativeHandoff = process.platform === "win32" && policy?.nativeOpenCode2 && runningMeta
+  if (!nativeHandoff && policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
     return {
       // Keep host text so the model sees why the call ended; display adds the timeout notice.
       output,
@@ -974,7 +952,8 @@ function parseHostBackgroundOutcome(
   if (shellId === undefined) return undefined
   const pid = finiteNonNegative(metadata?.pid) ?? 0
   const outputFile = hostBackgroundOutputFile(metadata)
-  const softMs = policy?.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND ? policy.timeoutMs : 0
+  const softMs = policy?.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND ? policy.timeoutMs
+    : nativeHandoff ? timeoutMs ?? 0 : 0
   return {
     output,
     outcome: {
@@ -1021,7 +1000,10 @@ export function sanitizeCursorShellDisplayOutput(
   capturedOutcome?: CursorShellOutcome,
 ): string {
   if (typeof output !== "string") return output
-  if (policy?.backgroundSpawn) {
+  // OpenCode already displays the native job. Its numeric Cursor id travels
+  // in the structured result, not a second line appended to the transcript.
+  if (policy?.nativeOpenCode2 && capturedOutcome?.kind === "backgrounded") return output
+  if (policy?.backgroundSpawn && !policy.nativeOpenCode2) {
     const spawn = parseBackgroundSpawnOutcome(output, policy)
     if (spawn) return formatShellOutcomeDisplay(spawn.output, spawn.outcome)
     const failed = parseSoftBackgroundOutcome(output, policy)
@@ -1054,7 +1036,7 @@ export function sanitizeCursorShellDisplayOutput(
 /** Sanitize a secondary display string (e.g. Bash `metadata.output`) for a registered call. */
 export function sanitizeRegisteredCursorShellOutput(toolCallId: string, output: string): string {
   if (typeof output !== "string") return output
-  if (typeof toolCallId !== "string" || !toolCallId) return output
+  if (typeof toolCallId !== "string" || !toolCallId.startsWith("cursor_")) return output
   return sanitizeCursorShellDisplayOutput(output, policies.get(toolCallId), outcomes.get(toolCallId))
 }
 

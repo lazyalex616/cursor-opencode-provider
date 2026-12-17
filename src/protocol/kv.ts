@@ -6,11 +6,7 @@ import {
   setConversationBlob,
 } from "./blob-store.js"
 
-function hex(b: Uint8Array): string {
-  let s = ""
-  for (let i = 0; i < b.length; i++) s += b[i]!.toString(16).padStart(2, "0")
-  return s
-}
+import { hex } from "./bytes.js"
 
 /**
  * Handle a server `KvServerMessage` (AgentServerMessage #4). Cursor moves large

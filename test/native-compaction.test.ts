@@ -9,6 +9,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import http2 from "node:http2"
 import net from "node:net"
+import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -21,6 +22,7 @@ import { markCompactionSession } from "../src/compaction-marker.js"
 import type { AISDKHooks, PluginContext, SessionCompaction } from "../src/opencode2/types.js"
 import { CURSOR_WIRE_MODEL_ID_KEY } from "../src/models.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { encodePersistedHostNotes } from "../src/protocol/host-notes.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { cacheHttp2SessionForTests, closeCachedHttp2SessionsForTests } from "../src/transport/connect.js"
@@ -38,7 +40,7 @@ import {
 } from "../src/language-model.js"
 import { resetConversationBindingsForTests } from "../src/protocol/conversation-bind.js"
 import { resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
-import { resetTurnProvenanceForTests } from "../src/protocol/turn-provenance.js"
+import { recordWithdrawal, resetTurnProvenanceForTests, withdrawalStatus } from "../src/protocol/turn-provenance.js"
 import { resetFrozenRequestContextsForTests } from "../src/context/frozen.js"
 import {
   getPersistedConversation,
@@ -73,9 +75,9 @@ import { recordEarlySteer, resetHostSteersForTests, serializeEarlySteers } from 
 import { MAX_ACTIVE_CONVERSATION_BINDINGS, peekConversationId, sessionIdToUuid } from "../src/protocol/conversation-bind.js"
 import { seedText } from "./seed-text.js"
 import { markShellCompletionSeen, trackNativeShellNotice } from "../src/shell-completion.js"
+import { sharedStateKey } from "../src/package-identity.js"
 
 const ORIGIN = "https://agentn.native-compaction-test.cursor.sh"
-const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
 
 type Run = {
   request: Record<string, any>
@@ -110,10 +112,7 @@ function rejectRun(run: Run, code: string, retryAfter?: { nanos: number }): void
 }
 
 beforeAll(async () => {
-  for (const key of PROXY_KEYS) {
-    savedProxy[key] = process.env[key]
-    delete process.env[key]
-  }
+  suspendProxy(savedProxy)
   server = http2.createServer()
   server.on("stream", (stream, headers) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
@@ -132,15 +131,11 @@ beforeAll(async () => {
       }, 100)
       return
     }
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     let run: Run | undefined
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
-        const message = decodeMessage<Record<string, any>>("AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }))
-        pending = pending.subarray(5 + length)
+      for (const envelope of receive(chunk)) {
+        const message = decodeMessage<Record<string, any>>("AgentClientMessage", decodeFramePayload(envelope))
         if (message.run_request) {
           run = {
             request: message.run_request,
@@ -160,26 +155,13 @@ beforeAll(async () => {
       }
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address() as net.AddressInfo
-  client = http2.connect(`http://127.0.0.1:${address.port}`)
-  await new Promise<void>((resolve, reject) => {
-    client.once("connect", () => resolve())
-    client.once("error", reject)
-  })
+  await listenLoopback(server)
+  client = connectLoopback(server)
+  await waitForConnect(client)
 })
 
 afterAll(async () => {
-  closeCachedHttp2SessionsForTests()
-  client?.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  for (const key of PROXY_KEYS) {
-    if (savedProxy[key] === undefined) delete process.env[key]
-    else process.env[key] = savedProxy[key]
-  }
+  await closeLoopback(server, client, closeCachedHttp2SessionsForTests, savedProxy)
 })
 
 let previousCache: string | undefined
@@ -187,12 +169,8 @@ let root = ""
 
 async function ensureClient(): Promise<void> {
   if (!client || client.closed || client.destroyed) {
-    const address = server.address() as net.AddressInfo
-    client = http2.connect(`http://127.0.0.1:${address.port}`)
-    await new Promise<void>((resolve, reject) => {
-      client.once("connect", () => resolve())
-      client.once("error", reject)
-    })
+    client = connectLoopback(server)
+    await waitForConnect(client)
   }
   cacheHttp2SessionForTests(ORIGIN, client)
 }
@@ -1563,6 +1541,30 @@ describe("compaction when the checkpoint is missing host history", () => {
       expect(next.action.user_message_action?.user_message.text).not.toBe(HISTORY_IMPORT_ACK)
     },
   )
+
+  it("imports an unanswered request once without promoting a withdrawn shell after compaction and restart", async () => {
+    script = (run, message) => answer(run, message)
+    await read({ prompt: [user("Hello")], tools })
+    const conversationId = runs[0]!.request.conversation_id
+    const toolCallId = "cursor_prior_7"
+    recordWithdrawal(SESSION, conversationId, toolCallId)
+    rememberLostRequest({ sessionKey: SESSION, conversationId, checkpoint: getCheckpoint(conversationId), text: "Still unanswered" })
+    await compaction([user("Hello"), assistant("Cursor answer"),
+      { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName: "shell", input: {} }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId, toolName: "shell", output: { type: "text", value: "late output" } }] },
+    ], hook)
+    const seed = seedText(runs[1]!.request.action.user_message_action)
+    expect(seed.split("Still unanswered")).toHaveLength(2)
+    expect(seed).toContain('"status":"withdrawn"')
+    expect(seed).not.toContain("late output")
+    expect(runs[2]!.request.action.summarize_action).toEqual({})
+    await restart()
+    resetTurnProvenanceForTests()
+    await read({ prompt: [user("Next")], tools })
+    expect(withdrawalStatus(SESSION, toolCallId)).toBe("withdrawn")
+    expect(runs[3]!.request.conversation_id).toBe(runs[2]!.request.conversation_id)
+    expect(runs[3]!.request.action.user_message_action.prepend_user_messages ?? []).toHaveLength(0)
+  })
 
   it("imports a lost request on the current checkpoint, then summarizes the next compaction in place", async () => {
     script = (run, message) => answer(run, message)
@@ -3648,8 +3650,8 @@ async function withEarlierCopy(body: (copy: {
   sessions: typeof import("../src/session.js")
 }) => Promise<void>): Promise<void> {
   const globals = globalThis as unknown as Record<symbol, unknown>
-  const handoffs = globals[Symbol.for("cursor-opencode-provider.run-handoff-listeners.v1")] as Map<string, unknown>
-  const stops = globals[Symbol.for("cursor-opencode-provider.host-interrupt-listeners")] as Set<unknown>
+  const handoffs = globals[sharedStateKey("run-handoff-listeners.v1")] as Map<string, unknown>
+  const stops = globals[sharedStateKey("host-interrupt-listeners")] as Set<unknown>
   const ownHandoffs = new Set(handoffs.keys())
   const ownStops = new Set(stops)
   const graph = path.join(root, "earlier-copy")
@@ -3689,7 +3691,7 @@ describe("native compaction across OpenCode Locations", () => {
     script = (run, message) => answer(run, message)
     await read({ prompt: [user("Hello")], tools })
     const shared = (globalThis as unknown as Record<symbol, Map<string, Set<string>>>)[
-      Symbol.for("cursor-opencode-provider.open-runs-by-session.v1")]!
+      sharedStateKey("open-runs-by-session.v1")]!
     shared.set(SESSION, new Set(["run-in-another-location"]))
     try {
       const failure = await compaction([user("Summarize.")]).then(() => undefined, (error: unknown) => error)

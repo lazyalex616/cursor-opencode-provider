@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { pidReusedSince, processAlive } from "./process-alive.js"
 import { processShared } from "./process-shared.js"
 import { trace } from "./debug.js"
+import { rememberBounded } from "./values.js"
 
 const MAX_NATIVE_SHELLS = 512
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
@@ -40,9 +41,7 @@ const store = processShared("shell-native-views.v2", () => ({
 }))
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
-  map.delete(key)
-  map.set(key, value)
-  while (map.size > MAX_NATIVE_SHELLS) map.delete(map.keys().next().value!)
+  rememberBounded(map, key, value, MAX_NATIVE_SHELLS)
 }
 
 /** A running shell keeps its view: without one its own session cannot read the record. */

@@ -91,6 +91,44 @@ interface UnaryJsonOptions {
   signal?: AbortSignal
 }
 
+/** One POST within the caller's deadline. Construct and encode the body inside the request error boundary. */
+async function postUnaryJson(
+  operation: string,
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  body: () => unknown,
+): Promise<Record<string, unknown>> {
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify(body()),
+      signal,
+    })
+  } catch (cause) {
+    throw new CursorTransportError(`${operation} network request failed`, {
+      transient: true,
+      replaySafe: true,
+      code: errorCode(cause),
+      cause,
+    })
+  }
+
+  if (!res.ok) throw await cursorHttpResponseError(`${operation} failed:`, res)
+
+  try {
+    return (await res.json()) as Record<string, unknown>
+  } catch (cause) {
+    throw new CursorProtocolError(`${operation} returned malformed JSON`, { cause })
+  }
+}
+
 /** One Connect unary call with a JSON body on `apiBaseURL`, read-only and replay-safe. */
 async function unaryJson(
   servicePath: string,
@@ -106,36 +144,7 @@ async function unaryJson(
     const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline
     const clientVersion = await resolveClientVersion()
     const headers = buildBaseHeaders(token, clientVersion, options.headers)
-    let res: Response
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: {
-          ...headers,
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: JSON.stringify(body),
-        signal,
-      })
-    } catch (cause) {
-      throw new CursorTransportError(`${operation} network request failed`, {
-        transient: true,
-        replaySafe: true,
-        code: errorCode(cause),
-        cause,
-      })
-    }
-
-    if (!res.ok) {
-      throw await cursorHttpResponseError(`${operation} failed:`, res)
-    }
-
-    try {
-      return (await res.json()) as Record<string, unknown>
-    } catch (cause) {
-      throw new CursorProtocolError(`${operation} returned malformed JSON`, { cause })
-    }
+    return postUnaryJson(operation, url, headers, signal, () => body)
   })
 }
 
@@ -243,37 +252,9 @@ export async function fetchAgentUrl(
       const headers = buildBaseHeaders(token, clientVersion)
 
       trace(`GetServerConfig POST ${url}`)
-      let res: Response
-      try {
-        res = await fetch(url, {
-          method: "POST",
-          headers: {
-            ...headers,
-            "content-type": "application/json",
-            accept: "application/json",
-          },
-          body: JSON.stringify({ telem_enabled: options.telemetryEnabled ?? false }),
-          signal,
-        })
-      } catch (cause) {
-        throw new CursorTransportError("GetServerConfig network request failed", {
-          transient: true,
-          replaySafe: true,
-          code: errorCode(cause),
-          cause,
-        })
-      }
-
-      if (!res.ok) {
-        throw await cursorHttpResponseError("GetServerConfig failed:", res)
-      }
-
-      let body: Record<string, unknown>
-      try {
-        body = (await res.json()) as Record<string, unknown>
-      } catch (cause) {
-        throw new CursorProtocolError("GetServerConfig returned malformed JSON", { cause })
-      }
+      const body = await postUnaryJson("GetServerConfig", url, headers, signal, () => ({
+        telem_enabled: options.telemetryEnabled ?? false,
+      }))
       const cfg = body.agentUrlConfig as { agentnUrl?: string; agentUrl?: string } | undefined
       const raw = cfg?.agentnUrl || cfg?.agentUrl
       const normalized = normalizeAgentRunOrigin(raw)
@@ -327,7 +308,7 @@ function endStreamStatus(frame: { flags: number; payload: Uint8Array }): { code?
 }
 
 const gzipRunFrame = (msg: Uint8Array) => encodeGzipFrame(msg).catch((cause: unknown) => {
-  trace(`Run compression: gzip failed (${cause instanceof Error ? cause.message : String(cause)}); sending the message uncompressed`)
+  trace(`Run compression: gzip failed (${errorMessage(cause)}); sending the message uncompressed`)
   return encodeFrame(0x00, msg)
 })
 const compressedAhead = new WeakMap<Uint8Array, Uint8Array>()
@@ -467,7 +448,7 @@ const _http2Connecting = new Map<string, Promise<http2.ClientHttp2Session>>()
 // because the 'connect' / 'error' event may never fire.
 const CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_SESSION_PING_TIMEOUT_MS = 5_000
-const DEFAULT_READ_IDLE_MS = 120_000
+const DEFAULT_READ_IDLE_MS = 600_000
 export const HTTP2_SESSION_MAX_AGE_MS = 15 * 60_000
 // Cursor CLI pings a direct agent connection before use only after 10 s without a response or ping reply.
 export const HTTP2_SESSION_LIVE_WINDOW_MS = 10_000
@@ -1350,19 +1331,20 @@ export async function bidiRunStream(
     try { stream.close(http2.constants.NGHTTP2_CANCEL) } catch { /* already closing */ }
   }
 
+  const finishLocal = (): boolean => {
+    if (locallyClosed) return false
+    locallyClosed = true
+    writable = false
+    inboundFrames.length = 0
+    pendingChunks.length = 0
+    finishInbound()
+    stopInboundReader()
+    settleTerminal({ kind: "local-close" })
+    return true
+  }
+
   if (abortSignal) {
-    abortHandler = () => {
-      if (!locallyClosed) {
-        locallyClosed = true
-        writable = false
-        inboundFrames.length = 0
-        pendingChunks.length = 0
-        finishInbound()
-        stopInboundReader()
-        settleTerminal({ kind: "local-close" })
-        closeLocally()
-      }
-    }
+    abortHandler = () => { if (finishLocal()) closeLocally() }
     abortSignal.addEventListener("abort", abortHandler, { once: true })
     if (abortSignal.aborted) abortHandler()
   }
@@ -1499,13 +1481,7 @@ export async function bidiRunStream(
       })
     },
     end() {
-      locallyClosed = true
-      writable = false
-      inboundFrames.length = 0
-      pendingChunks.length = 0
-      finishInbound()
-      stopInboundReader()
-      settleTerminal({ kind: "local-close" })
+      if (!finishLocal()) return
       // A blocked write cannot finish gracefully; discard it rather than leave
       // its stream and session referenced after the drain has been rejected.
       if (backpressured || queuedWrites) closeLocally()
@@ -1542,15 +1518,7 @@ export async function bidiRunStream(
       }
     },
     destroy() {
-      if (!locallyClosed) {
-        locallyClosed = true
-        writable = false
-        inboundFrames.length = 0
-        pendingChunks.length = 0
-        finishInbound()
-        stopInboundReader()
-        settleTerminal({ kind: "local-close" })
-      }
+      finishLocal()
       // end() may already have half-closed the request. destroy() must still
       // reset the stream if the peer has left its response open.
       closeLocally()

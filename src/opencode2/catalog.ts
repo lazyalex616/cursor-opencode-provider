@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { PACKAGE_NAME } from "../package-identity.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import {
   CURSOR_VARIANT_PARAMETERS_KEY,
@@ -27,10 +28,8 @@ import type { ConnectionInfo, ModelVariantInfo, ProviderEditor } from "./types.j
 /** Integration id owning Cursor credentials. Matches the provider id. */
 export const CURSOR_INTEGRATION_ID = CURSOR_PROVIDER_ID
 
-const PACKAGE_NAME = "cursor-opencode-provider"
-
-/** The published package, which the host installs from the registry. */
-export const CURSOR_AISDK_REGISTRY_PACKAGE = `aisdk:${PACKAGE_NAME}`
+/** A file name no build of this package writes. */
+const UNVERIFIED_ENTRY = "cursor-for-opencode-unverified-entry.js"
 
 type PackageManifest = {
   name?: unknown
@@ -75,15 +74,16 @@ function nearestManifest(directory: string): string | undefined {
 }
 
 /**
- * The built package entry beside this module, when it is a local build of this
- * package. Both modules must resolve into the same package's dist tree, and
- * the package manifest must declare dist/index.js as its root entry.
+ * The built package entry beside this module, when it is a build of this
+ * package: a checkout, or a copy installed into a host cache's node_modules.
+ * Both modules must resolve into the same package's dist tree, and the package
+ * manifest must name this package and declare dist/index.js as its root entry.
+ * The directory's own name plays no part.
  */
 function verifiedLocalEntry(moduleUrl: string): string | undefined {
   try {
     if (!moduleUrl.startsWith("file:")) return undefined
     const modulePath = realpathSync(fileURLToPath(moduleUrl))
-    if (modulePath.split(path.sep).includes("node_modules")) return undefined
     const moduleDirectory = path.dirname(modulePath)
     const manifestPath = nearestManifest(moduleDirectory)
     if (!manifestPath) return undefined
@@ -101,6 +101,18 @@ function verifiedLocalEntry(moduleUrl: string): string | undefined {
   }
 }
 
+/** Beside the catalog module, so the host's import fails rather than finding another file. */
+function unverifiedEntry(moduleUrl: string): string {
+  try {
+    if (moduleUrl.startsWith("file:")) {
+      return pathToFileURL(path.join(path.dirname(fileURLToPath(moduleUrl)), UNVERIFIED_ENTRY)).href
+    }
+  } catch {
+    // Not a usable file URL.
+  }
+  return `file:///${UNVERIFIED_ENTRY}`
+}
+
 /**
  * The AI SDK package published in the provider inventory.
  *
@@ -108,15 +120,15 @@ function verifiedLocalEntry(moduleUrl: string): string | undefined {
  * `aisdk.hook("sdk")` / `("language")` extension points we supply the provider
  * through. When our `sdk` hook does not claim the event, the host's own loader
  * resolves this package instead: it imports an `aisdk:file://…` entry directly
- * and installs any other name from the registry into its cache.
+ * and installs any other name from the registry into its cache. This package
+ * has no registry copy, so it only ever publishes a file entry:
  *
- * In priority order:
  * 1. `CURSOR_OPENCODE2_DEV_ENTRY`, an explicit entry file (e.g. `dist/index.js`).
- * 2. `CURSOR_OPENCODE2_USE_LOCAL_DIST=0` selects the published package.
- * 3. A verified local build's own `dist/index.js` (`verifiedLocalEntry`), so a
- *    fallback runs the same build as the plugin rather than the published one.
- * 4. The published package: registry installs, source runs, and missing or
- *    unverified local entries.
+ * 2. The verified build's own `dist/index.js` (`verifiedLocalEntry`), so a
+ *    fallback runs the same build as the plugin.
+ * 3. Otherwise (source runs, missing or unverified entries) a file no build
+ *    writes: the host's fallback fails instead of installing a package named
+ *    like this one, or the upstream package, from npm.
  */
 export function resolveAiSdkPackageSpec(
   moduleUrl: string = import.meta.url,
@@ -124,9 +136,8 @@ export function resolveAiSdkPackageSpec(
 ): string {
   const devEntry = env.CURSOR_OPENCODE2_DEV_ENTRY
   if (devEntry) return `aisdk:${pathToFileURL(devEntry).href}`
-  if (env.CURSOR_OPENCODE2_USE_LOCAL_DIST?.trim() === "0") return CURSOR_AISDK_REGISTRY_PACKAGE
   const entry = verifiedLocalEntry(moduleUrl)
-  return entry ? `aisdk:${pathToFileURL(entry).href}` : CURSOR_AISDK_REGISTRY_PACKAGE
+  return `aisdk:${entry ? pathToFileURL(entry).href : unverifiedEntry(moduleUrl)}`
 }
 
 /** Resolved once per module copy, from the environment the host started with. */

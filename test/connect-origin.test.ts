@@ -15,6 +15,7 @@ import {
   resolveAgentOrigin,
   shouldReuseHttp2Session,
   unaryAvailableModels,
+  unaryDashboard,
 } from "../src/transport/connect.js"
 import { createCursor } from "../src/index.js"
 import { resetClientVersionCache } from "../src/protocol/client-version.js"
@@ -110,6 +111,44 @@ describe("buildBaseHeaders", () => {
   it("uses the supplied client version", () => {
     const headers = buildBaseHeaders("token", "cli-test-123")
     expect(headers["x-cursor-client-version"]).toBe("cli-test-123")
+  })
+})
+
+describe("unary JSON transport", () => {
+  it("posts once per call and keeps caller headers off GetServerConfig", async () => {
+    const realFetch = globalThis.fetch
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    const options = { apiBaseURL: "https://api.example.test/nested", headers: { "x-fixture": "caller" } }
+    globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit) => {
+      if (String(input).includes("cursor.com/install")) return new Response(INSTALLER_FIXTURE)
+      calls.push({ url: String(input), init })
+      return Response.json({ agentUrlConfig: { agentnUrl: "agentn.us.api5.cursor.sh" } })
+    }) as unknown as typeof fetch
+    try {
+      await unaryAvailableModels("fixture", options)
+      await fetchAgentUrl("fixture", options)
+      await unaryDashboard("GetFilteredUsageEvents", "fixture", options, { page: 2 })
+      expect(calls.map(call => call.url)).toEqual([
+        "https://api.example.test/aiserver.v1.AiService/AvailableModels",
+        "https://api.example.test/aiserver.v1.ServerConfigService/GetServerConfig",
+        "https://api.example.test/aiserver.v1.DashboardService/GetFilteredUsageEvents",
+      ])
+      expect(calls.map(({ init }) => new Headers(init.headers).get("x-fixture"))).toEqual(["caller", null, "caller"])
+      expect(calls.map(({ init }) => JSON.parse(String(init.body)))).toEqual([
+        { includeLongContextModels: true, useModelParameters: true, useCloudAgentEffortModes: true },
+        { telem_enabled: false },
+        { page: 2 },
+      ])
+      for (const { init } of calls) {
+        expect(init.method).toBe("POST")
+        expect(new Headers(init.headers).get("accept")).toBe("application/json")
+        expect(new Headers(init.headers).get("content-type")).toBe("application/json")
+        expect(init.signal).toBeInstanceOf(AbortSignal)
+      }
+    } finally {
+      globalThis.fetch = realFetch
+      resetClientVersionCache()
+    }
   })
 })
 

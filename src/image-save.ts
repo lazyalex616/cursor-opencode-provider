@@ -7,10 +7,21 @@
  * the plugin package; this module is safe on every graph.
  */
 
+import { imageContentHash } from "./image-bytes.js"
 import fs from "node:fs"
 import path from "node:path"
 import { errorMessage, trace } from "./debug.js"
-import { finishCursorImageSave, takePendingCursorImage, type PendingCursorImage } from "./image-staging.js"
+import {
+  MAX_DISTINCT_IMAGE_NAMES,
+  distinctImageName,
+  finishCursorImageSave,
+  peekPendingCursorImage,
+  recordCursorImageSaveReceipt,
+  reservedByOtherImage,
+  sameBytes,
+  takePendingCursorImage,
+  type PendingCursorImage,
+} from "./image-staging.js"
 
 /**
  * Marks a refusal that must reach Cursor as `WriteResult.permission_denied`
@@ -24,6 +35,8 @@ export const IMAGE_PERMISSION_DENIED_PREFIX = "CursorImagePermissionDenied:"
 export type ImageSaveToolContext = {
   worktree: string
   directory: string
+  /** Host session running the tool; an image staged for another session is not this caller's to save. */
+  sessionID?: string
   /**
    * Classic OpenCode supplies ToolContext.ask; OpenCode 2 adapts the public
    * plugin permission.assert API. Native entrypoints require that callback.
@@ -141,12 +154,14 @@ export async function executeCursorImageSave(
   const imageId = typeof args.image_id === "string" ? args.image_id : ""
   if (!imageId) throw new Error("No image id was provided, so there is nothing to save.")
 
+  // Expired, already committed, never existed, or staged for another session.
+  // Identical response for all: nothing here should confirm whether an id was
+  // ever valid, and a caller of the wrong session must not burn the handle.
+  const missing = () => new Error("No pending Cursor image matches that id. It may have already been saved or expired.")
+  const staged = peekPendingCursorImage(imageId)
+  if (staged?.sessionId && staged.sessionId !== ctx.sessionID) throw missing()
   const image = takePendingCursorImage(imageId)
-  if (!image) {
-    // Expired, already committed, or never existed. Identical response for all
-    // three: nothing here should confirm whether an id was ever valid.
-    throw new Error("No pending Cursor image matches that id. It may have already been saved or expired.")
-  }
+  if (!image) throw missing()
   // The path stays reserved through the permission wait, so another image
   // staged meanwhile under the same name is kept beside it.
   try {
@@ -156,12 +171,73 @@ export async function executeCursorImageSave(
   }
 }
 
+/**
+ * Remove the file a failed save created, and only that file: another writer
+ * may have put its own file at the name since, which is left alone.
+ */
+function removeIfCreated(target: string, created: fs.BigIntStats | undefined): void {
+  if (!created) return
+  try {
+    const current = fs.lstatSync(target, { bigint: true })
+    if (current.isFile() && current.dev === created.dev && current.ino === created.ino) fs.unlinkSync(target)
+  } catch { /* the save's own failure is what gets reported */ }
+}
+
+/** `target` already holds exactly `data` as a regular file (never through a link). */
+function holdsBytes(target: string, data: Uint8Array): boolean {
+  try {
+    const stat = fs.lstatSync(target)
+    return stat.isFile() && stat.size === data.length && sameBytes(fs.readFileSync(target), data)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Save under the first name nothing else holds. Each candidate is checked for
+ * containment and permission as the actual path, then created exclusively
+ * (O_CREAT|O_EXCL), so a file that appeared meanwhile, from another process or
+ * during the permission wait, is never overwritten: the next name is checked
+ * and authorized again. A name already holding these exact bytes is the saved
+ * file (a resent write). A failed write removes the file it created, never a
+ * file another writer put at the name.
+ */
 async function commitCursorImage(image: PendingCursorImage, ctx: ImageSaveToolContext): Promise<ImageSaveResult> {
   const workspace = ctx.worktree || ctx.directory
   const allowedRoots = [image.projectDir, workspace].filter((root): root is string => !!root)
-  const contained = resolveContainedImagePath(image.path, allowedRoots)
+  // Staging retains a mutable view, so the dispatch digest is not proof of these bytes.
+  const hash = imageContentHash(image.data)
+  for (let attempt = 0; attempt <= MAX_DISTINCT_IMAGE_NAMES; attempt++) {
+    const candidate = distinctImageName(image.path, hash, attempt)
+    if (reservedByOtherImage(candidate, image.data, image.id)) continue
+    const saved = await saveAtCandidate(image, ctx, candidate, allowedRoots, workspace)
+    if (saved === "taken") continue
+    recordCursorImageSaveReceipt({
+      id: image.id,
+      path: saved.path,
+      bytes: image.data.length,
+      ...(image.sessionId ? { sessionId: image.sessionId } : {}),
+      savedAt: Date.now(),
+    })
+    return saved.result
+  }
+  throw new Error(`No free name for the image beside ${image.path}; nothing was overwritten.`)
+}
+
+async function saveAtCandidate(
+  image: PendingCursorImage,
+  ctx: ImageSaveToolContext,
+  candidate: string,
+  allowedRoots: string[],
+  workspace: string,
+): Promise<{ path: string; result: ImageSaveResult } | "taken"> {
+  // A link at the name is never written or reported through, whatever it points at.
+  try {
+    if (fs.lstatSync(candidate).isSymbolicLink()) return "taken"
+  } catch { /* nothing there yet */ }
+  const contained = resolveContainedImagePath(candidate, allowedRoots)
   if ("error" in contained) {
-    trace(`image save: refused path=${JSON.stringify(image.path)} reason=${contained.error}`)
+    trace(`image save: refused path=${JSON.stringify(candidate)} reason=${contained.error}`)
     throw new Error(`Refusing to save the generated image: ${contained.error}.`)
   }
 
@@ -213,7 +289,7 @@ async function commitCursorImage(image: PendingCursorImage, ctx: ImageSaveToolCo
 
   // Permission may wait on the user. Re-resolve afterward so a directory
   // replaced during that wait cannot redirect the authorized write.
-  const current = resolveContainedImagePath(image.path, allowedRoots)
+  const current = resolveContainedImagePath(candidate, allowedRoots)
   if ("error" in current || current.path !== contained.path) {
     throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} The image target changed while permission was pending.`)
   }
@@ -222,32 +298,62 @@ async function commitCursorImage(image: PendingCursorImage, ctx: ImageSaveToolCo
   // exist on a first generation, so the parent chain is created here — after
   // the permission, so a refusal leaves no directories behind.
   const directory = path.dirname(contained.path)
-  let fd: number | undefined
-  try {
-    fs.mkdirSync(directory, { recursive: true })
-    fd = fs.openSync(
-      contained.path,
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0),
-      0o666,
-    )
-    fs.writeFileSync(fd, image.data)
-  } catch (error) {
-    // Most often something already occupies a path component (EEXIST/ENOTDIR).
+  const failure = (error: unknown) => {
+    // Most often something already occupies a path component (ENOTDIR).
     // Say which path is blocked; the raw errno alone tells the model nothing.
     const reason = errorMessage(error)
     trace(`image save: write failed path=${JSON.stringify(contained.path)} reason=${reason}`)
-    throw new Error(
+    return new Error(
       `Could not save the generated image to ${contained.path}: ${reason}. `
       + `Check that ${directory} is a writable directory.`,
     )
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd)
+  }
+  try {
+    fs.mkdirSync(directory, { recursive: true })
+  } catch (error) {
+    throw failure(error)
+  }
+  let fd: number
+  try {
+    fd = fs.openSync(
+      contained.path,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+      0o666,
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw failure(error)
+    if (!holdsBytes(contained.path, image.data)) {
+      trace(`image save: name taken by other content path=${JSON.stringify(contained.path)}; choosing another`)
+      return "taken"
+    }
+    trace(`image save: already holds these bytes path=${JSON.stringify(contained.path)}; nothing rewritten`)
+    return { path: contained.path, result: savedResult(editPattern, contained.path, image) }
+  }
+  let created: fs.BigIntStats | undefined
+  try {
+    created = fs.fstatSync(fd, { bigint: true })
+  } catch { /* without its identity the file is left in place on failure */ }
+  try {
+    fs.writeFileSync(fd, image.data)
+  } catch (error) {
+    try { fs.closeSync(fd) } catch { /* reported below */ }
+    removeIfCreated(contained.path, created)
+    throw failure(error)
+  }
+  try {
+    fs.closeSync(fd)
+  } catch (error) {
+    removeIfCreated(contained.path, created)
+    throw failure(error)
   }
   trace(
     `image save: wrote path=${JSON.stringify(contained.path)} ` +
       `bytes=${image.data.length} mime=${image.mime}`,
   )
+  return { path: contained.path, result: savedResult(editPattern, contained.path, image) }
+}
 
+function savedResult(editPattern: string, savedPath: string, image: PendingCursorImage): ImageSaveResult {
   // No `attachments`, deliberately. OpenCode gates media-in-tool-result on an
   // allowlist of `model.api.npm` values (@ai-sdk/anthropic, @ai-sdk/openai, …)
   // that no third-party provider can join, so an image attachment is always
@@ -260,7 +366,7 @@ async function commitCursorImage(image: PendingCursorImage, ctx: ImageSaveToolCo
   // server-side already.
   return {
     title: editPattern,
-    output: `Saved the generated image to ${contained.path} (${image.data.length} bytes).`,
+    output: `Saved image to ${savedPath} (${image.data.length} bytes).`,
     bytes: image.data.length,
   }
 }

@@ -1,3 +1,5 @@
+import { processShared } from "./process-shared.js"
+
 /**
  * OpenCode 2 evaluates a fresh copy of this package for each Location and again
  * on every plugin reload (upstream v2.5.1 `packages/plugin/src/source.bun.ts`
@@ -20,9 +22,7 @@ export type RunHandoff = {
 
 type HandoffListener = (openCodeSessionId: string) => Promise<RunHandoff>
 
-const LISTENERS = Symbol.for("cursor-opencode-provider.run-handoff-listeners.v1")
-const globals = globalThis as typeof globalThis & { [LISTENERS]?: Map<string, HandoffListener> }
-const listeners = globals[LISTENERS] ??= new Map()
+const listeners = processShared("run-handoff-listeners.v1", () => new Map<string, HandoffListener>())
 
 /** Register this copy's hand-off under its copy id. A copy keeps answering after the host stops calling it. */
 export function onRunHandoff(copyId: string, listener: HandoffListener): () => void {

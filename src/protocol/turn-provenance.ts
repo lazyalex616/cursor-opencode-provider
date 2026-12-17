@@ -1,4 +1,5 @@
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
+import { rememberBounded } from "../values.js"
 
 // A sticky Cursor conversation only knows what Cursor itself produced. When the
 // host answers a turn with another model (another provider or a local model)
@@ -18,6 +19,8 @@ const MAX_TOOL_CALL_IDS = 64
 const MAX_TEXT_CHARS = 4 * 1024
 
 type EmittedStep = {
+  /** A text-only final step can follow a separate assistant tool step. */
+  precedingToolIds?: string[]
   /** Tool call ids emitted in the step. */
   toolCallIds: string[]
   /** Whitespace-free text emitted in the step (first 4 KiB). */
@@ -41,6 +44,9 @@ export type ImportedStep = { text: string; toolCallIds: readonly string[] }
 /** The latest non-empty step, as fields of the record itself. */
 export type TurnProvenance = EmittedStep & {
   conversationId: string
+  /** Host call ids whose late results cannot prove completion. */
+  withdrawn?: string[]
+  withdrawalOverflow?: true
   /**
    * The latest step has not finished: it is still streaming, or the host
    * stopped it. The host may keep only what it read of it, or drop it.
@@ -71,20 +77,43 @@ function normalizeText(text: string): string {
 }
 
 function touch(sessionKey: string, entry: Entry): Entry {
-  provenanceBySession.delete(sessionKey)
-  provenanceBySession.set(sessionKey, entry)
-  while (provenanceBySession.size > MAX_PROVENANCE_SESSIONS) {
-    const oldest = provenanceBySession.keys().next().value as string | undefined
-    if (!oldest) break
-    provenanceBySession.delete(oldest)
-  }
+  rememberBounded(provenanceBySession, sessionKey, entry, MAX_PROVENANCE_SESSIONS)
   return entry
 }
 
 function entryFor(sessionKey: string, conversationId: string): Entry {
   const existing = provenanceBySession.get(sessionKey)
   if (existing && existing.conversationId === conversationId) return touch(sessionKey, existing)
-  return touch(sessionKey, { conversationId, toolCallIds: [], text: "", textWithReasoning: "", stepPending: false })
+  return touch(sessionKey, { conversationId, toolCallIds: [], text: "", textWithReasoning: "", stepPending: false,
+    ...withdrawals(existing) })
+}
+
+const MAX_WITHDRAWALS = 256
+function withdrawals(value?: Partial<TurnProvenance>): Pick<TurnProvenance, "withdrawn" | "withdrawalOverflow"> {
+  const ids = Array.isArray(value?.withdrawn) ? value.withdrawn : []
+  const kept = ids.slice(0, MAX_WITHDRAWALS).filter(id => typeof id === "string" && id.length <= 512)
+  return {
+    ...(kept.length ? { withdrawn: kept } : {}),
+    ...(value?.withdrawalOverflow || kept.length !== ids.length ? { withdrawalOverflow: true } : {}),
+  }
+}
+
+export function recordWithdrawal(sessionKey: string, conversationId: string, callId: string): void {
+  const current = provenanceBySession.get(sessionKey)
+  if (current && current.conversationId !== conversationId) return
+  const entry = entryFor(sessionKey, conversationId)
+  const ids = entry.withdrawn ??= []
+  if (ids.includes(callId)) return
+  if (ids.length >= MAX_WITHDRAWALS || callId.length > 512) entry.withdrawalOverflow = true
+  else ids.push(callId)
+}
+
+/** Keep uncertain calls out of completed history, even after the owning Run is gone. */
+export function withdrawalStatus(sessionKey: string | undefined, id: string): "withdrawn" | "unconfirmed" | undefined {
+  if (!sessionKey) return
+  const entry = provenanceBySession.get(sessionKey)
+  if (entry?.withdrawn?.includes(id)) return "withdrawn"
+  if (entry?.withdrawalOverflow && /^cursor(?:_|-early_)/.test(id)) return "unconfirmed"
 }
 
 function appendCapped(value: string, delta: string): string {
@@ -97,6 +126,7 @@ function hasContent(step: EmittedStep): boolean {
 
 function copyStep(step: EmittedStep): EmittedStep {
   return {
+    ...(step.precedingToolIds?.length ? { precedingToolIds: [...step.precedingToolIds] } : {}),
     toolCallIds: [...step.toolCallIds],
     text: step.text,
     textWithReasoning: step.textWithReasoning,
@@ -112,6 +142,7 @@ function contentEntry(sessionKey: string, conversationId: string): Entry {
     entry.stepPending = false
     entry.unfinished = true
     entry.toolCallIds = []
+    delete entry.precedingToolIds
     entry.text = ""
     entry.textWithReasoning = ""
     delete entry.settledToolNotice
@@ -154,6 +185,9 @@ export function finishEmittedStep(sessionKey: string, conversationId: string): v
   const entry = provenanceBySession.get(sessionKey)
   if (!entry || entry.conversationId !== conversationId || entry.stepPending) return
   entry.unfinished = false
+  if (!entry.toolCallIds.length && entry.previous?.toolCallIds.length) {
+    entry.precedingToolIds = [...entry.previous.toolCallIds]
+  }
   entry.previous = undefined
 }
 
@@ -206,6 +240,7 @@ export function getTurnProvenance(sessionKey: string): TurnProvenance | undefine
   if (!entry) return undefined
   return {
     conversationId: entry.conversationId,
+    ...withdrawals(entry),
     ...copyStep(entry),
     ...(entry.unfinished ? { unfinished: true } : {}),
     ...(entry.unfinished && entry.previous ? { previous: copyStep(entry.previous) } : {}),
@@ -217,6 +252,7 @@ export function getTurnProvenance(sessionKey: string): TurnProvenance | undefine
 export function restoreTurnProvenance(sessionKey: string, value: TurnProvenance): void {
   touch(sessionKey, {
     conversationId: value.conversationId,
+    ...withdrawals(value),
     ...copyStep(value),
     ...(value.unfinished ? { unfinished: true } : {}),
     ...(value.unfinished && value.previous ? { previous: copyStep(value.previous) } : {}),
@@ -240,6 +276,9 @@ export function serializeTurnProvenance(value: TurnProvenance): string {
 
 function parseStep(value: Partial<EmittedStep>): EmittedStep {
   return {
+    ...(Array.isArray(value.precedingToolIds) ? {
+      precedingToolIds: value.precedingToolIds.filter((id): id is string => typeof id === "string").slice(0, MAX_TOOL_CALL_IDS),
+    } : {}),
     toolCallIds: Array.isArray(value.toolCallIds)
       ? value.toolCallIds.filter((id): id is string => typeof id === "string").slice(0, MAX_TOOL_CALL_IDS)
       : [],
@@ -264,6 +303,7 @@ export function parseTurnProvenance(raw: string): TurnProvenance | undefined {
       : undefined
     return {
       conversationId: value.conversationId,
+      ...withdrawals(value),
       ...parseStep(value),
       ...(unfinished ? { unfinished } : {}),
       ...(previous ? { previous } : {}),
@@ -291,9 +331,11 @@ export function detectForeignHistory(input: {
   if (!entry || entry.conversationId !== input.conversationId) return undefined
 
   let lastAssistant: (typeof input.prompt)[number] | undefined
+  let previous = -1
   for (let i = input.prompt.length - 1; i >= 0; i--) {
     if (input.prompt[i]!.role === "assistant") {
       lastAssistant = input.prompt[i]
+      previous = i - 1
       break
     }
   }
@@ -313,8 +355,14 @@ export function detectForeignHistory(input: {
   // A turn carrying only typed reasoning gives no evidence either way.
   if (toolCallIds.length === 0 && !text) return undefined
   const host = { toolCallIds, text: text.slice(0, MAX_TEXT_CHARS), textWithReasoning: textWithReasoning.slice(0, MAX_TEXT_CHARS) }
-  const matchesStep = (step: EmittedStep) =>
-    (toolCallIds.length === 0 && step.settledToolNotice === textWithReasoning) || sameStep(step, host)
+  while (previous >= 0 && input.prompt[previous]?.role === "tool") previous--
+  const prior = input.prompt[previous]
+  const preceding = prior?.role === "assistant" && Array.isArray(prior.content)
+    ? prior.content.flatMap(part => part.type === "tool-call" ? [part.toolCallId] : []) : []
+  const matchesStep = (step: EmittedStep) => {
+    if (step.precedingToolIds && preceding.some(id => !step.precedingToolIds!.includes(id))) return false
+    return (toolCallIds.length === 0 && step.settledToolNotice === textWithReasoning) || sameStep(step, host)
+  }
   // Compare against the latest step only: a foreign "Done." must not match an
   // older Cursor turn that happened to contain the same words.
   if (matchesStep(entry)) return undefined
@@ -333,7 +381,7 @@ export function detectForeignHistory(input: {
 }
 
 function sameStep(step: EmittedStep, host: EmittedStep): boolean {
-  if (host.toolCallIds.some((id) => step.toolCallIds.includes(id))) return true
+  if (host.toolCallIds.length) return host.toolCallIds.every((id) => step.toolCallIds.includes(id))
   // Same model: the host keeps our reasoning typed, so its text parts match our
   // text. After a model switch OpenCode 1.x replays that reasoning as text
   // parts in place, so the turn matches our reasoning and text in emission order.

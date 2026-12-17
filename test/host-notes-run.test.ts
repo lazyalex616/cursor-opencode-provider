@@ -6,16 +6,18 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test"
 import fs from "node:fs"
 import http2 from "node:http2"
-import net from "node:net"
+import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { APICallError, type LanguageModelV3CallOptions, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
+import { cursorImageSaveTool } from "../src/image-save-tool.js"
 import { CursorPlugin } from "../src/plugin.js"
 import { CURSOR_COMPACTION_HOOK_OPTION, CURSOR_COMPACTION_OPTION, CURSOR_HOST_AGENT_OPTION, CURSOR_SESSION_EDITS_DENIED_OPTION, MODEL_CACHE_SCHEMA_VERSION } from "../src/shared.js"
 import { CURSOR_VARIANT_PARAMETERS_KEY, CURSOR_WIRE_MODEL_ID_KEY, writeCache } from "../src/models.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
 import { resetToolRequestsListedSeenForTests } from "../src/parallel-step.js"
@@ -45,13 +47,13 @@ import {
   restoreShellCompletions, setShellCompletionIdleDeliver, trackNativeShellNotice, watchManagedShell,
 } from "../src/shell-completion.js"
 import { recordNativeShellExit, registerNativeBackgroundedShell, resetNativeShellViews } from "../src/shell-native.js"
+import { unverifiedWriteReason } from "../src/write-dispatch.js"
 import { withTempHostCache } from "./host-cache.js"
 
 type Prompt = LanguageModelV3CallOptions["prompt"]
 type ClientMessage = Record<string, any>
 
 const ORIGIN = "https://agentn.hostnotes-test.cursor.sh"
-const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
 
 /** One Run as the fake Cursor server sees it. */
 type FakeRun = {
@@ -76,10 +78,7 @@ function frame(payload: Uint8Array, flags = 0): Buffer {
 beforeAll(async () => {
   // Compaction fixtures use short placeholder summaries.
   setMinSummaryCharsForTests(1)
-  for (const key of PROXY_KEYS) {
-    savedProxy[key] = process.env[key]
-    delete process.env[key]
-  }
+  suspendProxy(savedProxy)
   server = http2.createServer()
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
@@ -95,40 +94,23 @@ beforeAll(async () => {
       },
     }
     runs.push(run)
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
-        const message = decodeMessage<ClientMessage>("AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }))
-        pending = pending.subarray(5 + length)
+      for (const envelope of receive(chunk)) {
+        const message = decodeMessage<ClientMessage>("AgentClientMessage", decodeFramePayload(envelope))
         run.received.push(message)
         onRun(run, message)
       }
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address() as net.AddressInfo
-  client = http2.connect(`http://127.0.0.1:${address.port}`)
-  await new Promise<void>((resolve, reject) => {
-    client.once("connect", () => resolve())
-    client.once("error", reject)
-  })
+  await listenLoopback(server)
+  client = connectLoopback(server)
+  await waitForConnect(client)
 })
 
 afterAll(async () => {
   setMinSummaryCharsForTests()
-  closeCachedHttp2SessionsForTests()
-  client?.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  for (const key of PROXY_KEYS) {
-    if (savedProxy[key] === undefined) delete process.env[key]
-    else process.env[key] = savedProxy[key]
-  }
+  await closeLoopback(server, client, closeCachedHttp2SessionsForTests, savedProxy)
 })
 
 afterEach(() => {
@@ -526,6 +508,64 @@ describe("history images through a full provider Run", () => {
       fs.rmSync(root, { recursive: true, force: true })
     }
   }, 30_000)
+
+  it("imports tool and clipboard images on a text-only turn without publishing or running the save tool", () => withRoot(async root => {
+    const key = "ses_history_echoes"
+    const readImage = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]).toString("base64")
+    const pasted = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 2]).toString("base64")
+    const prompt: Prompt = [
+      user("Check the first image."),
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "read1", toolName: "read", input: { path: "test.png" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "read1", toolName: "read", output: { type: "content", value: [
+        { type: "file-data", mediaType: "image/png", data: readImage },
+      ] } }] },
+      assistant("First."), user("Here is another.", pasted), assistant("Second."), user("Compare them."),
+    ]
+    const tools: LanguageModelV3CallOptions["tools"] = [
+      { type: "function", name: "read", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+      { type: "function", name: "cursor_image_save", description: cursorImageSaveTool.description,
+        inputSchema: { type: "object", properties: cursorImageSaveTool.args } },
+    ]
+    const answered: number[] = []
+    let assets = ""
+    onRun = (run, message) => {
+      if (message.run_request) {
+        const index = runs.indexOf(run)
+        const images = sentImages(index)
+        if (index || images.length !== 2) return endTurnOn(run, checkpoint(index + 1))
+        const env = message.run_request.action.user_message_action.request_context.env
+        assets = path.join(env.project_folder, "assets")
+        for (const [id, image] of images.entries()) run.send({ exec_server_message: {
+          id, write_args: { path: path.join(assets, `${id}.png`), file_bytes: Buffer.from(image, "base64") },
+        } })
+      } else if (message.exec_client_message?.write_result) {
+        answered.push(message.exec_client_message.id)
+        if (answered.length === 2) endTurnOn(run, checkpoint(1))
+      }
+    }
+    const subject = model(root)
+    const reply = await collect(subject, prompt, key, tools)
+    expect(sentImages(0)).toEqual([readImage, pasted])
+    expect(answered).toEqual([0, 1])
+    expect(reply.filter(part => part.type.startsWith("tool-"))).toEqual([])
+    expect(textOf(reply)).toBe("Done.")
+    expect(fs.existsSync(assets)).toBe(false)
+    const context = request(0).action.user_message_action.request_context
+    expect(JSON.stringify(context.mcp_meta_tool_options)).not.toContain("cursor_image_save")
+    expect(JSON.stringify(context.rules)).not.toContain("cursor_image_save")
+    // Both images come from earlier turns, so neither echo is taken for this turn's attachment: each is refused, naming no path.
+    expect(runs[0]!.received.flatMap(m => m.exec_client_message?.write_result ?? [])).toMatchObject([
+      { rejected: { path: "", reason: unverifiedWriteReason("match-from-history") } },
+      { rejected: { path: "", reason: unverifiedWriteReason("match-from-history") } },
+    ])
+    expect(runs[0]!.received.filter(m => m.conversation_action?.inject_context_action)).toHaveLength(0)
+    const next = await collect(subject, [...prompt, assistant("Done."), user("Continue.")], key, tools)
+    expect(textOf(next)).toBe("Done.")
+    expect(sentCheckpoint(1)).toEqual(checkpoint(1))
+    expect(sentImages(1)).toEqual([])
+    expect(request(1).conversation_id).toBe(request(0).conversation_id)
+    expect(runs).toHaveLength(2)
+  }), 30_000)
 
   it("opens a text turn with a note when an earlier image cannot be attached", () => withRoot(async (root) => {
     onRun = (run, message) => { if (message.run_request) endTurnOn(run, checkpoint(runs.indexOf(run) + 1)) }

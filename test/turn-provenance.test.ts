@@ -11,6 +11,8 @@ import {
   MAX_PROVENANCE_SESSIONS,
   parseTurnProvenance,
   recordEmittedPart,
+  recordWithdrawal,
+  withdrawalStatus,
   recordSettledToolNotice,
   resetTurnProvenanceForTests,
   restoreTurnProvenance,
@@ -75,6 +77,19 @@ function detect(prompt: Prompt) {
 describe("detectForeignHistory", () => {
   beforeEach(resetTurnProvenanceForTests)
 
+  it("bounds withdrawals and never promotes an uncertain Cursor result after remint or restart", () => {
+    for (let id = 0; id < 257; id++) recordWithdrawal(SESSION, CONVERSATION, `cursor_run_${id}`)
+    trackTurnProvenance(SESSION, "replacement")
+    const saved = serializeTurnProvenance(getTurnProvenance(SESSION)!)
+    resetTurnProvenanceForTests()
+    restoreTurnProvenance(SESSION, parseTurnProvenance(saved)!)
+    expect(getTurnProvenance(SESSION)?.withdrawn).toHaveLength(256)
+    expect(withdrawalStatus(SESSION, "cursor_run_0")).toBe("withdrawn")
+    expect(withdrawalStatus(SESSION, "cursor_run_256")).toBe("unconfirmed")
+    expect(withdrawalStatus(SESSION, "foreign")).toBeUndefined()
+    expect(withdrawalStatus("other", "cursor_run_0")).toBeUndefined()
+  })
+
   it("has no opinion without a record for this conversation", () => {
     expect(detect(promptEndingWith(assistantText("anything")))).toBeUndefined()
     trackTurnProvenance(SESSION, "other-conversation")
@@ -100,6 +115,33 @@ describe("detectForeignHistory", () => {
     recordEmittedPart(SESSION, CONVERSATION, { type: "tool-call", toolCallId: "call_ours" })
     expect(detect(promptEndingWith(assistantText("Local model answer")))).toBe("foreign-assistant")
     expect(detect(promptEndingWith(assistantToolCall("call_theirs")))).toBe("foreign-assistant")
+  })
+
+  it("does not let the same final text hide a different tool id after restoration", () => {
+    trackTurnProvenance(SESSION, CONVERSATION)
+    recordEmittedPart(SESSION, CONVERSATION, { type: "tool-call", toolCallId: "ours" })
+    recordEmittedPart(SESSION, CONVERSATION, { type: "text-delta", delta: "Done" })
+    const saved = serializeTurnProvenance(getTurnProvenance(SESSION)!)
+    restoreTurnProvenance(SESSION, parseTurnProvenance(saved)!)
+    expect(detect(promptEndingWith(assistantToolCall("theirs", "Done")))).toBe("foreign-assistant")
+    expect(detect(promptEndingWith(assistantToolCall("ours", "Done")))).toBeUndefined()
+  })
+
+  it("compares the separate tool step before identical final answers across restart", () => {
+    trackTurnProvenance(SESSION, CONVERSATION)
+    recordEmittedPart(SESSION, CONVERSATION, { type: "tool-call", toolCallId: "ours" })
+    finishEmittedStep(SESSION, CONVERSATION)
+    beginEmittedStep(SESSION, CONVERSATION)
+    recordEmittedPart(SESSION, CONVERSATION, { type: "text-delta", delta: "Done" })
+    finishEmittedStep(SESSION, CONVERSATION)
+    const check = (id: string) => detect([assistantToolCall(id), { role: "tool", content: [] }, assistantText("Done")])
+    expect(check("ours")).toBeUndefined()
+    expect(check("theirs")).toBe("foreign-assistant")
+    const saved = serializeTurnProvenance(getTurnProvenance(SESSION)!)
+    resetTurnProvenanceForTests()
+    restoreTurnProvenance(SESSION, parseTurnProvenance(saved)!)
+    expect(check("ours")).toBeUndefined()
+    expect(check("theirs")).toBe("foreign-assistant")
   })
 
   it("ignores reasoning when comparing and has no opinion on an empty turn", () => {

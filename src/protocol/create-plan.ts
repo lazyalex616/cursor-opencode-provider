@@ -27,6 +27,8 @@ import { hostPlansDir } from "../context/paths.js"
 import { isHostPlanAgent } from "./cursor-mode.js"
 import { decodeMessageSparse } from "./messages.js"
 import { errorMessage } from "../debug.js"
+import { mapTodoStatus } from "./todo-status.js"
+import { asRecord, stringOrEmpty as str } from "../values.js"
 import {
   buildAddFilePatch,
   hostPatchTool,
@@ -378,34 +380,6 @@ export function createPlanApproved(
   return createPlanApprovalOutcome(output, isError, question).kind === "approved"
 }
 
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
-}
-
-function str(value: unknown): string {
-  return typeof value === "string" ? value : ""
-}
-
-function mapTodoStatus(status: unknown): string {
-  if (typeof status === "string") return status.toLowerCase()
-  if (typeof status === "number") {
-    // TodoStatus enum: PENDING=1, IN_PROGRESS=2, COMPLETED=3, CANCELLED=4
-    switch (status) {
-      case 2:
-        return "in_progress"
-      case 3:
-        return "completed"
-      case 4:
-        return "cancelled"
-      default:
-        return "pending"
-    }
-  }
-  return "pending"
-}
 
 function todoCheckbox(status: string): string {
   const s = status.toLowerCase()

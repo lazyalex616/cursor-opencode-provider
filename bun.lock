@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "cursor-opencode-provider",
+      "name": "cursor-for-opencode",
       "dependencies": {
         "@ai-sdk/provider": "3.0.15",
         "protobufjs": "^7.6.6",

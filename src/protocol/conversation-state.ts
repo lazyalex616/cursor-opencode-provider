@@ -35,6 +35,7 @@ import {
   serializeTurnProvenance,
 } from "./turn-provenance.js"
 import { heldHistoryImagesSnapshot, restoreHeldHistoryImages } from "./sent-history-images.js"
+import { encodeEchoGuards, restoreEchoGuards } from "../echo-guard.js"
 import { restoreSessionEditsDenySent, sessionEditsDenySent } from "./session-edits.js"
 import {
   deletePersistedConversation,
@@ -325,6 +326,7 @@ export async function hydrateConversationState(
     hashes: persisted.sentImageHashes,
   })
   restoreShellCompletions(sessionKey, persisted.shellCompletions)
+  restoreEchoGuards(sessionKey, persisted.echoGuards)
   trace(
     `conversation persistence: restored sessionKey=${sessionKey} ` +
       `conversationId=${persisted.conversationId} checkpoint=${persisted.checkpoint?.length ?? 0}B ` +
@@ -409,6 +411,7 @@ export async function persistSettledToolReplay(
       hostNote: update.hostNote,
       turnProvenance: serializeTurnProvenance(provenance),
       shellCompletions: encodeShellCompletions(sessionKey),
+      echoGuards: encodeEchoGuards(sessionKey),
     })
     return true
   })
@@ -456,6 +459,7 @@ async function saveConversationState(cacheDir: string, input: ConversationStateS
   const provenance = getTurnProvenance(input.sessionKey)
   const heldImages = heldHistoryImagesSnapshot(input.sessionKey, input.conversationId, checkpoint)
   const shellCompletions = encodeShellCompletions(input.sessionKey)
+  const echoGuards = encodeEchoGuards(input.sessionKey)
   await persistConversation(cacheDir, {
     sessionKey: input.sessionKey,
     conversationId: input.conversationId,
@@ -480,6 +484,7 @@ async function saveConversationState(cacheDir: string, input: ConversationStateS
       ? { turnProvenance: serializeTurnProvenance(provenance) }
       : {}),
     ...(shellCompletions ? { shellCompletions } : {}),
+    ...(echoGuards ? { echoGuards } : {}),
   })
   trace(
     `conversation persistence: saved${input.runInProgress ? " in-progress" : ""} sessionKey=${input.sessionKey} ` +

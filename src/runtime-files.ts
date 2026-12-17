@@ -3,7 +3,7 @@ import { open, unlink, type FileHandle } from "node:fs/promises"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { encodeMessage } from "./protocol/messages.js"
-import { trace } from "./debug.js"
+import { errorMessage, trace } from "./debug.js"
 import { processShared } from "./process-shared.js"
 import { processAlive } from "./process-alive.js"
 import { refreshNativeTerminalIfMapped } from "./shell-native.js"
@@ -66,10 +66,6 @@ export function runtimeRootFromContext(context: Record<string, unknown> | undefi
   const env = context?.env as Record<string, unknown> | undefined
   return typeof env?.project_folder === "string" && path.isAbsolute(env.project_folder)
     ? env.project_folder : undefined
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** True when `candidate` is the real (non-symlink) directory `expected`. */
@@ -275,7 +271,7 @@ export function finalizeLostTerminal(target: string, now = Date.now()): void {
       + `\n---\nexit_code: unknown\nended_at: ${endedAt}\n---\n`, stat.size)
     trace(`runtime metadata: finalized terminal with a lost supervisor ${path.basename(target)}`)
   } catch (error) {
-    trace(`runtime metadata: lost-terminal check failed: ${errorText(error)}`)
+    trace(`runtime metadata: lost-terminal check failed: ${errorMessage(error)}`)
   } finally { fs.closeSync(fd) }
 }
 
@@ -446,7 +442,7 @@ export async function runtimeExecMessages(
     const code = (error as NodeJS.ErrnoException).code
     result = variant === "read_args" && (code === "ENOENT" || code === "ENOTDIR")
       ? { file_not_found: { path: requested } }
-      : { error: { path: requested, error: errorText(error) } }
+      : { error: { path: requested, error: errorMessage(error) } }
   }
   trace(`runtime metadata: ${variant} id=${message.id} ${"success" in result ? "success" : "error"}`)
   return [

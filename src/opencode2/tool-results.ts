@@ -1,3 +1,6 @@
+import { isLegacyEditPlaceholder } from "../early-tool-rows.js"
+import { asRecord as record } from "../values.js"
+
 /**
  * Preserve native result status before OpenCode's AI SDK lowers errors to text.
  * Upstream: https://github.com/anomalyco/opencode/blob/v2.0.27/packages/core/src/aisdk.ts#L652-L685
@@ -6,10 +9,6 @@
 export type ToolRefusal = "permission_denied" | "rejected"
 export type NativeToolFailure = { type: string; text: string; refusal?: ToolRefusal }
 export const TOOL_RESULT_STATUS_KEY = "opencodeToolResult"
-
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined
 
 export function nativeToolFailure(value: unknown, refusal?: ToolRefusal): NativeToolFailure {
   const envelope = record(value)
@@ -39,6 +38,39 @@ export function nativeToolRefusal(error: unknown): ToolRefusal | undefined {
   return undefined
 }
 
+/** OpenCode 2 replays a hosted call and its result together in the assistant
+ * message. An old Cursor display row is not a server tool of the next provider.
+ * Replace only complete pairs in a request copy. Never mark them for local execution. */
+export function projectLegacyEditNotices(messages: unknown[]): unknown[] {
+  let projected: unknown[] | undefined
+  for (let m = 0; m < messages.length; m++) {
+    const message = record(messages[m])
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue
+    const parts = message.content
+    let content: unknown[] | undefined
+    for (let i = parts.length - 2; i >= 0; i--) {
+      const call = record(parts[i])
+      if (call?.type !== "tool-call" || call.providerExecuted !== true || call.executed === false
+        || !isLegacyEditPlaceholder(call.id, call.name, call.input)) continue
+      const reply = record(parts[i + 1])
+      if (reply?.type !== "tool-result" || reply.providerExecuted !== true || reply.executed === false
+        || reply.id !== call.id || reply.name !== call.name) continue
+      const result = record(reply.result)
+      if (!result) continue
+      const detail = result.type === "error" ? nativeToolFailure(result.value).text
+        : result.type === "text" ? result.value : undefined
+      if (typeof detail !== "string") continue
+      content ??= parts.slice()
+      content.splice(i, 2, { type: "text", text: `\n[Cursor ${call.name} notice] ${detail}\n` })
+    }
+    if (content) {
+      projected ??= messages.slice()
+      projected[m] = { ...message, content }
+    }
+  }
+  return projected ?? messages
+}
+
 /** Metadata travels with each part, including history and independently loaded SDK copies. */
 export function preserveNativeToolResults(
   messages: readonly unknown[] | undefined, refusals: ReadonlyMap<string, ToolRefusal> = new Map(),
@@ -46,10 +78,14 @@ export function preserveNativeToolResults(
   if (!Array.isArray(messages)) return []
   return messages.map(message => {
     const msg = record(message)
-    if (msg?.role !== "tool" || !Array.isArray(msg.content)) return message
+    if ((msg?.role !== "tool" && msg?.role !== "assistant") || !Array.isArray(msg.content)) return message
+    // Only failures need a status override inside hosted messages. Keep
+    // successful hosted pairs and unrelated assistant messages untouched.
+    if (msg.role === "assistant" && !msg.content.some(item => record(record(item)?.result)?.type === "error")) return message
     return { ...msg, content: msg.content.map(item => {
       const part = record(item)
       const result = record(part?.result)
+      if (msg.role === "assistant" && result?.type !== "error") return item
       if (part?.type !== "tool-result" || typeof part.id !== "string" || !result
         || typeof result.type !== "string" || !["error", "text", "json", "content"].includes(result.type)) return item
       const metadata = record(part.providerMetadata)

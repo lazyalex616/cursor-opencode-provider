@@ -1,5 +1,4 @@
 # PR / main CI: typecheck, unit tests, and a post-build architecture scan.
-# Release publish (v* tags) stays in publish.yml.
 
 name: CI
 

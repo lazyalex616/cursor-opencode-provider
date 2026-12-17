@@ -1,11 +1,13 @@
 import { describe, it, expect, afterEach } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { sessionManager, type CursorSession } from "../src/session.js"
 import { findContinuationSession, deliverContinuationResults, extractTrailingToolResults, hasApprovedUncorrelatedPlanStageResult, rememberMirroredTodos, refreshHeldSessionToolCatalog, resetTurnStateForTests, snapshotMirroredTodosBySession, decodeTrailingToolImages } from "../src/language-model.js"
 import { getOrBuildRequestContext } from "../src/context/frozen.js"
-import { CursorRunInterruptedError } from "../src/transport/connect.js"
+import { CursorRunInterruptedError, recordFrameArrivalForTests } from "../src/transport/connect.js"
+import { AttemptReplaySafety } from "../src/replay-safety.js"
 import { CREATE_PLAN_RESULT_FIELD } from "../src/protocol/create-plan.js"
 import { decodeMessage } from "../src/protocol/messages.js"
 import { buildMcpStateResult, editReadIdentity } from "../src/protocol/tools.js"
@@ -459,6 +461,64 @@ describe("deliverContinuationResults", () => {
     expect(getActiveCursorMode(live.openCodeSessionId)).toBe("plan")
   })
 
+  it.each([[0, "grep", "write"], [7, "glob", "drain"]] as const)("search %i (%s) rejects an abort received during the final %s", async (id, tool, phase) => {
+    const live = fakeSession("search-boundary")
+    const safety = new AttemptReplaySafety(live.sessionId, live.replaySafety = {})
+    const request = id === 0 ? [18, 5, 42, 3, 10, 1, 97] : [18, 7, 8, id, 42, 3, 26, 1, 42]
+    safety.recordExec(id, undefined, Uint8Array.from(request))
+    sessionManager.registerPending(id, live, "grep_result", tool)
+    let during = 0
+    let closes = 0
+    live.stream.write = async payload => {
+      const frame = decodeMessage<any>("AgentClientMessage", payload)
+      if (!frame.exec_client_control_message?.stream_close) return true
+      closes++
+      if (phase === "drain") return false
+      during = recordFrameArrivalForTests({})
+      return true
+    }
+    live.stream.waitForDrain = async () => { during = recordFrameArrivalForTests({}) }
+    expect(await deliverContinuationResults(live, [{ sessionId: live.sessionId, execId: id,
+      toolCallId: `cursor_${live.sessionId}_${id}`, toolName: tool, output: "a.ts" }])).toBe(live)
+    expect(closes).toBe(1)
+    expect(during).toBeGreaterThan(0)
+    expect(live.resumeCheckpointAfterFrame).toBeLessThan(during)
+    expect(safety.isLateSearchAbort(id, during)).toBe(false)
+    expect(safety.isLateSearchAbort(id, recordFrameArrivalForTests({}))).toBe(true)
+    expect(safety.isLateSearchAbort(id, recordFrameArrivalForTests({}))).toBe(false)
+  })
+
+  it("keeps parallel search receipts independent and expires them on stream replacement", async () => {
+    const live = fakeSession("parallel-search")
+    const safety = new AttemptReplaySafety(live.sessionId, live.replaySafety = {})
+    const results = [0, 7, 8].map(execId => {
+      safety.recordExec(execId, undefined, Uint8Array.of(18, 4, 8, execId, 42, 0))
+      sessionManager.registerPending(execId, live, "grep_result", "grep")
+      return { sessionId: live.sessionId, execId, toolName: "grep", toolCallId: `cursor_${live.sessionId}_${execId}`, output: "ok" }
+    })
+    expect(await deliverContinuationResults(live, results.reverse())).toBe(live)
+    expect(safety.isLateSearchAbort(7, recordFrameArrivalForTests({}))).toBe(true)
+    expect(safety.isLateSearchAbort(0, recordFrameArrivalForTests({}))).toBe(true)
+    sessionManager.replaceStream(live, fakeSession("replacement").stream, "new-run")
+    expect(safety.isLateSearchAbort(8, recordFrameArrivalForTests({}))).toBe(false)
+  })
+
+  it.each(["failed", "misnamed", "interrupted", "broken drain", "wrong result"])("never admits a %s search as delivered", async mode => {
+    const live = fakeSession("search-negative")
+    const safety = new AttemptReplaySafety(live.sessionId, live.replaySafety = {})
+    safety.recordExec(0, undefined, Uint8Array.of(18, 2, 42, 0))
+    sessionManager.registerPending(0, live, mode === "wrong result" ? "mcp_result" : "grep_result", "grep")
+    if (mode === "broken drain") {
+      live.stream.write = () => false
+      live.stream.waitForDrain = async () => { throw new Error("closed") }
+    }
+    const delivered = await deliverContinuationResults(live, [{ sessionId: live.sessionId, execId: 0,
+      toolCallId: `cursor_${live.sessionId}_0`, toolName: mode === "misnamed" ? "shell" : "grep", output: "ok",
+      error: mode === "failed" ? "failed" : undefined, interrupted: mode === "interrupted" }])
+    expect(delivered).toBe(mode === "broken drain" ? undefined : live)
+    expect(safety.isLateSearchAbort(0, recordFrameArrivalForTests({}))).toBe(false)
+  })
+
   it("writes pending exec results and keeps the live session", async () => {
     const writes: Uint8Array[] = []
     const live = fakeSession("live-write")
@@ -575,8 +635,8 @@ describe("deliverContinuationResults", () => {
 
   it("upgrades a host-authorized external edit read to complete content", async () => {
     const writes: Uint8Array[] = []
-    const root = fs.mkdtempSync(path.join("/tmp", "cursor-edit-workspace-"))
-    const externalRoot = fs.mkdtempSync(path.join("/tmp", "cursor-edit-authorized-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-workspace-"))
+    const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-authorized-"))
     const target = path.join(externalRoot, "large.ts")
     const source = `${"export const line = true\n".repeat(3000)}export const tail = true\n`
     fs.writeFileSync(target, source)
@@ -615,7 +675,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["symlink", "replacement"])("does not upgrade an authorized read after a %s swaps its target", async kind => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-swapped-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-swapped-"))
     try {
       const target = path.join(root, "target.txt")
       const secret = path.join(root, "secret.txt")
@@ -645,7 +705,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["permission_denied", "rejected", "interrupted"] as const)("does not upgrade a correlated read marked %s without error text", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-read-status-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-read-status-"))
     const target = path.join(root, "target.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {
@@ -667,7 +727,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["The user denied this read", "read failed", ""])("never upgrades a failed correlated workspace read (%s)", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-denied-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-denied-"))
     const target = path.join(root, "secret.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {

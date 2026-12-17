@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "bun:test"
 import { handleKvServerMessage } from "../src/protocol/kv.js"
+import { hex } from "../src/protocol/bytes.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import {
   compactConversationBlobs,
@@ -11,6 +12,13 @@ import {
 import protobuf from "protobufjs"
 import type { CursorSession } from "../src/session.js"
 import { sessionFixture } from "./session-fixture.js"
+
+it("encodes a sliced blob id without adjacent bytes", () => {
+  for (const bytes of [Uint8Array.of(85, 0, 15, 255, 170), Buffer.from([85, 0, 15, 255, 170])]) {
+    expect(hex(bytes.subarray(1, 4))).toBe("000fff")
+    expect(hex(bytes.subarray(2, 2))).toBe("")
+  }
+})
 
 function fakeSession(conversationId = "conv-kv-test"): CursorSession {
   return sessionFixture({

@@ -11,6 +11,8 @@ import {
   cancelIfHostStoppedSince,
   cancelRunForHostInterrupt,
   deliverContinuationResults,
+  extractPromptHistory,
+  settleRunSavesForTests,
   preparePriorSessionForFreshTurn,
   pumpWithRecovery,
   resetTurnStateForTests,
@@ -20,7 +22,10 @@ import { toolsToDescriptors } from "../src/protocol/tools.js"
 import { getPersistedConversation, resetConversationPersistenceForTests } from "../src/protocol/conversation-persistence.js"
 import { resetConversationBindingsForTests, restoreConversationBinding } from "../src/protocol/conversation-bind.js"
 import { resetCheckpointsForTests, setCheckpoint } from "../src/protocol/checkpoint.js"
-import { finishEmittedStep, parseTurnProvenance, recordEmittedPart, trackTurnProvenance } from "../src/protocol/turn-provenance.js"
+import {
+  finishEmittedStep, parseTurnProvenance, recordEmittedPart, resetTurnProvenanceForTests,
+  restoreTurnProvenance, trackTurnProvenance,
+} from "../src/protocol/turn-provenance.js"
 import { resetToolRequestsListedSeenForTests } from "../src/parallel-step.js"
 import { sessionManager, type CursorSession, type Frame } from "../src/session.js"
 import { resetCursorShellCalls } from "../src/shell-timeout.js"
@@ -538,6 +543,29 @@ describe("host interrupt (OpenCode 2 Stop)", () => {
 })
 
 describe("Cursor's exec abort", () => {
+  it("keeps the withdrawn call out of completed history after restoring a held snapshot", async () => {
+    const script = scriptedFrames([listed(2), ...shell(2, "a"), execAbort(2), ...shell(3, "b")])
+    const session = heldSession(script.frames)
+    const key = session.openCodeSessionId!
+    restoreConversationBinding(key, session.conversationId)
+    trackTurnProvenance(key, session.conversationId)
+    await pumpWithRecovery({ initialSession: session, controller: collector().controller, recover: async () => { throw new Error("no") } })
+    await settleRunSavesForTests()
+    const saved = await getPersistedConversation(cacheDir, key)
+    const provenance = parseTurnProvenance(saved?.turnProvenance ?? "{}")
+    expect(provenance?.withdrawn).toEqual([`cursor_${session.sessionId}_2`])
+    sessionManager.close(session)
+    resetTurnProvenanceForTests()
+    restoreTurnProvenance(key, provenance!)
+    const prompt: LanguageModelV3CallOptions["prompt"] = [{ role: "tool", content: [2, 3].map(id => ({
+      type: "tool-result", toolName: "shell", toolCallId: `cursor_${session.sessionId}_${id}`,
+      output: { type: "text", value: `output-${id}` },
+    })) }]
+    const history = extractPromptHistory(prompt, { sessionKey: key, toolResults: "all", preserveTrailingUser: true })
+    expect(history[0]?.content).toContain('"status":"withdrawn"')
+    expect(history[0]?.content).not.toContain("output-2")
+    expect(history[0]?.content).toContain("output-3")
+  })
   it("drops the late result of an exec Cursor withdrew mid-step and writes nothing for it", async () => {
     const script = scriptedFrames([listed(2), ...shell(2, "a"), execAbort(2), ...shell(3, "b")])
     const session = heldSession(script.frames)

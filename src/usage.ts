@@ -21,6 +21,7 @@ export type CursorUsageOptions = {
 }
 
 export type CursorCacheDiagnosticStats = {
+  priorTokenDetails?: CursorConversationTokenDetails
   sessionKey?: string
   conversationId: string
   conversationGroupId?: string
@@ -42,6 +43,11 @@ export type CursorCacheDiagnosticStats = {
   createPlanInTurn?: boolean
   /** A SwitchMode interaction ran this Run (any outcome). */
   switchModeInTurn?: boolean
+}
+
+export function emptyCacheCounters() {
+  return { checkpointUpdates: 0, tokenDetailUpdates: 0, pumpPasses: 0, stepStarts: 0, stepCompletes: 0,
+    displayToolCalls: 0, execRequests: 0, createPlanInTurn: false, switchModeInTurn: false }
 }
 
 /** Non-negative integer counter from a Cursor `turn_ended` field. */

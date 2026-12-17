@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { systemPath } from "./system-path.js"
+import { selectedPython } from "./selected-python.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
 // under ordinary machine load, unevenly across cases.
@@ -14,13 +15,6 @@ const root = path.resolve(import.meta.dir, "..")
 const SYSTEM_PATH = systemPath()
 const head = "b".repeat(40)
 const otherHead = "c".repeat(40)
-
-function selectedPython(): string {
-  const result = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" })
-  const found = (result.stdout || "").trim()
-  if (result.status !== 0 || !found.startsWith("/")) throw new Error(result.stderr || "python3 is required")
-  return found
-}
 
 const python = selectedPython()
 

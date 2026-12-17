@@ -568,6 +568,15 @@ describe("tool-call-bridge", () => {
     expect(listProtobufFieldNumbers(nested!)).toContain(1)
   })
 
+  it("keeps diagnostic tags on truncation but never extracts a partial submessage", () => {
+    const raw = Uint8Array.of(13, 0, 0, 0, 0, 18, 1, 7, 18, 2, 8, 9)
+    expect(listProtobufFieldNumbers(raw)).toEqual([1, 2, 2])
+    expect(extractProtobufSubmessage(raw, [2])).toEqual(Uint8Array.of(8, 9))
+    const cut = raw.subarray(0, raw.length - 1)
+    expect(listProtobufFieldNumbers(cut)).toEqual([1, 2, 2])
+    expect(extractProtobufSubmessage(cut, [2])).toBeUndefined()
+  })
+
   it("maps every known ToolCall variant preferred tool one after another", () => {
     const cases: Array<{
       variant: string

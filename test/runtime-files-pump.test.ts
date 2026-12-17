@@ -23,7 +23,9 @@ import { stopProcessesUsing } from "./process-cleanup.js"
 let root: string
 let workspace: string
 let oldCache: string | undefined
+let launchedSupervisor = false
 beforeEach(() => {
+  launchedSupervisor = false
   root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-runtime-pump-"))
   workspace = path.join(root, "workspace")
   fs.mkdirSync(workspace)
@@ -41,8 +43,9 @@ afterEach(async () => {
   resetNativeShellViews()
   resetToolRequestsListedSeenForTests()
   setHostCacheDirOverride(oldCache)
-  // A managed terminal's supervisor can still write its job files.
-  await stopProcessesUsing(root)
+  // Only the real launcher case starts a child. The in-memory host fixtures
+  // do not require a POSIX process table on Windows.
+  if (launchedSupervisor) await stopProcessesUsing(root)
   fs.rmSync(root, { recursive: true, force: true })
 })
 const frame = (message: Record<string, unknown>): Frame => ({ flags: 0, payload: encodeMessage("AgentServerMessage", message) })
@@ -187,6 +190,7 @@ for (const host of [1, 2] as const) describe(`OpenCode ${host} runtime pump`, ()
     setCursorShellPath(shell)
     prepareCursorShellArgs(call.toolCallId, args, { preferWrapperCommand: false })
     const env = cursorShellEnvForCall(call.toolCallId)
+    launchedSupervisor = true
     const proc = Bun.spawn([shell, "-c", args.command], { cwd: workspace, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" })
     const raw = await new Response(proc.stdout).text()
     expect(await proc.exited).toBe(0)

@@ -13,11 +13,7 @@
 import { errorMessage } from "../debug.js"
 import { collectReachableConversationBlobIds } from "./blob-reachability.js"
 
-function hex(b: Uint8Array): string {
-  let s = ""
-  for (let i = 0; i < b.length; i++) s += b[i]!.toString(16).padStart(2, "0")
-  return s
-}
+import { hex } from "./bytes.js"
 
 const byConversation = new Map<string, Map<string, Uint8Array>>()
 

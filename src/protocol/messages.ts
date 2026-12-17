@@ -723,6 +723,10 @@ export function createMessageTypes(): protobuf.Root {
   // agent.v1.WriteArgs. Cursor's own LocalWriteExecutor reads `file_bytes`
   // first and only falls back to `file_text`, so a write whose content arrives
   // as bytes decodes to an empty string unless field 5 is declared here.
+  // #1001 `part_of_another_tool_call` (WriteStepOf: 0 unspecified, 1 generate
+  // image, 2 edit) is proto3 optional so presence survives decoding. It is
+  // evidence about the write, never tool input, and the raw walk in
+  // `src/run-frames.ts` stays the authority on repeated or mistyped values.
   addType(root, "WriteArgs", [
     { id: 1, name: "path", type: "string" },
     { id: 2, name: "file_text", type: "string" },
@@ -730,7 +734,8 @@ export function createMessageTypes(): protobuf.Root {
     { id: 4, name: "return_file_content_after_write", type: "bool" },
     { id: 5, name: "file_bytes", type: "bytes" },
     { id: 6, name: "encoding_hint", type: "string" },
-  ])
+    { id: 1001, name: "part_of_another_tool_call", type: "uint64" },
+  ], [{ name: "_part_of_another_tool_call", fields: ["part_of_another_tool_call"] }])
 
   addType(root, "WriteSuccess", [
     { id: 1, name: "path", type: "string" },
@@ -962,7 +967,7 @@ export function createMessageTypes(): protobuf.Root {
   // These are encode-only: enough to emit a populated deny, not full success.
   // Canonical field numbers from agent.proto ExecClientMessage.
   // ShellResult is also the live reply for exec #2 shell_args (OpenCode bash).
-  addType(root, "ShellSuccess", [
+  const shellFields: FieldDef[] = [
     { id: 1, name: "command", type: "string" },
     { id: 2, name: "working_directory", type: "string" },
     { id: 3, name: "exit_code", type: "int32" },
@@ -970,6 +975,9 @@ export function createMessageTypes(): protobuf.Root {
     { id: 5, name: "stdout", type: "string" },
     { id: 6, name: "stderr", type: "string" },
     { id: 7, name: "execution_time", type: "int32" },
+  ]
+  addType(root, "ShellSuccess", [
+    ...shellFields,
     { id: 9, name: "shell_id", type: "uint32" },
     { id: 11, name: "pid", type: "uint32" },
     { id: 12, name: "ms_to_wait", type: "int32" },
@@ -977,13 +985,7 @@ export function createMessageTypes(): protobuf.Root {
     { id: 14, name: "background_reason", type: "uint32" },
   ])
   addType(root, "ShellFailure", [
-    { id: 1, name: "command", type: "string" },
-    { id: 2, name: "working_directory", type: "string" },
-    { id: 3, name: "exit_code", type: "int32" },
-    { id: 4, name: "signal", type: "string" },
-    { id: 5, name: "stdout", type: "string" },
-    { id: 6, name: "stderr", type: "string" },
-    { id: 7, name: "execution_time", type: "int32" },
+    ...shellFields,
     { id: 10, name: "abort_reason", type: "uint32" },
     { id: 11, name: "aborted", type: "bool" },
   ])
@@ -1517,7 +1519,7 @@ export function createMessageTypes(): protobuf.Root {
     { id: 2, name: "block_instructions", type: "string", repeated: true },
   ])
 
-  addType(root, "RequestContextPayload", [
+  const requestContextFields: FieldDef[] = [
     { id: 2, name: "rules", type: "CursorRule", repeated: true },
     { id: 4, name: "env", type: "RequestContextEnv" },
     { id: 6, name: "repository_info", type: "RepositoryIndexingInfo", repeated: true },
@@ -1542,7 +1544,8 @@ export function createMessageTypes(): protobuf.Root {
     { id: 45, name: "git_status_info_complete", type: "bool" },
     { id: 46, name: "user_permissions_auto_run", type: "PermissionsAutoRunInstructions" },
     { id: 47, name: "project_permissions_auto_run", type: "PermissionsAutoRunInstructions" },
-  ])
+  ]
+  addType(root, "RequestContextPayload", requestContextFields)
 
   addType(root, "RequestContextSuccess", [
     { id: 1, name: "request_context", type: "RequestContextPayload" },
@@ -1790,32 +1793,7 @@ export function createMessageTypes(): protobuf.Root {
 
   // RequestContext — UserMessageAction #2. Slim mcp_meta_tool_options names
   // the advertised catalog; AgentRunRequest.mcp_tools (#4) is empty on real turns.
-  addType(root, "RequestContext", [
-    { id: 2, name: "rules", type: "CursorRule", repeated: true },
-    { id: 4, name: "env", type: "RequestContextEnv" },
-    { id: 6, name: "repository_info", type: "RepositoryIndexingInfo", repeated: true },
-    { id: 7, name: "tools", type: "McpToolDefinition", repeated: true },
-    { id: 11, name: "git_repos", type: "GitRepoInfo", repeated: true },
-    { id: 13, name: "project_layouts", type: "LsDirectoryTreeNode", repeated: true },
-    { id: 17, name: "web_search_enabled", type: "bool" },
-    { id: 22, name: "custom_subagents", type: "CustomSubagent", repeated: true },
-    { id: 23, name: "mcp_file_system_options", type: "McpFileSystemOptions" },
-    { id: 24, name: "web_fetch_enabled", type: "bool" },
-    { id: 25, name: "hooks_additional_context", type: "string" },
-    { id: 29, name: "agent_skills", type: "AgentSkill", repeated: true },
-    { id: 33, name: "git_repo_info_complete", type: "bool" },
-    { id: 34, name: "mcp_meta_tool_options", type: "McpMetaToolOptions" },
-    { id: 36, name: "mcp_info_complete", type: "bool" },
-    { id: 39, name: "rules_info_complete", type: "bool" },
-    { id: 40, name: "env_info_complete", type: "bool" },
-    { id: 41, name: "repository_info_complete", type: "bool" },
-    { id: 42, name: "custom_subagents_info_complete", type: "bool" },
-    { id: 43, name: "agent_skills_info_complete", type: "bool" },
-    { id: 44, name: "mcp_file_system_info_complete", type: "bool" },
-    { id: 45, name: "git_status_info_complete", type: "bool" },
-    { id: 46, name: "user_permissions_auto_run", type: "PermissionsAutoRunInstructions" },
-    { id: 47, name: "project_permissions_auto_run", type: "PermissionsAutoRunInstructions" },
-  ])
+  addType(root, "RequestContext", requestContextFields)
 
   addType(root, "UserMessageAction", [
     { id: 1, name: "user_message", type: "UserMessage" },

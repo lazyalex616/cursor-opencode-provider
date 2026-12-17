@@ -22,6 +22,7 @@
 
 import path from "node:path"
 import { trace } from "./debug.js"
+import { rememberBounded } from "./values.js"
 
 const MAX_TRACKED_SESSIONS = 256
 
@@ -29,14 +30,7 @@ const sessionDirectories = new Map<string, string>()
 
 export function markSessionDirectory(sessionID: string, directory: string | undefined): void {
   if (!sessionID || !directory) return
-  // Re-insert to keep insertion order meaningful for the eviction below.
-  sessionDirectories.delete(sessionID)
-  sessionDirectories.set(sessionID, directory)
-  while (sessionDirectories.size > MAX_TRACKED_SESSIONS) {
-    const oldest = sessionDirectories.keys().next().value
-    if (oldest === undefined) break
-    sessionDirectories.delete(oldest)
-  }
+  rememberBounded(sessionDirectories, sessionID, directory, MAX_TRACKED_SESSIONS)
 }
 
 export function getSessionDirectory(sessionID: string | undefined): string | undefined {

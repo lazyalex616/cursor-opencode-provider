@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { processShared } from "./process-shared.js"
+import { rememberBounded } from "./values.js"
 
 export type LostRequest = {
   conversationId: string
@@ -73,14 +74,7 @@ export function rememberLostRequest(input: {
 
 /** A session that never sends another turn must not keep its record forever. */
 function setRecord(sessionKey: string, record: LostRequest): void {
-  const map = records()
-  map.delete(sessionKey)
-  map.set(sessionKey, record)
-  while (map.size > MAX_RECORDS) {
-    const oldest = map.keys().next().value as string | undefined
-    if (oldest === undefined) break
-    map.delete(oldest)
-  }
+  rememberBounded(records(), sessionKey, record, MAX_RECORDS)
 }
 
 /** A checkpoint other than the one this turn was sent on means Cursor kept the turn. */

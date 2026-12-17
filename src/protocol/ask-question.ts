@@ -22,6 +22,8 @@
  */
 
 import { decodeMessageSparse } from "./messages.js"
+import { submessageBytes } from "./struct.js"
+import { asRecord, stringOrEmpty as str } from "../values.js"
 
 /** Cursor's synthetic "type your own answer" option id (interaction-utils `BU`). */
 export const FREEFORM_OPTION_ID = "__freeform_other__"
@@ -74,16 +76,6 @@ export type DecodedAskQuestionQuery = {
 /** `AskQuestionResult` oneof, shaped for `encodeMessage`. */
 export type AskQuestionResultMessage = Record<string, unknown>
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
-}
-
-function str(value: unknown): string {
-  return typeof value === "string" ? value : ""
-}
-
 /**
  * Extract the raw bytes of `AskQuestionInteractionQuery.args` (#1) without
  * decoding. protobufjs hands back a decoded copy that would silently drop
@@ -91,45 +83,7 @@ function str(value: unknown): string {
  * server's own bytes.
  */
 function extractArgsBytes(queryBytes: Uint8Array): Uint8Array | undefined {
-  let offset = 0
-  while (offset < queryBytes.length) {
-    let key = 0
-    let shift = 0
-    while (offset < queryBytes.length) {
-      const byte = queryBytes[offset++]!
-      key |= (byte & 0x7f) << shift
-      if ((byte & 0x80) === 0) break
-      shift += 7
-      if (shift > 28) return undefined
-    }
-    const fieldNumber = key >>> 3
-    const wireType = key & 7
-    if (wireType === 2) {
-      let length = 0
-      let lengthShift = 0
-      while (offset < queryBytes.length) {
-        const byte = queryBytes[offset++]!
-        length |= (byte & 0x7f) << lengthShift
-        if ((byte & 0x80) === 0) break
-        lengthShift += 7
-        if (lengthShift > 28) return undefined
-      }
-      if (offset + length > queryBytes.length) return undefined
-      if (fieldNumber === 1) return queryBytes.subarray(offset, offset + length)
-      offset += length
-    } else if (wireType === 0) {
-      while (offset < queryBytes.length && (queryBytes[offset++]! & 0x80) !== 0) {
-        // skip varint continuation bytes
-      }
-    } else if (wireType === 5) {
-      offset += 4
-    } else if (wireType === 1) {
-      offset += 8
-    } else {
-      return undefined
-    }
-  }
-  return undefined
+  return submessageBytes(queryBytes, 1, "first")
 }
 
 /**

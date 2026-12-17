@@ -1,16 +1,22 @@
 import { describe, expect, it, afterEach } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import os from "node:os"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
-import { hostToolDialectFromTools, toolsToDescriptors, toolsToMcpDescriptors } from "../src/protocol/tools.js"
+import { hostToolDialectFromTools, mapCursorArgsToOpencode, mcpRealToolName, parseExecServerMessage, toolsToDescriptors, toolsToMcpDescriptors } from "../src/protocol/tools.js"
 import {
   pump,
+  refreshHeldSessionToolCatalog,
   deliverContinuationResults,
   rememberMirroredTodos,
   resetTurnStateForTests,
   snapshotMirroredTodosBySession,
 } from "../src/language-model.js"
+import { cursorImageSaveTool } from "../src/image-save-tool.js"
+import { turnAccess } from "../src/turn-tools.js"
+import { advertisedToolNamesFromDescriptors, parseDisplayToolCall } from "../src/protocol/tool-call-bridge.js"
+import { useTempHostCache } from "./host-cache.js"
 import { sessionManager, type CursorSession, type Frame } from "../src/session.js"
 import { billingLedger } from "../src/billing.js"
 import { sessionFixture } from "./session-fixture.js"
@@ -182,6 +188,152 @@ function fakeSession(
     heartbeat: null,
   })
 }
+
+describe("held Run discovery and execution", () => {
+  useTempHostCache()
+  afterEach(() => { sessionManager.dispose(); resetTurnStateForTests() })
+  const tool = (name: string, description = name, required: string[] = []) => ({
+    type: "function" as const, name, description, inputSchema: { type: "object" as const, required,
+      properties: { detail: { type: "string", description: "Unique argument instructions" } } },
+  })
+  const initial = ["execute", "native_echo", "demo_search", "read"].map(name => tool(name))
+  async function discover(key: boolean, current: ReturnType<typeof tool>[], options: {
+    disabled?: boolean; call?: [string, string]; first?: ReturnType<typeof tool>[]; servers?: string[]
+  } = {}) {
+    const writes: Uint8Array[] = []
+    const parts: any[] = []
+    const exec = (id: number, fields: object) => encodeMessage("AgentServerMessage", { exec_server_message: { id, ...fields } })
+    const live = fakeSession([exec(1, { mcp_state_exec_args: {} }),
+      ...(options.call ? [exec(2, { mcp_args: { provider_identifier: options.call[0], tool_name: options.call[1] } })] : []),
+      turnEndedPayload()], writes, [])
+    live.knownMcpServers = options.servers ?? ["demo", "demo_long"]
+    if (key) live.openCodeSessionId = "ses_discovery"
+    await refreshHeldSessionToolCatalog(live, { prompt: [], tools: options.first ?? initial })
+    const frozen = structuredClone(live.toolCatalog)
+    await refreshHeldSessionToolCatalog(live, { prompt: [], tools: current,
+      ...(options.disabled ? { toolChoice: { type: "none" as const } } : {}) })
+    expect(live.toolCatalog?.slice(0, frozen?.length)).toEqual(frozen)
+    await pump(live, { desiredSize: 1, close() {}, enqueue(part) { parts.push(part) }, error(err) { throw err } } as ReadableStreamDefaultController<any>,
+      { textId: "t", reasoningId: "r" })
+    const responses = writes.map(bytes => decodeMessage<any>("AgentClientMessage", bytes).exec_client_message).filter(Boolean)
+    const servers = responses[0].mcp_state_exec_result.success.servers ?? []
+    const tools: any[] = servers.flatMap((server: any) => server.tools)
+    return { tools, names: tools.map(t => `${t.provider_identifier}/${t.tool_name}`),
+      calls: parts.filter(p => p.type === "tool-call").map(p => p.toolName), responses }
+  }
+
+  for (const key of [true, false]) {
+    it(`revokes stale direct tools without exposing nested execute tools (key: ${key})`, async () => {
+      const result = await discover(key, [tool("execute", "JavaScript. Nested demo_search is available via search().")], { call: ["demo", "search"] })
+      expect(result.names).toEqual(["opencode/execute"])
+      expect(result.calls).toEqual([])
+      expect(result.responses[1].mcp_result).toBeDefined()
+    })
+    it(`returns an empty discovery for an empty host turn (key: ${key})`, async () => {
+      expect((await discover(key, [])).names).toEqual([])
+    })
+    it(`returns an empty discovery for toolChoice none (key: ${key})`, async () => {
+      expect((await discover(key, initial, { disabled: true })).names).toEqual([])
+    })
+  }
+
+  it("uses the replacement schema for discovery and execution", async () => {
+    const current = tool("native_echo", "Echo now needs detail.", ["detail"])
+    const result = await discover(true, [current], { call: ["opencode", "native_echo"] })
+    expect(result.tools.find(t => t.tool_name === "native_echo").description).toContain(current.description)
+    expect(Buffer.from(result.tools[0].input_schema)).toEqual(Buffer.from(encodeJsonAsValue(current.inputSchema)))
+    expect(result.calls).toEqual([])
+    expect(JSON.stringify(result.responses[1])).toContain("detail")
+  })
+
+  it("uses the longest exact server prefix in a growing mixed catalog", async () => {
+    const result = await discover(false, [tool("demo_long_search"), tool("execute"), tool("demo_search")], { call: ["demo_long", "search"] })
+    expect(result.names).toEqual(["demo/search", "opencode/execute", "demo_long/search"])
+    expect(result.calls).toEqual(["demo_long_search"])
+  })
+
+  it("never resolves a different server's alias by suffix", async () => {
+    const result = await discover(true, [tool("demo_websearch")], { call: ["other", "custom_websearch"] })
+    expect(result.names).toEqual(["demo/custom_websearch"])
+    expect(result.calls).toEqual([])
+  })
+
+  it("rejects the short server prefix even if flattening would produce a permitted id", async () => {
+    const result = await discover(true, [tool("demo_long_search")], { call: ["demo", "long_search"] })
+    expect(result.names).toEqual(["demo_long/search"])
+    expect(result.calls).toEqual([])
+  })
+
+  it("does not shorten a bare tool name that repeats its server prefix", async () => {
+    const result = await discover(false, [tool("demo_search"), tool("demo_demo_search")], { call: ["demo", "demo_search"] })
+    expect(result.calls).toEqual(["demo_demo_search"])
+  })
+
+  it("uses one exact tuple for discovery, display and execution, including aliases and legacy full ids", async () => {
+    const live = fakeSession([], [], [])
+    live.knownMcpServers = ["demo"]
+    await refreshHeldSessionToolCatalog(live, { prompt: [], tools: [tool("demo_read"), tool("demo_demo_read"), tool("demo_websearch")] })
+    const access = turnAccess(live)
+    expect(advertisedToolNamesFromDescriptors(access.descriptors)).toContain("demo_demo_read")
+    for (const [wire, expected] of [["read", "demo_read"], ["demo_read", "demo_demo_read"],
+      ["demo_demo_read", "demo_demo_read"], ["custom_websearch", "demo_websearch"]]) {
+      const args = { provider_identifier: "demo", tool_name: wire }
+      expect(mcpRealToolName(args, "opencode", access.lookup)).toBe(expected!)
+      const display = parseDisplayToolCall("call", { mcp_tool_call: { args } }, undefined, access.lookup)!
+      expect(display.variant).toBe("mcp_tool_call")
+      expect(display.preferredToolName).toBe(expected!)
+      const hostName = mapCursorArgsToOpencode(display.preferredToolName, display.args, "mcp_args", live.hostToolDialect).toolName
+      const exec = parseExecServerMessage({ id: 1, mcp_args: args }, live.hostToolDialect, access.lookup)
+      expect(exec?.toolName).toBe(expected!)
+      expect(hostName).toBe(exec!.toolName)
+    }
+    const repeated = access.descriptors.find(d => d.tool_name === "demo_read")!
+    expect(mcpRealToolName(repeated)).toBe("demo_demo_read")
+    const legacy = await discover(false, [tool("demo_read")], { call: ["demo", "demo_read"] })
+    expect(legacy.calls).toEqual(["demo_read"])
+    const revoked = await discover(true, [tool("demo_read")], {
+      first: [tool("demo_read"), tool("demo_demo_read")], call: ["demo", "demo_read"],
+    })
+    expect(revoked.names).toEqual(["demo/read"])
+    expect(revoked.calls).toEqual([])
+    expect(JSON.stringify(revoked.responses[1])).toContain("demo_demo_read")
+  })
+
+  it("treats a public replacement of an internal saver as an ordinary direct tool", async () => {
+    const result = await discover(true, [tool("cursor_image_save", "Public tool")], {
+      first: [tool("cursor_image_save", cursorImageSaveTool.description)], call: ["opencode", "cursor_image_save"],
+    })
+    expect(result.names).toEqual(["opencode/cursor_image_save"])
+    expect(result.calls).toEqual(["cursor_image_save"])
+  })
+
+  it("keeps unique argument documentation after a repeated purpose and a long identity", async () => {
+    const purpose = "Find documents by topic."
+    const detail = "detail must specify the archive year and locale."
+    const result = await discover(false, [tool(`demo_${"lookup".repeat(28)}`, `${purpose}\n\n${purpose}\n\n${detail}`)])
+    const description = result.tools[0].description as string
+    expect(description.slice(0, 200)).toContain(purpose)
+    expect(description.split(purpose)).toHaveLength(2)
+    expect(description).toContain(detail)
+    expect(description).toContain('"namespace":"demo"')
+  })
+
+  it("resolves a current alias and does not keep an obsolete server mapping", async () => {
+    const result = await discover(false, [tool("demo_websearch")], {
+      first: [tool("demo_long_websearch")], call: ["demo", "custom_websearch"],
+    })
+    expect(result.names).toEqual(["demo/custom_websearch"])
+    expect(result.calls).toEqual(["demo_websearch"])
+  })
+
+  it("does not expose a private saver when it replaces a public namesake", async () => {
+    const result = await discover(false, [tool("cursor_image_save", cursorImageSaveTool.description)], {
+      first: [tool("cursor_image_save")], call: ["opencode", "cursor_image_save"],
+    })
+    expect(result.names).toEqual([])
+    expect(result.calls).toEqual([])
+  })
+})
 
 describe("display-only ToolCall pump bridge", () => {
   afterEach(() => {
@@ -458,7 +610,7 @@ describe("display-only ToolCall pump bridge", () => {
     const parts: any[] = []
     const callId = "edit-existing-file"
     const target = path.join(
-      "/tmp",
+      os.tmpdir(),
       `cursor-opencode-edit-${process.pid}-${Date.now()}.txt`,
     )
     fs.writeFileSync(target, "line one\nline two\nline three\nline four\n")
@@ -547,7 +699,7 @@ describe("display-only ToolCall pump bridge", () => {
     const writes: Uint8Array[] = []
     const parts: any[] = []
     const callId = "edit-large-file"
-    const root = fs.mkdtempSync(path.join("/tmp", "cursor-opencode-large-edit-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-opencode-large-edit-"))
     const target = path.join(root, "large.ts")
     const prefix = Array.from(
       { length: 1800 },
@@ -629,8 +781,8 @@ describe("display-only ToolCall pump bridge", () => {
     const writes: Uint8Array[] = []
     const parts: any[] = []
     const callId = "edit-external-symlink"
-    const root = fs.mkdtempSync(path.join("/tmp", "cursor-opencode-edit-root-"))
-    const externalRoot = fs.mkdtempSync(path.join("/tmp", "cursor-opencode-edit-external-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-opencode-edit-root-"))
+    const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-opencode-edit-external-"))
     const external = path.join(externalRoot, "external.ts")
     const target = path.join(root, "linked.ts")
     fs.writeFileSync(external, "export const external = true\n")
@@ -721,7 +873,7 @@ describe("display-only ToolCall pump bridge", () => {
   })
 
   it("leaves MCP missing-file and directory reads to the advertised host executor", async () => {
-    const root = fs.mkdtempSync("/tmp/cursor-mcp-read-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-mcp-read-"))
     try {
       for (const target of [path.join(root, "missing.txt"), root]) {
         const writes: Uint8Array[] = []
@@ -753,7 +905,7 @@ describe("display-only ToolCall pump bridge", () => {
         }])
         const reply = decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message
         expect(reply.read_result).toBeUndefined()
-        expect(JSON.stringify(reply.mcp_result)).toContain(output)
+        expect(JSON.stringify(reply.mcp_result)).toContain(JSON.stringify(output))
         expect(missing ? reply.mcp_result.error : reply.mcp_result.success).toBeDefined()
       }
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
@@ -1772,7 +1924,7 @@ describe("display-only ToolCall pump bridge", () => {
     expect(toolCalls).toHaveLength(1)
     expect(toolCalls[0].toolName).toBe("bash")
     const input = JSON.parse(toolCalls[0].input)
-    expect(input.workdir).toBe("/tmp")
+    expect(input.workdir).toBe(path.resolve("/tmp"))
     expect(input.command).toContain("cursor_own_group \"$bg_log\" \"$cursor_payload_shell\" \"$@\" -c 'zig translate-c /tmp/tiny.c -lc'")
     expect(input.command).toContain("__CURSOR_BACKGROUND_SHELL__")
     expect(session.displayToolCalls.has(callId)).toBe(false)
@@ -1781,7 +1933,7 @@ describe("display-only ToolCall pump bridge", () => {
       resultMetadata: {
         background_shell_spawn: true,
         command: "zig translate-c /tmp/tiny.c -lc",
-        working_directory: "/tmp",
+        working_directory: path.resolve("/tmp"),
       },
     })
     sessionManager.resolve(session.sessionId, 49)

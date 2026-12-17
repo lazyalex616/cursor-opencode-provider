@@ -10,6 +10,7 @@
 
 import { hostPlanFilePath } from "./context/paths.js"
 import { errorMessage, trace } from "./debug.js"
+import { asRecord as record, rememberBounded } from "./values.js"
 
 /** Session → its plan file, or `null` when the host defines none for it. */
 const hostPlanFiles = new Map<string, string | null>()
@@ -33,24 +34,12 @@ export function isHostPlanFileResolved(sessionID: string | undefined): boolean {
 export function setHostPlanFile(sessionID: string, file: string | null | undefined): void {
   const key = sessionID.trim()
   if (!key) return
-  hostPlanFiles.delete(key)
-  if (file === undefined || file === "") return
-  hostPlanFiles.set(key, file)
-  while (hostPlanFiles.size > MAX_HOST_PLAN_FILES) {
-    const oldest = hostPlanFiles.keys().next().value as string | undefined
-    if (!oldest) break
-    hostPlanFiles.delete(oldest)
-  }
+  if (file === undefined || file === "") hostPlanFiles.delete(key)
+  else rememberBounded(hostPlanFiles, key, file, MAX_HOST_PLAN_FILES)
 }
 
 export function resetHostPlanFilesForTests(): void {
   hostPlanFiles.clear()
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined
 }
 
 /**

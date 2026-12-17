@@ -27,6 +27,7 @@ import {
 } from "../src/protocol/session-edits.js"
 import { clearCheckpoint, getCheckpoint, resetCheckpointsForTests, setCheckpoint } from "../src/protocol/checkpoint.js"
 import { encodeMessage } from "../src/protocol/messages.js"
+import { sharedStateKey } from "../src/package-identity.js"
 import { resolveConversationCacheTtlMs } from "../src/shared.js"
 
 const roots: string[] = []
@@ -1281,7 +1282,7 @@ test("at most the cap's worth of unbound failed-save records stay past the cap, 
     }))
     expect(failures.every(message => message.includes("disk full"))).toBe(true)
     expect(snapshotGenerationRecordsForTests()).toBe(MAX_ACTIVE_CONVERSATION_BINDINGS)
-    const notes = (globalThis as Record<symbol, Map<number, unknown>>)[Symbol.for("cursor-opencode-provider.conversation-snapshot-notes.v1")]!
+    const notes = (globalThis as Record<symbol, Map<number, unknown>>)[sharedStateKey("conversation-snapshot-notes.v1")]!
     expect(notes.size).toBeLessThanOrEqual(MAX_ACTIVE_CONVERSATION_BINDINGS)
   } finally {
     setConversationPersistenceHookForTests()
@@ -1299,7 +1300,7 @@ test("snapshot generation records of bound sessions are kept past the cap", asyn
 test("keeps a bounded set of consumed receipts and every pending one", async () => {
   const cache = root()
   const rewrites = () => (globalThis as Record<symbol, { rewrites: Map<string, { pending: boolean }> }>)[
-    Symbol.for("cursor-opencode-provider.host-history-rewrite.v1")]!.rewrites
+    sharedStateKey("host-history-rewrite.v1")]!.rewrites
   await noteHostHistoryRewrite(cache, "waiting", "evt_waiting")
   const total = MAX_CONSUMED_HOST_HISTORY_REWRITES + 20
   for (let i = 0; i < total; i++) {

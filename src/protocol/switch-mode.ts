@@ -47,6 +47,7 @@ import {
   normalizeCursorModeId,
 } from "./cursor-mode.js"
 import { decodeMessageSparse } from "./messages.js"
+import { asRecord, rememberBounded, stringOrEmpty as str } from "../values.js"
 import { SESSION_PERMISSIONS_UNAVAILABLE_REASON } from "./session-edits.js"
 
 /**
@@ -158,16 +159,6 @@ type ActiveCursorModeState = {
 
 const activeCursorModeBySession = new Map<string, ActiveCursorModeState>()
 const MAX_ACTIVE_CURSOR_MODES = 256
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
-}
-
-function str(value: unknown): string {
-  return typeof value === "string" ? value : ""
-}
 
 /**
  * Map a Cursor unified-mode id onto an OpenCode plan enter/exit tool.
@@ -451,13 +442,7 @@ export function takeHostPlanAgentNote(
   // A host plan-stage tool carries the plan to the host review itself.
   if (tools.some((tool) => tool.name === CURSOR_PLAN_STAGE_TOOL)) return undefined
   if (!planExit || hostPlanExitNoteBySession.get(sessionKey) === conversationId) return undefined
-  hostPlanExitNoteBySession.delete(sessionKey)
-  hostPlanExitNoteBySession.set(sessionKey, conversationId)
-  while (hostPlanExitNoteBySession.size > MAX_ACTIVE_CURSOR_MODES) {
-    const oldest = hostPlanExitNoteBySession.keys().next().value as string | undefined
-    if (!oldest) break
-    hostPlanExitNoteBySession.delete(oldest)
-  }
+  rememberBounded(hostPlanExitNoteBySession, sessionKey, conversationId, MAX_ACTIVE_CURSOR_MODES)
   if (options.hostPlanFile) {
     return wrapReminder(
       "The host plan agent is active. When the plan is ready, record it with CreatePlan. " +

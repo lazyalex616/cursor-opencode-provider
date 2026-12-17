@@ -1,8 +1,13 @@
-import { createHash } from "node:crypto"
+import { imageContentHash, sniffImageMime } from "./image-bytes.js"
+export { imageContentHash }
 import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { UnsupportedFunctionalityError } from "@ai-sdk/provider"
+import type { SentImageSource } from "./write-decision.js"
+import { hostedResults } from "./protocol/history-projection.js"
+import { withdrawalStatus } from "./protocol/turn-provenance.js"
+import { toolResultFailure } from "./opencode2/tool-results.js"
 
 export const MAX_CURSOR_IMAGE_INPUT_BYTES = 20 * 1024 * 1024
 
@@ -15,6 +20,8 @@ export type CursorImageInput = {
 export type CursorHistoryImageExtraction = {
   images: CursorImageInput[]
   hashes: string[]
+  /** Aligned with `hashes`: the live user turn's attachment, tool-result media, or earlier history. */
+  sources?: SentImageSource[]
   duplicateCount: number
   /** Unreadable tool media or earlier images past the budget; this turn's attachments still fail loudly. */
   omittedCount?: number
@@ -75,27 +82,6 @@ function decodeDataUrl(value: string, remaining: number): { data: Uint8Array; mi
   }
 }
 
-function inferImageMimeType(data: Uint8Array): string | undefined {
-  if (
-    data.length >= 8 &&
-    data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47 &&
-    data[4] === 0x0d && data[5] === 0x0a && data[6] === 0x1a && data[7] === 0x0a
-  ) return "image/png"
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
-    return "image/jpeg"
-  }
-  if (data.length >= 6) {
-    const header = Buffer.from(data.subarray(0, 6)).toString("ascii")
-    if (header === "GIF87a" || header === "GIF89a") return "image/gif"
-  }
-  if (
-    data.length >= 12 &&
-    Buffer.from(data.subarray(0, 4)).toString("ascii") === "RIFF" &&
-    Buffer.from(data.subarray(8, 12)).toString("ascii") === "WEBP"
-  ) return "image/webp"
-  return undefined
-}
-
 function assertImageSize(size: number, remaining: number): void {
   if (size > remaining) {
     unsupported(
@@ -108,11 +94,6 @@ function assertImageSize(size: number, remaining: number): void {
 function cursorImageBudget(value: number): number {
   if (!Number.isFinite(value)) return MAX_CURSOR_IMAGE_INPUT_BYTES
   return Math.min(MAX_CURSOR_IMAGE_INPUT_BYTES, Math.max(0, Math.floor(value)))
-}
-
-/** The hash a Run's history-image set keys an image by. */
-export function imageContentHash(data: Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex")
 }
 
 async function readResponseBytes(response: Response, remaining: number): Promise<Uint8Array> {
@@ -218,7 +199,7 @@ async function decodeCursorImagePart(
   assertImageSize(resolved.data.length, remaining)
   const declaredMimeType = file.mediaType
   const mimeType = declaredMimeType === "image/*"
-    ? (resolved.mimeType?.startsWith("image/") ? resolved.mimeType : inferImageMimeType(resolved.data))
+    ? (resolved.mimeType?.startsWith("image/") ? resolved.mimeType : sniffImageMime(resolved.data))
     : declaredMimeType
   if (!mimeType?.startsWith("image/") || mimeType === "image/*") {
     return unsupported("image input", "Cursor provider could not determine the image media type")
@@ -283,7 +264,7 @@ function pushImageFileParts(parts: HistoryImageCandidate[], content: readonly un
   }
 }
 
-function cursorHistoryImageParts(prompt: readonly unknown[]): HistoryImageCandidate[] {
+function cursorHistoryImageParts(prompt: readonly unknown[], sessionKey?: string): HistoryImageCandidate[] {
   const parts: HistoryImageCandidate[] = []
   // Last user attachments stay owned by extractCursorUserImages so a prompt that
   // still carries images on the trailing user message is not double-attached.
@@ -306,18 +287,18 @@ function cursorHistoryImageParts(prompt: readonly unknown[]): HistoryImageCandid
       continue
     }
 
-    if (record.role === "assistant") {
-      pushImageFileParts(parts, record.content)
-      continue
-    }
-
-    if (record.role !== "tool") continue
+    if (record.role !== "tool" && record.role !== "assistant") continue
+    const hosted = record.role === "assistant" ? hostedResults(record.content) : undefined
+    if (hosted) pushImageFileParts(parts, record.content)
     for (const part of record.content) {
       if (!part || typeof part !== "object") continue
+      if (hosted && !hosted.has(part)) continue
       const toolResult = part as Record<string, unknown>
       if (toolResult.type !== "tool-result" || !toolResult.output || typeof toolResult.output !== "object") {
         continue
       }
+      if (typeof toolResult.toolCallId === "string" && (withdrawalStatus(sessionKey, toolResult.toolCallId)
+        || toolResultFailure(toolResult.providerOptions, toolResult.toolCallId))) continue
       const output = toolResult.output as Record<string, unknown>
       if (output.type !== "content" || !Array.isArray(output.value)) continue
       for (const value of output.value) {
@@ -333,13 +314,14 @@ function cursorHistoryImageParts(prompt: readonly unknown[]): HistoryImageCandid
 export async function extractCursorHistoryImages(
   prompt: readonly unknown[],
   options: {
+    sessionKey?: string
     seenHashes?: ReadonlySet<string>
     signal?: AbortSignal
     maxBytes?: number
     filenameOffset?: number
   } = {},
 ): Promise<CursorHistoryImageExtraction> {
-  const candidates = cursorHistoryImageParts(prompt)
+  const candidates = cursorHistoryImageParts(prompt, options.sessionKey)
   const maxBytes = cursorImageBudget(options.maxBytes ?? MAX_CURSOR_IMAGE_INPUT_BYTES)
   const images: CursorImageInput[] = []
   const hashes: string[] = []
@@ -431,6 +413,7 @@ export async function extractCursorPromptImages(
   lastUser: Record<string, unknown> | undefined,
   options: {
     seenHistoryHashes?: ReadonlySet<string>
+    sessionKey?: string
     signal?: AbortSignal
     maxBytes?: number
   } = {},
@@ -459,14 +442,20 @@ export async function extractCursorPromptImages(
   // earlier user/assistant/tool message are not attached twice in one Run.
   for (const hash of userHashes) seenHashes.add(hash)
   const history = await extractCursorHistoryImages(prompt, {
+    sessionKey: options.sessionKey,
     seenHashes,
     signal: options.signal,
     maxBytes: maxBytes - userBytes,
     filenameOffset: userImages.length,
   })
+  const sources = [
+    ...userHashes.map((): SentImageSource => toolCaption ? "tool-result" : "user-turn"),
+    ...history.hashes.map((): SentImageSource => "history"),
+  ]
   return {
     ...history,
     hashes: [...userHashes, ...history.hashes],
+    ...(sources.length > 0 ? { sources } : {}),
     duplicateCount: history.duplicateCount + captionDuplicates,
     images: [...userImages, ...history.images],
     ...((history.omittedCount ?? 0) + (caption?.omittedCount ?? 0) > 0

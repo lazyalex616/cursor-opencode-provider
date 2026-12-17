@@ -18,7 +18,7 @@ import { createMemo } from "solid-js"
 import { cursorUsageRpc } from "../opencode2/usage-rpc.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import { createUsageFeed, type UsageClient } from "../usage-feed.js"
-import { usageStatusLine, usageView, type UsageCard, type UsageLine, type UsageMetric, type UsageTone } from "../usage-format.js"
+import { usageView, type UsageCard, type UsageLine, type UsageMetric, type UsageTone } from "../usage-format.js"
 
 /** Bar cells, inside the sidebar's 42 columns and its padding. */
 const BAR_WIDTH = 36
@@ -72,6 +72,7 @@ export interface TuiContext {
 
 export interface UsageSettings {
   enabled: boolean
+  details?: boolean
   /** The sidebar section is expanded; absent (older settings) means expanded. */
   open?: boolean
 }
@@ -85,7 +86,8 @@ const plugin = {
     const enabled = () => settings.enabled !== false
     const open = () => settings.open !== false
     const client = ctx.client.rpc(cursorUsageRpc)
-    const { state, reached, now, load, resume, dispose } = createUsageFeed(() => client, enabled)
+    const { state, reached, now, load, resume, dispose } = createUsageFeed(client, enabled)
+    const view = createMemo(() => usageView(state(), now(), settings.details ? "details" : "remaining"))
 
     const isCursorSession = (sessionID: string | undefined) =>
       sessionID !== undefined && ctx.data.session.get(sessionID)?.model?.providerID === CURSOR_PROVIDER_ID
@@ -122,7 +124,7 @@ const plugin = {
             gap: 1,
             children: [
               node("text", {
-                get fg() { return color(card.tone === "normal" ? "normal" : card.tone) },
+                get fg() { return color(card.tone) },
                 flexGrow: 1,
                 flexShrink: 1,
                 minWidth: 0,
@@ -178,7 +180,6 @@ const plugin = {
 
     /** Collapsible like OpenCode's MCP section: the title toggles, a collapsed title keeps the lanes. */
     const sidebarBlock = () => {
-      const view = createMemo(() => usageView(state(), now()))
       const header = node("box", {
         flexDirection: "row",
         gap: 1,
@@ -193,7 +194,7 @@ const plugin = {
             children: [
               node("b", { children: "Cursor Usage" }),
               node("span", {
-                get style() { return { fg: ctx.theme.text.muted } },
+                get style() { return { fg: open() ? ctx.theme.text.muted : color(view().summaryTone ?? "muted") } },
                 children: () => {
                   const current = view()
                   if (!open()) return current.summary ? ` (${current.summary})` : ""
@@ -233,7 +234,7 @@ const plugin = {
       append: "prompt.footer.status",
       render: (input) => {
         const line = createMemo(() =>
-          enabled() && isCursorSession(input.sessionID) ? usageStatusLine(state()) : undefined)
+          enabled() && isCursorSession(input.sessionID) ? view().status : undefined)
         const shown = createMemo(() => line() !== undefined)
         return createMemo(() => shown() ? textNode(() => line() ?? { text: "", tone: "muted" }) : null)
       },
@@ -262,6 +263,14 @@ const plugin = {
           palette: true,
           enabled: enabled,
           run: () => load(true),
+        },
+        {
+          id: "cursor.usage.details",
+          title: "Toggle Cursor usage details",
+          group: "Cursor",
+          palette: true,
+          enabled: enabled,
+          run: () => updateSettings(draft => { draft.details = !draft.details }),
         },
       ],
     }))

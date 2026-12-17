@@ -14,12 +14,9 @@ import {
 import { noteToolRequestsListedSeen, resetToolRequestsListedSeenForTests } from "../src/parallel-step.js"
 import {
   EARLY_ROW_CLOSED,
-  EARLY_ROW_DEFERRED,
-  earlyRowHandoff,
   UNBOUND_EXEC_ID,
   cursorEditAnnouncement,
   cursorEditOutcome,
-  cursorEditFailureToolCallId,
   earlyRowToolCallId,
   parseEarlyRowToolCallId,
   shouldOpenEarlyRow,
@@ -30,6 +27,10 @@ import { sessionFixture } from "./session-fixture.js"
 import { getHostCacheDirOverride, setHostCacheDirOverride } from "../src/context/paths.js"
 import { discardPendingCursorImage, MAX_STAGED_IMAGE_BYTES, pendingCursorImageCount } from "../src/image-staging.js"
 import { executeCursorImageSave, IMAGE_PERMISSION_DENIED_PREFIX } from "../src/image-save.js"
+import { cursorImageSaveTool } from "../src/image-save-tool.js"
+import { SAVER_MISSING_REASON, SAVER_NOT_PERMITTED_REASON, UNSUPPORTED_BINARY_REASON } from "../src/write-dispatch.js"
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
 const tempDirs: string[] = []
 
@@ -282,6 +283,7 @@ describe("cursorEditReadAnswer", () => {
       ["workspace file through a symlinked root", path.join(rootLink, "inside.txt"), rootLink, "host-complete", true],
       ["outside symlink into the workspace", linkIn, workspace, "host-complete", true],
       ["missing workspace file", path.join(workspace, "new.txt"), workspace, "empty", false],
+      ["missing workspace directories", path.join(workspace, "new", "sub", "new.txt"), workspace, "empty", false],
       ["missing outside file", path.join(outsideDir, "new.txt"), workspace, "empty", false],
       ["existing outside file", outside, workspace, "external", true],
       ["the workspace's parent", path.dirname(workspace), workspace, "external", false],
@@ -291,7 +293,10 @@ describe("cursorEditReadAnswer", () => {
       ["workspace directory", subdir, workspace, "host", false],
       ["file over the edit limit", huge, workspace, "host", true],
       ["path through a file", path.join(inside, "child"), workspace, "host", false],
+      ["nested path through a file", path.join(inside, "child", "nested"), workspace, "host", false],
     ]
+    expect(hostToolForCursorEdit(path.join(inside, "child", "nested"), new Set(["patch"]))).toBeUndefined()
+    expect(hostToolForCursorEdit(path.join(workspace, "new", "sub", "new.txt"), new Set(["patch"]))).toBe("patch")
     expect(cases.map(([label, target, root, answer, reachesHost]) => ({
       label,
       answer: cursorEditReadAnswer(target, root),
@@ -857,7 +862,20 @@ describe("early edit rows", () => {
     })
   }
 
-  it("hands the row off to a host read the prediction did not expect", async () => {
+  // An unbound prediction must never be persisted as a tool, even if a different
+  // operation actually ran. Every started input must belong to a real local call.
+  function expectEditProjection(parts: any[], notices: string[], tools: string[] = []): void {
+    const calls = parts.filter(part => part.type === "tool-call")
+    expect(calls.map(call => call.toolName)).toEqual(tools)
+    expect(calls.some(call => call.providerExecuted)).toBe(false)
+    expect(parts.filter(part => part.type === "tool-result")).toEqual([])
+    for (const part of parts.filter(p => p.type.startsWith("tool-input-"))) {
+      expect(calls.some(call => call.toolCallId === part.id)).toBe(true)
+    }
+    expect(parts.filter(part => part.type === "text-delta").map(part => part.delta)).toEqual(notices)
+  }
+
+  it("shows only the host read when the predicted write changes to a read", async () => {
     const workspace = tempDir()
     const announced = path.join(workspace, "announced.txt")
     const other = path.join(workspace, "other.txt")
@@ -872,11 +890,8 @@ describe("early edit rows", () => {
     ], catalogs[0]!, workspace)
     await run(session, parts)
 
-    const start = parts.find((part) => part.type === "tool-input-start")
     const read = parts.find((part) => part.type === "tool-call" && !part.providerExecuted)
-    expect(start).toMatchObject({ toolName: "write" })
-    expect(parts.find(part => part.type === "tool-result" && part.toolCallId === start?.id))
-      .toMatchObject({ result: earlyRowHandoff("read"), isError: false })
+    expectEditProjection(parts, [], ["read"])
     expect(read).toMatchObject({ toolName: "read" })
     expect(read.toolCallId.startsWith("cursor_")).toBe(true)
     sessionManager.resolve(session.sessionId, 3)
@@ -895,21 +910,15 @@ describe("early edit rows", () => {
     ])
     session.requestContext.env = { workspace_paths: [path.dirname(file)] }
     await run(session, parts)
-    const start = parts.find((part) => part.type === "tool-input-start")
-    const closed = parts.find((part) => part.type === "tool-call" && part.providerExecuted)
     const shell = parts.find((part) => part.type === "tool-call" && part.toolName === "bash")
-    expect(start?.toolName).toBe("write")
-    expect(closed?.toolCallId).toBe(start?.id)
     // Cursor still runs edit-1; its exec comes in a later step under its own id.
-    expect(parts.find(part => part.type === "tool-result" && part.toolCallId === start?.id))
-      .toMatchObject({ result: EARLY_ROW_DEFERRED, isError: false })
-    expect(parts.findIndex(part => part === closed)).toBeLessThan(parts.findIndex(part => part === shell))
+    expectEditProjection(parts, [], ["bash"])
     expect(shell?.toolCallId.startsWith("cursor_")).toBe(true)
     expect(parts.at(-1)?.type).toBe("finish")
     sessionManager.resolve(session.sessionId, 4)
   })
 
-  it("stays open across later text and closes before the step finishes", async () => {
+  it("reports an unfinished edit after later text and before the step finishes without creating a tool", async () => {
     const file = path.join(tempDir(), "announced.txt")
     const { session, parts } = pumpSession([
       partial("edit-1", file),
@@ -918,18 +927,16 @@ describe("early edit rows", () => {
     ], [{ name: "write", description: "Write" }])
     session.requestContext.env = { workspace_paths: [path.dirname(file)] }
     await run(session, parts)
-    const startAt = parts.findIndex((part) => part.type === "tool-input-start")
+    expectEditProjection(parts, ["still writing", EARLY_ROW_CLOSED])
     const textAt = parts.findIndex((part) => part.type === "text-delta")
     const textEndAt = parts.findIndex((part) => part.type === "text-end")
-    const closedAt = parts.findIndex((part) => part.type === "tool-call" && part.providerExecuted)
+    const closedAt = parts.findIndex((part) => part.type === "text-delta" && part.delta === EARLY_ROW_CLOSED)
     const finishAt = parts.findIndex((part) => part.type === "finish")
-    expect(startAt).toBeGreaterThanOrEqual(0)
-    expect(textAt).toBeGreaterThan(startAt)
+    expect(textAt).toBeGreaterThanOrEqual(0)
     expect(textEndAt).toBeGreaterThan(textAt)
     expect(closedAt).toBeGreaterThan(textEndAt)
     expect(finishAt).toBeGreaterThan(closedAt)
-    expect(parts.find((part) => part.type === "tool-result" && part.toolCallId === parts[startAt].id))
-      .toMatchObject({ result: EARLY_ROW_CLOSED, isError: true })
+    expect(parts[closedAt].id).not.toBe(parts[textAt].id)
   })
 
   it("does not open a row a patch conversion would refuse, or on a tool-less turn", async () => {
@@ -959,11 +966,14 @@ describe("early edit rows", () => {
   it.each(["unsupported", "not permitted", "too large"])("fails a binary write row refused as %s before another call ends the step", async refusal => {
     const workspace = tempDir()
     const file = path.join(workspace, "image.png")
+    // PNG bytes, so the refusal comes from the saver's availability or staging, not the content.
+    const bytes = Buffer.alloc(refusal === "too large" ? MAX_STAGED_IMAGE_BYTES + 1 : 9)
+    bytes.set(PNG_SIGNATURE)
     const { session, parts } = pumpSession([
       partial("edit-refused-binary", file),
       started("edit-refused-binary", file),
       encodeMessage("AgentServerMessage", { exec_server_message: {
-        id: 2, write_args: { path: file, file_bytes: Buffer.alloc(refusal === "too large" ? MAX_STAGED_IMAGE_BYTES + 1 : 3), tool_call_id: "edit-refused-binary" },
+        id: 2, write_args: { path: file, file_bytes: bytes, tool_call_id: "edit-refused-binary" },
       } }),
       encodeMessage("AgentServerMessage", { exec_server_message: {
         id: 3, shell_args: { command: "echo ok", tool_call_id: "shell-other" },
@@ -971,7 +981,7 @@ describe("early edit rows", () => {
       turnEnded(),
     ], [
       { name: "write", description: "Write" }, { name: "bash", description: "Shell" },
-      ...(refusal === "unsupported" ? [] : [{ name: "cursor_image_save", description: "Save an image" }]),
+      ...(refusal === "unsupported" ? [] : [{ name: "cursor_image_save", description: cursorImageSaveTool.description }]),
     ])
     if (refusal === "not permitted") session.permittedToolNames = new Set(["write", "bash"])
     session.requestContext.env = { workspace_paths: [workspace] }
@@ -980,12 +990,10 @@ describe("early edit rows", () => {
     try {
       await run(session, parts)
       const detail = refusal === "too large"
-        ? `Generated image is ${MAX_STAGED_IMAGE_BYTES + 1} bytes, above the ${MAX_STAGED_IMAGE_BYTES} byte limit`
-        : refusal === "not permitted"
-          ? "This OpenCode agent cannot write binary file content on this turn. Do not retry this write with the same bytes."
-          : "This OpenCode agent cannot write binary file content. Do not retry this write with the same bytes."
-      expect(parts.filter(part => part.type === "tool-result"))
-        .toEqual([expect.objectContaining({ result: `Cursor's edit of ${file} failed: ${detail}`, isError: true })])
+        ? `Generated image is ${MAX_STAGED_IMAGE_BYTES + 1} bytes, above the ${MAX_STAGED_IMAGE_BYTES} byte limit Nothing was written.`
+        : refusal === "not permitted" ? SAVER_NOT_PERMITTED_REASON : SAVER_MISSING_REASON
+      expectEditProjection(parts, [`Cursor's edit of ${file} failed: ${detail}`], ["bash"])
+      expect(parts.findIndex(part => part.type === "text-delta")).toBeLessThan(parts.findIndex(part => part.type === "tool-call"))
       expect(fs.existsSync(file)).toBe(false)
       sessionManager.resolve(session.sessionId, 3)
     } finally {
@@ -1009,10 +1017,8 @@ describe("early edit rows", () => {
     ], [{ name: "write", description: "Write" }])
     session.requestContext.env = { workspace_paths: [workspace] }
     await run(session, parts)
-    expect(parts.filter(part => part.type === "tool-result")).toEqual([expect.objectContaining({
-      result: `Cursor's edit of ${file} failed: This OpenCode agent cannot write binary file content. Do not retry this write with the same bytes.`,
-      isError: true,
-    })])
+    // Three zero bytes are no image: refused for what they are.
+    expectEditProjection(parts, [`Cursor's edit of ${file} failed: ${UNSUPPORTED_BINARY_REASON}`])
     expect(fs.existsSync(file)).toBe(false)
   })
 
@@ -1035,13 +1041,12 @@ describe("early edit rows", () => {
     ], [{ name: "write", description: "Write" }, { name: "bash", description: "Shell" }])
     session.requestContext.env = { workspace_paths: [workspace] }
     await run(session, parts)
-    expect(parts.find(part => part.type === "tool-result"))
-      .toMatchObject({ result: EARLY_ROW_CLOSED, isError: true })
+    expectEditProjection(parts, [EARLY_ROW_CLOSED], ["bash"])
     expect(parts.at(-1)).toMatchObject({ type: "finish", finishReason: { unified: "tool-calls" } })
     sessionManager.resolve(session.sessionId, 3)
   })
 
-  it("shows Cursor's own failure on the row of an edit it finished without a write", async () => {
+  it("shows Cursor's own failure once as text for an edit it finished without a write", async () => {
     const file = path.join(tempDir(), "created.txt")
     const { session, parts } = pumpSession([
       partial("edit-1", file),
@@ -1054,13 +1059,7 @@ describe("early edit rows", () => {
     session.requestContext.env = { workspace_paths: [path.dirname(file)] }
     await run(session, parts)
 
-    const start = parts.find((part) => part.type === "tool-input-start")
-    expect(start?.toolName).toBe("write")
-    expect(parts.filter((part) => part.type === "tool-result")).toEqual([expect.objectContaining({
-      toolCallId: start.id,
-      result: `Cursor's edit of ${file} failed: The string to replace was not found in the file.`,
-      isError: true,
-    })])
+    expectEditProjection(parts, [`Cursor's edit of ${file} failed: The string to replace was not found in the file.`])
   })
 
 
@@ -1080,14 +1079,12 @@ describe("early edit rows", () => {
     session.requestContext.env = { workspace_paths: [dir] }
     await run(session, parts)
 
-    const [first, second] = parts.filter((part) => part.type === "tool-input-start")
-    expect(first.id).toBe(earlyRowToolCallId(session.sessionId, "edit-1"))
-    expect(second.id).toBe(earlyRowToolCallId(session.sessionId, "edit-2"))
-    expect(parts.find((part) => part.type === "tool-result" && part.toolCallId === first.id))
-      .toMatchObject({ result: `Cursor's edit of ${file} failed: no match`, isError: true })
+    expectEditProjection(parts, [`Cursor's edit of ${file} failed: no match`], ["write"])
+    const starts = parts.filter((part) => part.type === "tool-input-start")
+    expect(starts.map(part => part.id)).toEqual([earlyRowToolCallId(session.sessionId, "edit-2")])
     const write = parts.find((part) => part.type === "tool-call" && !part.providerExecuted)
-    expect(write).toMatchObject({ toolCallId: second.id, toolName: "write" })
-    expect(parts.some((part) => part.type === "tool-result" && part.result === EARLY_ROW_CLOSED)).toBe(false)
+    expect(write).toMatchObject({ toolCallId: starts[0].id, toolName: "write" })
+    expect(JSON.parse(write.input)).toMatchObject({ content: "created\n" })
     sessionManager.resolve(session.sessionId, 5)
   })
 
@@ -1103,10 +1100,7 @@ describe("early edit rows", () => {
     session.requestContext.env = { workspace_paths: [path.dirname(file)] }
     await run(session, parts)
 
-    expect(parts.find((part) => part.type === "tool-result")).toMatchObject({
-      result: `Cursor finished this edit of ${file} without changing the file.`,
-      isError: false,
-    })
+    expectEditProjection(parts, [`Cursor finished this edit of ${file} without changing the file.`])
   })
 
 
@@ -1121,7 +1115,7 @@ describe("early edit rows", () => {
     session.requestContext.env = { workspace_paths: [path.dirname(file)] }
     await run(session, parts)
 
-    expect(parts.find((part) => part.type === "tool-result")).toMatchObject({ result: EARLY_ROW_CLOSED, isError: true })
+    expectEditProjection(parts, [EARLY_ROW_CLOSED])
   })
 
 
@@ -1140,15 +1134,7 @@ describe("early edit rows", () => {
     await authorizeEditRead(session, parts, 17)
     await run(session, parts)
 
-    const start = parts.find((part) => part.type === "tool-input-start")
-    expect(start).toMatchObject({ toolName: "edit", id: cursorEditFailureToolCallId(session.sessionId, "edit-missing") })
-    expect(start.id).not.toBe(earlyRowToolCallId(session.sessionId, "edit-missing"))
-    expect(parts.find((part) => part.type === "tool-call")).toMatchObject({ toolCallId: start.id, providerExecuted: true, input: "{}" })
-    expect(parts.find((part) => part.type === "tool-result")).toMatchObject({
-      toolCallId: start.id,
-      result: `Cursor's edit of ${file} failed: String not found.`,
-      isError: true,
-    })
+    expectEditProjection(parts, [`Cursor's edit of ${file} failed: String not found.`])
   })
 
 
@@ -1165,14 +1151,14 @@ describe("early edit rows", () => {
     const reads = spyOn(fs, "readFileSync")
     try {
       await run(session, parts)
-      expect(parts.find(part => part.type === "tool-result")).toMatchObject({ isError: true })
+      expectEditProjection(parts, [`Cursor's edit of ${file} failed: failed before read`])
       expect(reads.mock.calls.filter(([target]) => target === file)).toHaveLength(0)
     } finally {
       reads.mockRestore()
     }
   })
 
-  it("names the patch tool on the failed row of a CRLF file the patch tool would refuse", async () => {
+  it("preserves a failed CRLF edit without inventing a hosted patch", async () => {
     const workspace = tempDir()
     const file = path.join(workspace, "crlf.txt")
     fs.writeFileSync(file, "one\r\ntwo\r\n")
@@ -1186,9 +1172,7 @@ describe("early edit rows", () => {
     await authorizeEditRead(session, parts, 17)
     await run(session, parts)
 
-    expect(parts.find((part) => part.type === "tool-input-start")).toMatchObject({ toolName: "patch" })
-    expect(parts.find((part) => part.type === "tool-result"))
-      .toMatchObject({ result: `Cursor's edit of ${file} failed: String not found.`, isError: true })
+    expectEditProjection(parts, [`Cursor's edit of ${file} failed: String not found.`])
   })
 
 
@@ -1206,11 +1190,7 @@ describe("early edit rows", () => {
     await authorizeEditRead(session, parts, 17)
     await run(session, parts)
 
-    expect(parts.filter((part) => part.type === "tool-call" && !part.providerExecuted)).toEqual([])
-    expect(parts.filter((part) => part.type === "tool-result")).toEqual([expect.objectContaining({
-      result: `Cursor's edit of ${file} failed: The write was refused.`,
-      isError: true,
-    })])
+    expectEditProjection(parts, [`Cursor's edit of ${file} failed: The write was refused.`])
   })
 
 
@@ -1246,19 +1226,17 @@ describe("early edit rows", () => {
       partial("edit-binary", file),
       started("edit-binary", file),
       encodeMessage("AgentServerMessage", { exec_server_message: {
-        id: 2, write_args: { path: file, file_bytes: Buffer.alloc(3), tool_call_id: "edit-binary" },
+        id: 2, write_args: { path: file, file_bytes: Buffer.from([...PNG_SIGNATURE, 0]), tool_call_id: "edit-binary" },
       } }),
       completedEdit("edit-binary", file, { write_permission_denied: { path: file, error: "denied" } }),
       turnEnded(),
-    ], [{ name: "write", description: "Write" }, { name: "cursor_image_save", description: "Save an image" }])
+    ], [{ name: "write", description: "Write" }, { name: "cursor_image_save", description: cursorImageSaveTool.description }])
     session.requestContext.env = { workspace_paths: [workspace] }
     const previousCache = getHostCacheDirOverride()
     setHostCacheDirOverride(tempDir())
     try {
       await run(session, parts)
-      const start = parts.find((part) => part.type === "tool-input-start")
-      expect(parts.find((part) => part.type === "tool-result" && part.toolCallId === start?.id))
-        .toMatchObject({ result: earlyRowHandoff("cursor_image_save"), isError: false })
+      expectEditProjection(parts, [], ["cursor_image_save"])
       const save = parts.find((part) => part.type === "tool-call" && !part.providerExecuted)
       expect(save).toMatchObject({ toolName: "cursor_image_save" })
       const args = JSON.parse(save.input)

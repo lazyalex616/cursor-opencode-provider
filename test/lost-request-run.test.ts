@@ -2,12 +2,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test"
 import { seedText } from "./seed-text.js"
 import fs from "node:fs"
 import http2 from "node:http2"
-import net from "node:net"
+import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
 import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { cacheHttp2SessionForTests, closeCachedHttp2SessionsForTests } from "../src/transport/connect.js"
 import { setHostCacheDirOverride } from "../src/context/paths.js"
@@ -21,7 +22,6 @@ import { resetFrozenRequestContextsForTests } from "../src/context/frozen.js"
 import { resetConversationBlobsForTests } from "../src/protocol/blob-store.js"
 
 const ORIGIN = "https://agentn.lost-request-test.cursor.sh"
-const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
 // Every Run streams some text, then fails before Cursor sends a checkpoint.
 const PARTIAL = "partial answer"
 const FAILURE = { error: { code: "invalid_argument" } }
@@ -39,22 +39,15 @@ function frame(payload: Uint8Array, flags = 0): Buffer {
 }
 
 beforeAll(async () => {
-  for (const key of PROXY_KEYS) {
-    savedProxy[key] = process.env[key]
-    delete process.env[key]
-  }
+  suspendProxy(savedProxy)
   server = http2.createServer()
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
     stream.on("error", () => {})
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
-        const message = decodeMessage<Record<string, any>>("AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }))
-        pending = pending.subarray(5 + length)
+      for (const envelope of receive(chunk)) {
+        const message = decodeMessage<Record<string, any>>("AgentClientMessage", decodeFramePayload(envelope))
         if (!message.run_request) continue
         sentTexts.push(seedText(message.run_request.action?.user_message_action))
         stream.write(frame(encodeMessage("AgentServerMessage", {
@@ -65,26 +58,13 @@ beforeAll(async () => {
       }
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address() as net.AddressInfo
-  client = http2.connect(`http://127.0.0.1:${address.port}`)
-  await new Promise<void>((resolve, reject) => {
-    client.once("connect", () => resolve())
-    client.once("error", reject)
-  })
+  await listenLoopback(server)
+  client = connectLoopback(server)
+  await waitForConnect(client)
 })
 
 afterAll(async () => {
-  closeCachedHttp2SessionsForTests()
-  client?.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  for (const key of PROXY_KEYS) {
-    if (savedProxy[key] === undefined) delete process.env[key]
-    else process.env[key] = savedProxy[key]
-  }
+  await closeLoopback(server, client, closeCachedHttp2SessionsForTests, savedProxy)
 })
 
 afterEach(() => {

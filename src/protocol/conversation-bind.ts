@@ -62,7 +62,11 @@ export function restoreConversationBinding(sessionKey: string, conversationId: s
   rememberConversation(sessionKey, conversationId)
 }
 
-/** Deterministic UUID (version-4 shape) from an arbitrary session key. */
+/**
+ * Deterministic UUID (version-4 shape) from an arbitrary session key. The
+ * prefix is part of every existing conversation id: changing it, or renaming
+ * it with the package, reassigns every session's Cursor conversation.
+ */
 export function sessionIdToUuid(sessionId: string): string {
   const hash = createHash("sha256").update(`cursor-opencode-provider:conv:${sessionId}`).digest()
   const bytes = Buffer.from(hash.subarray(0, 16))

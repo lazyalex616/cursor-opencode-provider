@@ -1,11 +1,13 @@
 import { releaseRunAwaitShellCalls } from "./shell-completion.js"
 import type { BidiStream, BidiTerminalEvent } from "./transport/connect.js"
 import { trace } from "./debug.js"
+import { rememberBounded } from "./values.js"
 import { releaseUnstartedTerminal } from "./terminal-runner.js"
 import { CursorProtocolError, type CursorProviderError } from "./errors.js"
 import { StreamWriteDrainError, writeStreamMessage } from "./stream-write.js"
 import { RUNNING_TOOL_CAP_MS, sessionActivity, type SessionActivitySource } from "./activity.js"
 import { processShared } from "./process-shared.js"
+import { releaseCursorImageSaveReceipt } from "./image-staging.js"
 
 /**
  * Open Runs of every copy of this package in the process, by OpenCode session
@@ -22,12 +24,16 @@ import type {
   ToolAliasRegistry,
 } from "./protocol/tools.js"
 import type { CursorConversationTokenDetails } from "./protocol/token-details.js"
+import type { CursorCacheDiagnosticStats, CursorUsageCounters } from "./usage.js"
 import type { RunHistoryImages } from "./protocol/sent-history-images.js"
 import type { ParallelStepState } from "./parallel-step.js"
 import type { StepOrderState } from "./step-order.js"
 import type { OpenCodeModelCost } from "./pricing.js"
 import type { RunCostEstimate } from "./billing.js"
 import type { ReplaySafetyState, RunInjection } from "./replay-safety.js"
+import { discardUnreadFrames, heldFrameCount, type TurnFrameEvents } from "./run-frames.js"
+
+export { readSessionFrame } from "./run-frames.js"
 
 export type Frame = { flags: number; payload: Uint8Array }
 
@@ -126,6 +132,12 @@ export function resolveContinuationPolicy(
 
 export type PendingExecState = "pending" | "claimed" | "delivered"
 
+/** An image save whose result will never be delivered: no one reads its receipt. */
+function releaseSaveReceipt(pending: { resultMetadata?: Record<string, unknown> }): void {
+  const imageId = pending.resultMetadata?.imageId
+  if (typeof imageId === "string" && imageId) releaseCursorImageSaveReceipt(imageId)
+}
+
 /**
  * A held-open Run stream. Cursor drives the agentic loop server-side and
  * expects tool results on the SAME bidi stream. opencode, by contrast, owns
@@ -135,6 +147,8 @@ export type PendingExecState = "pending" | "claimed" | "delivered"
  * keyed by the exec ids we are waiting results for.
  */
 export type PendingExec = {
+  /** A bound early display row can own a different host id. */
+  hostCallId?: string
   /** ExecClientMessage result field to reply with (matches the request variant). */
   resultField: string
   state: PendingExecState
@@ -254,6 +268,8 @@ export type CursorSession = {
   planSaved?: boolean
   /** Execs delivered by the host, promoted only on a terminal finish. */
   deliveredExecIds?: Set<number>
+  /** Write execs this Run already gave their one final result (`src/write-receipts.ts`). */
+  finalWriteResults?: Set<number>
   /** Fingerprints of host notes already handled beside this Run's tool results. */
   continuationNoteHashes?: Set<string>
   /**
@@ -295,34 +311,17 @@ export type CursorSession = {
    * whether a low ratio came from a cold/rebased prefix, context growth, or a
    * multi-step agent Run.
    */
-  cacheDiagnostics?: {
-    sessionKey?: string
-    conversationId: string
-    conversationGroupId?: string
-    modelId?: string
-    priorTokenDetails?: CursorConversationTokenDetails
-    startedWithCheckpoint: boolean
-    /** Why a Run started without a checkpoint: a reset reason, `ephemeral`, or `no-checkpoint`. */
-    coldReason?: string
-    requestContextReused: boolean
-    requestContextHash: string
-    systemPromptHash?: string
-    checkpointUpdates: number
-    tokenDetailUpdates: number
-    pumpPasses: number
-    stepStarts: number
-    stepCompletes: number
-    displayToolCalls: number
-    execRequests: number
-    createPlanInTurn?: boolean
-    switchModeInTurn?: boolean
-  }
+  cacheDiagnostics?: CursorCacheDiagnosticStats
   /** OpenCode session whose own or descendant activity renews tool leases. */
   openCodeSessionId?: string
   /** OpenCode session whose Stop cancels this Run, also for a helper isolated from it. */
   stoppedWithSessionId?: string
   /** Host primary agent whose prompt/permissions this Run was seeded with. */
   hostAgent?: string
+  /** Passive input copies only. Generated images and explicit writes use the host save tool. */
+  copyInputImages?: boolean
+  /** One model notice for the entire Run, including held tool steps. */
+  inputImageCopyNoticeSent?: boolean
   /** The session's last `edit` rule on `*` was deny when this request started. */
   sessionEditsDenied?: boolean
   /** The host could not provide current session permissions for this request. */
@@ -339,6 +338,8 @@ export type CursorSession = {
    * can see tools that connected after Run open. Also the lifecycle-turn fallback.
    */
   toolCatalog?: OpencodeToolDef[]
+  /** Host definitions for this call only. Never persisted as permission evidence. */
+  currentTools?: OpencodeToolDef[]
   /** Configured MCP server ids used to split flattened host tool names. */
   knownMcpServers?: string[]
   stream: BidiStream
@@ -356,6 +357,8 @@ export type CursorSession = {
    * unread frame.
    */
   heldFrames?: Frame[]
+  /** The current turn's frame events (`src/run-frames.ts`); released when the turn ends. */
+  frameEvents?: TurnFrameEvents
   /**
    * In-progress parallel tool-call step (field 27 hold). Cleared when the step
    * finishes; added to priorParallelStepCallIds for late-completion filtering.
@@ -393,7 +396,7 @@ export type CursorSession = {
   nextBridgedExecId: number
   /** KV blob store: blob_id (hex) → data, for Cursor's out-of-band payload channel. */
   blobs: Map<string, Uint8Array>
-  /** McpToolDefinition list advertised this turn — echoed into the request_context reply. */
+  /** Frozen epoch descriptors. Discovery uses currentTools whenever supplied. */
   toolDescriptors: Array<Record<string, unknown>>
   /** Cursor-facing web alias → exact executable host tool for this Run. */
   toolAliases?: ToolAliasRegistry
@@ -420,13 +423,7 @@ export type CursorSession = {
    * AI SDK usage comes from checkpoint occupancy (tool steps) and TurnEnded
    * (stop); this estimate is never sent to OpenCode.
    */
-  usageEstimate: {
-    inputTokens: number
-    outputTokens: number
-    cacheRead: number
-    cacheWrite: number
-    reasoningTokens: number
-  }
+  usageEstimate: CursorUsageCounters
   /**
    * True while a doStream pull() is actively reading this session's frames.
    * Prevents a late cancel/abort from a prior ReadableStream from destroying
@@ -631,17 +628,22 @@ export class SessionManager {
   abandonPending(session: CursorSession): number {
     if (session.closed) return 0
     const dropped = session.pending.size
+    this.releasePending(session, "host-interrupted")
+    this.scheduleHardDeadline(session)
+    return dropped
+  }
+
+  private releasePending(session: CursorSession, reason: SessionCloseReason): void {
     for (const [execId, pending] of session.pending) {
       const directory = pending.resultMetadata?.managed_job_directory
       if (typeof directory === "string") releaseUnstartedTerminal(directory)
+      releaseSaveReceipt(pending)
       const key = this.key(session.sessionId, execId)
       this.byExecId.delete(key)
-      this.putTombstone(key, "host-interrupted")
+      if (this.isTerminalReason(reason)) this.putTombstone(key, reason)
     }
     session.pending.clear()
     session.deliveredExecIds = undefined
-    this.scheduleHardDeadline(session)
-    return dropped
   }
 
   /**
@@ -668,6 +670,8 @@ export class SessionManager {
     const pending = session.pending.get(execId)
     if (session.closed || !pending || pending.bridged || pending.aborted || pending.answered || pending.state !== "pending") return false
     pending.aborted = true
+    // An aborted exec's result is dropped on delivery.
+    releaseSaveReceipt(pending)
     return true
   }
 
@@ -685,6 +689,7 @@ export class SessionManager {
     for (const [execId, pending] of [...session.pending.entries()]) {
       if (!pending.bridged && !pending.aborted && !pending.answered) continue
       if (pending.state === "claimed") continue
+      releaseSaveReceipt(pending)
       const key = this.key(session.sessionId, execId)
       this.putTombstone(key, "delivered")
       session.pending.delete(execId)
@@ -758,6 +763,7 @@ export class SessionManager {
     bridged = false,
     resultMetadata?: Record<string, unknown>,
     answered = false,
+    hostCallId?: string,
   ): void {
     this.registerSession(session)
     if (session.closed) throw new CursorProtocolError("Cannot register a pending exec on a closed Cursor session")
@@ -765,6 +771,7 @@ export class SessionManager {
     const key = this.key(session.sessionId, execId)
     this.tombstones.delete(key)
     session.pending.set(execId, {
+      ...(hostCallId ? { hostCallId } : {}),
       resultField,
       toolName,
       bridged,
@@ -884,13 +891,18 @@ export class SessionManager {
         const invalid = unavailable(framesWritten)
         if (invalid) return invalid
       }
-    } catch {
+    } catch (error) {
       const invalid = unavailable(framesWritten)
       if (invalid) return invalid
-      const reason: ContinuationTerminalReason =
-        framesWritten === 0 ? "result-write-failed" : "ambiguous-partial-write"
-      this.close(session, reason)
-      return { kind: "terminal", reason, framesWritten }
+      // Cursor never waits for an answered step's receipt: a response that
+      // ended before the write simply did not take it.
+      if (!(pending.answered && framesWritten === 0 && session.stream.isClosed())) {
+        const reason: ContinuationTerminalReason =
+          framesWritten === 0 ? "result-write-failed" : "ambiguous-partial-write"
+        this.close(session, reason)
+        return { kind: "terminal", reason, framesWritten }
+      }
+      trace(`sessionManager: answered receipt not taken execId=${execId} err=${(error as Error).message}`)
     }
 
     pending.state = "delivered"
@@ -1002,7 +1014,7 @@ export class SessionManager {
     else if (session.heartbeat) clearInterval(session.heartbeat)
     session.heartbeat = null
     trace(`sessionManager: Run closed cleanly while the host finishes answered steps; keeping it for the queued frames ` +
-      `pending=${session.pending.size} queued=${session.heldFrames?.length ?? 0} sessionId=${session.sessionId}`)
+      `pending=${session.pending.size} queued=${heldFrameCount(session)} sessionId=${session.sessionId}`)
   }
 
 
@@ -1020,6 +1032,9 @@ export class SessionManager {
     session.deferredTerminalReason = null
     const old = session.stream
     session.stream = next
+    // A follow-up can reuse the session object, never the previous wire's
+    // exception for a post-delivery cancellation.
+    for (const exec of session.replaySafety?.execs ?? []) delete exec.searchResultAfterFrame
     // Preserve session totals but give the replacement Run its own estimates.
     session.billing.estimatedUsd = 0
     session.billing.estimatedOutputTokens = 0
@@ -1027,9 +1042,7 @@ export class SessionManager {
     delete session.billing.ledgerEpoch
     if (runId !== undefined) session.runId = runId
     session.frames = next.frames()[Symbol.asyncIterator]()
-    session.pendingFrameRead = undefined
-    session.pushbackFrame = undefined
-    session.heldFrames = undefined
+    discardUnreadFrames(session)
     session.parallelStep = undefined
     session.priorParallelStepCallIds = undefined
     session.stepOrder = undefined
@@ -1074,18 +1087,10 @@ export class SessionManager {
     session.terminalUnsubscribe?.()
     session.terminalUnsubscribe = null
     session.deferredTerminalReason = null
-    for (const [id, pending] of session.pending) {
-      const directory = pending.resultMetadata?.managed_job_directory
-      if (typeof directory === "string") releaseUnstartedTerminal(directory)
-      const key = this.key(session.sessionId, id)
-      this.byExecId.delete(key)
-      if (this.isTerminalReason(reason)) this.putTombstone(key, reason)
-    }
-    session.pending.clear()
-    session.deliveredExecIds = undefined
-    session.pendingFrameRead = undefined
-    session.pushbackFrame = undefined
-    session.heldFrames = undefined
+    this.releasePending(session, reason)
+    session.finalWriteResults = undefined
+    discardUnreadFrames(session)
+    session.frameEvents = undefined
     session.parallelStep = undefined
     session.priorParallelStepCallIds = undefined
     session.stepOrder = undefined
@@ -1169,13 +1174,7 @@ export class SessionManager {
    * after the Run closed still names its exec and rebuilds from host history.
    */
   bindToolCall(toolCallId: string, sessionId: string, execId: number): void {
-    this.toolCallRoutes.delete(toolCallId)
-    this.toolCallRoutes.set(toolCallId, { sessionId, execId })
-    while (this.toolCallRoutes.size > this.tombstoneLimit) {
-      const oldest = this.toolCallRoutes.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      this.toolCallRoutes.delete(oldest)
-    }
+    rememberBounded(this.toolCallRoutes, toolCallId, { sessionId, execId }, this.tombstoneLimit)
   }
 
   toolCallExec(toolCallId: string): { sessionId: string; execId: number } | undefined {
@@ -1256,67 +1255,15 @@ export class SessionManager {
     reason: ContinuationTerminalReason | "delivered",
     settled?: Tombstone["settled"],
   ): void {
-    this.tombstones.delete(key)
-    this.tombstones.set(key, {
+    rememberBounded(this.tombstones, key, {
       reason,
       settled,
       expiresAt: this.now() + this.tombstoneTtlMs,
-    })
-    while (this.tombstones.size > this.tombstoneLimit) {
-      const oldest = this.tombstones.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      this.tombstones.delete(oldest)
-    }
+    }, this.tombstoneLimit)
   }
 
   private isTerminalReason(reason: SessionCloseReason): reason is ContinuationTerminalReason {
     return !["ordinary-cleanup", "turn-ended", "initial-write-failed"].includes(reason)
-  }
-}
-
-/**
- * Read one frame, retaining ownership of the iterator read when a timeout
- * wins. Every reader uses this function so a continuation cannot overtake a
- * late frame (or discard its EOF/error).
- */
-export function readSessionFrame(session: CursorSession): Promise<IteratorResult<Frame>>
-export function readSessionFrame(
-  session: CursorSession,
-  timeoutMs: number,
-): Promise<IteratorResult<Frame> | { done: true; timedOut: true }>
-export async function readSessionFrame(
-  session: CursorSession,
-  timeoutMs?: number,
-): Promise<IteratorResult<Frame> | { done: true; timedOut: true }> {
-  if (session.pushbackFrame) {
-    const value = session.pushbackFrame
-    session.pushbackFrame = undefined
-    return { done: false, value }
-  }
-  const held = session.heldFrames?.shift()
-  if (held) return { done: false, value: held }
-  const pending = session.pendingFrameRead ??= session.frames.next()
-  // A timed-out read can reject while no pump is consuming it. Preserve the
-  // rejection for the next reader without an unhandled detached promise.
-  void pending.catch(() => {})
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    const result = timeoutMs === undefined ? await pending : await Promise.race([
-      pending,
-      new Promise<{ done: true; timedOut: true }>(resolve => {
-        timer = setTimeout(() => resolve({ done: true, timedOut: true }), timeoutMs)
-        timer.unref?.()
-      }),
-    ])
-    if (!("timedOut" in result) && session.pendingFrameRead === pending) {
-      session.pendingFrameRead = undefined
-    }
-    return result
-  } catch (error) {
-    if (session.pendingFrameRead === pending) session.pendingFrameRead = undefined
-    throw error
-  } finally {
-    if (timer) clearTimeout(timer)
   }
 }
 

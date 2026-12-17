@@ -7,6 +7,8 @@ import {
   describeFrameLayout,
   historyCoverage,
   markRunInjectionDelivered,
+  soleExecAbortId,
+  strictSearchField,
   takeAppendedInjection,
   trackRunInjection,
   type ReplaySafetyState,
@@ -37,6 +39,51 @@ const getBlob = lengthDelimited(2, Uint8Array.from(lengthDelimited(1, new TextEn
 // `KvServerMessage.span_context` (#4): Cursor sends it on live KV requests.
 const span = lengthDelimited(4, Uint8Array.from(lengthDelimited(1, new TextEncoder().encode("trace"))))
 const kv = { id: 7, get_blob_args: { blob_id: new TextEncoder().encode("blob") } }
+
+describe("late search cancellation", () => {
+  it("accepts only an isolated abort with a single optional uint32", () => {
+    // Captured layouts from #286. No local message encoder involved.
+    expect(soleExecAbortId(Uint8Array.of(0x2a, 2, 0x0a, 0))).toBe(0)
+    expect(soleExecAbortId(Uint8Array.of(0x2a, 4, 0x0a, 2, 8, 0))).toBe(0)
+    expect(soleExecAbortId(Uint8Array.of(0x2a, 4, 0x0a, 2, 8, 7))).toBe(7)
+    for (const bytes of [
+      [0x2a, 0], [0x2a, 2, 0x12, 0], [0x2a, 4, 0x0a, 2, 0x0a, 0],
+      [0x2a, 6, 0x0a, 4, 8, 1, 8, 1], [0x2a, 6, 0x0a, 4, 8, 1, 16, 1],
+      [0x2a, 4, 0x0a, 2, 8, 1, 0x1a, 0], [0x2a, 4, 0x0a, 2, 8],
+      [0x2a, 8, 0x0a, 6, 8, 0x80, 0x80, 0x80, 0x80, 0x10],
+    ]) expect(soleExecAbortId(Uint8Array.from(bytes))).toBeUndefined()
+  })
+
+  it("requires receipt order and the same Run, retaining the original history requirement", () => {
+    const state: ReplaySafetyState = { execs: [
+      { sessionId: "first", id: 0, searchField: "grep_result", searchResultAfterFrame: 7 }, { sessionId: "next", id: 0 },
+    ] }
+    const safety = new AttemptReplaySafety("first", state)
+    expect(safety.isLateSearchAbort(0, 7)).toBe(false)
+    expect(safety.isLateSearchAbort(0, 6)).toBe(false)
+    expect(safety.isLateSearchAbort(0, undefined)).toBe(false)
+    expect(safety.isLateSearchAbort(1, 8)).toBe(false)
+    expect(new AttemptReplaySafety("next", state).isLateSearchAbort(0, 8)).toBe(false)
+    expect(safety.isLateSearchAbort(0, 8)).toBe(true)
+    expect(safety.isLateSearchAbort(0, 9)).toBe(false)
+    expect(historyCoverage(state, new Set(["next:0"])).complete).toBe(false)
+  })
+
+  it("rejects repeated ids, mixed requests and unknown search fields", () => {
+    for (const bytes of [[18, 4, 8, 0, 42, 0], [18, 2, 42, 0]]) {
+      expect(strictSearchField(Uint8Array.from(bytes), 0)).toBe("grep_result")
+      expect(strictSearchField(Uint8Array.from(bytes), 7)).toBeUndefined()
+    }
+    for (const bytes of [[18, 6, 8, 0, 8, 0, 42, 0], [18, 4, 42, 0, 18, 0], [18, 4, 42, 2, 40, 1],
+      [18, 2, 42, 0, 26, 0], [18, 4, 42, 0, 42, 0], [18, 2, 18, 0]]) {
+      expect(strictSearchField(Uint8Array.from(bytes), 0)).toBeUndefined()
+    }
+    const state: ReplaySafetyState = { execs: [{ sessionId: "run", id: 7, searchField: "grep_result", searchResultAfterFrame: 1 }] }
+    const safety = new AttemptReplaySafety("run", state)
+    safety.recordExec(7)
+    expect(safety.isLateSearchAbort(7, 2)).toBe(false)
+  })
+})
 
 describe("inline catalog recovery", () => {
   const analyze = (completed: boolean, extra: number[] = [], spill = false, toolExtra: number[] = []) => {

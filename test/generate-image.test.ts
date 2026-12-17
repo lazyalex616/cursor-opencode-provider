@@ -22,7 +22,7 @@ import {
 import {
   clearPendingCursorImages,
   discardPendingCursorImage,
-  distinctInputImagePath,
+  reservedByOtherImage,
   finishCursorImageSave,
   MAX_RETAINED_IMAGE_BYTES,
   MAX_STAGED_IMAGE_BYTES,
@@ -54,6 +54,14 @@ afterEach(() => {
   fs.rmSync(workspace, { recursive: true, force: true })
   fs.rmSync(projectDir, { recursive: true, force: true })
 })
+
+/** image-staging loaded again from copies of it and the modules it imports, sharing no module with this one. */
+async function imageStagingGraph(graphDir: string): Promise<typeof import("../src/image-staging.js")> {
+  for (const file of ["image-staging.ts", "process-shared.ts", "package-identity.ts"]) {
+    fs.copyFileSync(path.join(import.meta.dir, "../src", file), path.join(graphDir, file))
+  }
+  return await import(pathToFileURL(path.join(graphDir, "image-staging.ts")).href)
+}
 
 function askRecorder(deny = false) {
   const calls: Array<Record<string, unknown>> = []
@@ -170,7 +178,7 @@ describe("write target remapping", () => {
 
   it("rebases an unknown absolute target into the project assets folder", () => {
     expect(remapCursorImageWritePath("/somewhere/else/icon.png", roots()))
-      .toBe(path.join("/cache/projects/slug", "assets", "icon.png"))
+      .toBe(path.resolve("/cache/projects/slug/assets/icon.png"))
   })
 
   it("resolves a relative target against the project folder", () => {
@@ -180,9 +188,9 @@ describe("write target remapping", () => {
 
   it("gives an empty or escaping target a real home instead of failing", () => {
     expect(remapCursorImageWritePath("", roots()))
-      .toBe(path.join("/cache/projects/slug", "assets", "generated-image.png"))
+      .toBe(path.resolve("/cache/projects/slug/assets/generated-image.png"))
     expect(remapCursorImageWritePath("../../etc/passwd", roots()))
-      .toBe(path.join("/cache/projects/slug", "assets", "passwd"))
+      .toBe(path.resolve("/cache/projects/slug/assets/passwd"))
   })
 })
 
@@ -247,7 +255,7 @@ describe("retained image budget", () => {
     const ids = Array.from({ length: 35 }, (_, i) => stageFor("ses_a", `shot-${i}.png`, copy))
     const { ctx } = askRecorder()
     const bytes: number[] = []
-    for (const id of ids) bytes.push((await executeCursorImageSave({ image_id: id }, ctx)).bytes)
+    for (const id of ids) bytes.push((await executeCursorImageSave({ image_id: id }, { ...ctx, sessionID: "ses_a" })).bytes)
     expect(bytes).toEqual(ids.map(() => copy.length))
     expect(fs.readdirSync(path.join(projectDir, "assets"))).toHaveLength(35)
   })
@@ -271,9 +279,7 @@ describe("retained image budget", () => {
   it("shares budget and released capacity across separate module graphs", async () => {
     const graphDir = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-image-budget-graph-"))
     try {
-      const copy = path.join(graphDir, "image-staging.ts")
-      fs.copyFileSync(path.join(import.meta.dir, "../src/image-staging.ts"), copy)
-      const otherGraph: typeof import("../src/image-staging.js") = await import(pathToFileURL(copy).href)
+      const otherGraph = await imageStagingGraph(graphDir)
       expect(otherGraph.stageCursorImage).not.toBe(stageCursorImage)
       const ids = Array.from({ length: fitting }, (_, i) => stageFor("ses_a", `big-${i}.png`, largest))
       const input = {
@@ -304,10 +310,10 @@ describe("retained image budget", () => {
     expect(() => stageCursorImage(input, later)).toThrow(StagedImageNoRoomError)
     expect(ids.map(id => takePendingCursorImage(id, later))).toEqual(Array(fitting - 1).fill(undefined))
     expect(fresh.map(id => takePendingCursorImage(id, later)?.data)).toEqual(Array(fitting - 1).fill(largest))
-    expect(distinctInputImagePath(input.path, PNG, "0123456789abcdef")).not.toBe(input.path)
+    expect(reservedByOtherImage(input.path, PNG, "another-image")).toBe(true)
     finishCursorImageSave(claimed)
     for (const id of fresh) finishCursorImageSave(id)
-    expect(distinctInputImagePath(input.path, PNG, "0123456789abcdef")).toBe(input.path)
+    expect(reservedByOtherImage(input.path, PNG, "another-image")).toBe(false)
     expect(stageCursorImage(input, later)).toBeString()
   })
 
@@ -322,7 +328,7 @@ describe("retained image budget", () => {
       const approval = new Promise<void>(resolve => { approve = resolve })
       const asked = new Promise<void>(resolve => { notifyAsked = resolve })
       const result = executeCursorImageSave({ image_id: claimed }, {
-        worktree: projectDir, directory: projectDir,
+        worktree: projectDir, directory: projectDir, sessionID: "ses_a",
         ask: async () => {
           notifyAsked()
           await approval
@@ -334,7 +340,7 @@ describe("retained image budget", () => {
         await asked
         expect(fs.existsSync(target)).toBe(false)
         expect(() => stageFor("ses_b", "later.png", PNG)).toThrow(StagedImageNoRoomError)
-        expect(distinctInputImagePath(target, Uint8Array.of(1), "0123456789abcdef")).not.toBe(target)
+        expect(reservedByOtherImage(target, Uint8Array.of(1), "another-image")).toBe(true)
         // Discard only applies to unclaimed handoffs; it must not free an active save.
         discardPendingCursorImage(claimed)
         expect(() => stageFor("ses_b", "later.png", PNG)).toThrow(StagedImageNoRoomError)
@@ -405,9 +411,7 @@ describe("cursor_image_save is not a general file writer", () => {
   it("commits an image staged by a separately loaded provider module graph", async () => {
     const graphDir = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-image-graph-"))
     try {
-      const copy = path.join(graphDir, "image-staging.ts")
-      fs.copyFileSync(path.join(import.meta.dir, "../src/image-staging.ts"), copy)
-      const otherGraph = await import(pathToFileURL(copy).href)
+      const otherGraph = await imageStagingGraph(graphDir)
       expect(otherGraph.stageCursorImage).not.toBe(stageCursorImage)
       const target = path.join(projectDir, "assets", "separate-graph.png")
       const id = otherGraph.stageCursorImage({
@@ -480,10 +484,12 @@ describe("committing a staged image", () => {
     // OpenCode's external-directory gate applies first — exactly as its own
     // `write` tool does before asking for `edit`.
     expect(calls.map((c) => c.permission)).toEqual(["external_directory", "edit"])
-    expect(calls[0]!.patterns).toEqual([path.join(fs.realpathSync(path.dirname(target)), "*")])
+    // OpenCode uses slash-separated resource globs even on Windows.
+    expect(calls[0]!.patterns).toEqual([`${fs.realpathSync(path.dirname(target)).replaceAll("\\", "/")}/*`])
     expect((calls[1]!.metadata as any).bytes).toBe(PNG.length)
     expect(new Uint8Array(fs.readFileSync(target))).toEqual(PNG)
     expect(result.output).toContain("logo.png")
+    expect(result.output).not.toContain("generated image")
   })
 
   it("returns no attachments, which would break the held-Run continuation", () => {

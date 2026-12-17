@@ -18,6 +18,7 @@ import { resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
 import { resetConversationBindingsForTests } from "../src/protocol/conversation-bind.js"
 import { resetConversationPersistenceForTests } from "../src/protocol/conversation-persistence.js"
 import { decodeFramePayload, encodeFrame, FLAG_GZIP, streamFrames, type Frame } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { sessionManager } from "../src/session.js"
 import { MODEL_CACHE_SCHEMA_VERSION } from "../src/shared.js"
@@ -422,15 +423,11 @@ describe("Cursor refusing a gzip Run through the provider", () => {
         stream.pause()
         setTimeout(() => stream.resume(), 400)
       }
-      let pending = Buffer.alloc(0)
+      const receive = clientFrames()
       stream.on("data", (chunk: Buffer) => {
-        pending = Buffer.concat([pending, chunk])
-        while (pending.length >= 5) {
-          const length = pending.readUInt32BE(1)
-          if (pending.length < 5 + length) break
-          const flags = pending[0]!
-          const payload = decodeFramePayload({ flags, payload: pending.subarray(5, 5 + length) })
-          pending = pending.subarray(5 + length)
+        for (const envelope of receive(chunk)) {
+          const { flags } = envelope
+          const payload = decodeFramePayload(envelope)
           run.flags.push(flags)
           const message = decodeMessage<{ run_request?: { conversation_state?: Uint8Array } }>("AgentClientMessage", payload)
           if (!message.run_request || run.request) continue

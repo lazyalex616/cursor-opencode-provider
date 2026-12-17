@@ -11,6 +11,7 @@ import { resetConversationBindingsForTests } from "../src/protocol/conversation-
 import { resetConversationPersistenceForTests } from "../src/protocol/conversation-persistence.js"
 import { resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { decodeConversationTokenDetails } from "../src/protocol/token-details.js"
 import { sessionManager } from "../src/session.js"
@@ -58,16 +59,12 @@ beforeAll(async () => {
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
     stream.on("error", () => {})
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
+      for (const envelope of receive(chunk)) {
         const message = decodeMessage<{ run_request?: { conversation_state?: Uint8Array } }>(
-          "AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }),
+          "AgentClientMessage", decodeFramePayload(envelope),
         )
-        pending = pending.subarray(5 + length)
         if (!message.run_request) continue
         const state = message.run_request.conversation_state
         sentStates.push(state?.length ? Uint8Array.from(state) : undefined)

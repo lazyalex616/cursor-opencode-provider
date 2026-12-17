@@ -354,32 +354,16 @@ PY
     record_call() {
       local role="$1" model_id="$2" call="$3" stdout="$4"
       local session_db="${5:-}" session_marker="${6:-}"
-      if [[ -n "$session_db" ]]; then
-        model_stats_record \
-          --jsonl "$TOKEN_JSONL" \
-          --stdout "$stdout" \
-          --script compaction-eval \
-          --scenario "$TOKEN_SCENARIO" \
-          --run "$TOKEN_RUN" \
-          --role "$role" \
-          --model "$model_id" \
-          --call "$call" \
-          --label "major=$TOKEN_MAJOR" \
-          --session-db "$session_db" \
-          --session-marker="$session_marker" \
-          --host-major "$TOKEN_MAJOR"
-        return
-      fi
-      model_stats_record \
-        --jsonl "$TOKEN_JSONL" \
-        --stdout "$stdout" \
-        --script compaction-eval \
-        --scenario "$TOKEN_SCENARIO" \
-        --run "$TOKEN_RUN" \
-        --role "$role" \
-        --model "$model_id" \
-        --call "$call" \
+      local -a stats=(
+        --jsonl "$TOKEN_JSONL" --stdout "$stdout" --script compaction-eval
+        --scenario "$TOKEN_SCENARIO" --run "$TOKEN_RUN"
+        --role "$role" --model "$model_id" --call "$call"
         --label "major=$TOKEN_MAJOR"
+      )
+      if [[ -n "$session_db" ]]; then
+        stats+=(--session-db "$session_db" --session-marker="$session_marker" --host-major "$TOKEN_MAJOR")
+      fi
+      model_stats_record "${stats[@]}"
     }
 
     ask() {

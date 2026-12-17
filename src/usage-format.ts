@@ -1,5 +1,5 @@
 /**
- * CodexBar-style text for a usage state, for any client: one card per lane
+ * Compact remaining allowance by default. Optional details: one card per lane
  * (`Total 55% left` · `Resets in 5d 2h`, a bar, the pace, and on a monthly
  * window the daily share that lasts until the reset), as CodexBar's menu card
  * and terminal cards lay it out, then CodexBar's Cursor cost grid. Numbers use the runtime default locale, as
@@ -45,11 +45,12 @@ export interface UsageView {
   readonly lines: readonly UsageLine[]
   /** The plan name, for the section title. */
   readonly plan?: string
-  /** `Cursor 55% · 3P 47% · Total 55%`, for a collapsed section. */
+  /** The collapsed sidebar title uses the footer's remaining allowance. */
   readonly summary?: string
+  readonly summaryTone?: UsageTone
+  readonly status?: UsageLine
 }
 
-const LOW_LEFT_PERCENT = 10
 const DAY_MS = 24 * 60 * 60 * 1000
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
@@ -92,17 +93,16 @@ function percentNumber(value: number): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: 2 })
 }
 
-function left(lane: UsageLane): number {
-  return Math.round(100 - lane.usedPercent)
-}
-
 function laneLabel(lane: UsageLane, snapshot: CursorUsageSnapshot): string {
   return lane.id === "total" && lane.label === "Total" && snapshot.period === "weekly" ? "Weekly" : lane.label
 }
 
-function laneTone(leftPercent: number): UsageTone {
-  if (leftPercent <= 0) return "danger"
-  return leftPercent <= LOW_LEFT_PERCENT ? "warning" : "normal"
+// Use the unrounded plan allowance for both the TUI sidebar and footer.
+export function allowance(percent: number, unlimited = false): UsageLine {
+  if (unlimited) return { text: "∞", tone: "normal" }
+  if (!Number.isFinite(percent)) return { text: "-", tone: "muted" }
+  const text = percent > 0 && percent < 0.01 ? "<0.01%" : `${percent.toFixed(2)}%`
+  return { text, tone: percent < 10 ? "danger" : percent < 25 ? "warning" : "normal" }
 }
 
 function paceLine(snapshot: CursorUsageSnapshot, lane: UsageLane, now: number): UsageLine | undefined {
@@ -120,37 +120,55 @@ function paceLine(snapshot: CursorUsageSnapshot, lane: UsageLane, now: number): 
   return { text: `${stage} · ${outlook}`, tone: pace.lastsUntilReset ? "muted" : "warning" }
 }
 
-function card(snapshot: CursorUsageSnapshot, lane: UsageLane, now: number): UsageCard {
-  const leftPercent = left(lane)
+type LaneReading = { lane: UsageLane; leftPercent: number; line: UsageLine }
+
+function card(snapshot: CursorUsageSnapshot, { lane, leftPercent, line }: LaneReading, now: number): UsageCard {
   const details: UsageLine[] = []
   const pace = paceLine(snapshot, lane, now)
   if (pace) details.push(pace)
   // CodexBar shows the daily share on monthly windows only.
-  const share = snapshot.period === "monthly" ? dailyShare(100 - lane.usedPercent, snapshot.resetsAt, now) : undefined
+  const share = snapshot.period === "monthly" ? dailyShare(leftPercent, snapshot.resetsAt, now) : undefined
   if (share !== undefined && leftPercent > 0) {
     details.push({ text: `≈ ${percentNumber(share)}% / day to last until reset`, tone: "muted" })
   }
   return {
-    title: `${laneLabel(lane, snapshot)} ${leftPercent}% left`,
+    title: `${laneLabel(lane, snapshot)} ${line.text} left`,
     ...(snapshot.resetsAt === undefined ? {} : { reset: formatResetIn(snapshot.resetsAt, now) }),
-    leftPercent: Math.min(100, Math.max(0, 100 - lane.usedPercent)),
-    tone: laneTone(leftPercent),
+    leftPercent,
+    tone: line.tone,
     details,
   }
 }
 
-/**
- * Short lane names for one line: Cursor's own models, and third-party (API)
- * models as `3P`; the total keeps its card's name (`Total`, `Weekly`, or
- * `Team` for a team's pooled allowance).
- */
-const SHORT_LABEL: Record<Exclude<UsageLane["id"], "total">, string> = { cursor: "Cursor", thirdParty: "3P" }
+function projectAllowance(state: UsageState, now: number): { status?: UsageLine; lanes: LaneReading[]; expired: boolean } {
+  const { snapshot, error } = state
+  if (snapshot?.resetsAt !== undefined && snapshot.resetsAt <= now) {
+    return { status: { text: "Usage period ended", tone: "warning" }, lanes: [], expired: true }
+  }
+  const split: LaneReading[] = [], totals: LaneReading[] = []
+  let minimum: LaneReading | undefined, total: LaneReading | undefined
+  const withFreshness = (line: UsageLine): UsageLine => error && line.tone === "normal" ? { ...line, tone: "warning" } : line
+  for (const lane of Array.isArray(snapshot?.lanes) ? snapshot.lanes : []) {
+    if (!lane || !["cursor", "thirdParty", "total"].includes(lane.id) || !Number.isFinite(lane.usedPercent)) continue
+    const leftPercent = Math.min(100, Math.max(0, 100 - lane.usedPercent))
+    const entry = { lane, leftPercent, line: withFreshness(allowance(leftPercent)) }
+    if (lane.id === "total") {
+      totals.push(entry)
+      if (!total || leftPercent < total.leftPercent) total = entry
+    } else {
+      split.push(entry)
+      if (!minimum || leftPercent < minimum.leftPercent) minimum = entry
+    }
+  }
+  const reading = (total ?? minimum)?.line ?? (snapshot?.unlimited === true ? withFreshness(allowance(100, true)) : undefined)
+  const status: UsageLine | undefined = reading
+    ? { text: `剩余 ${reading.text}${error ? " (stale)" : ""}`, tone: reading.tone }
+    : error ? { text: "Usage unavailable", tone: "warning" } : undefined
+  return { status, lanes: [...split, ...totals], expired: false }
+}
 
-function laneSummary(snapshot: CursorUsageSnapshot): string | undefined {
-  if (snapshot.lanes.length === 0) return undefined
-  return snapshot.lanes
-    .map((lane) => `${lane.id === "total" ? laneLabel(lane, snapshot) : SHORT_LABEL[lane.id]} ${left(lane)}%`)
-    .join(" · ")
+export function usageStatusLine(state: UsageState, now = Date.now()): UsageLine | undefined {
+  return projectAllowance(state, now).status
 }
 
 /** CodexBar's Cursor cost KPIs; today's cost only while the snapshot is from today. */
@@ -168,15 +186,19 @@ function spendMetrics(spend: UsageSpend | undefined, now: number): UsageMetric[]
 }
 
 /** The sidebar section's content, without its title. */
-export function usageView(state: UsageState, now = Date.now()): UsageView {
+export function usageView(state: UsageState, now = Date.now(), mode: "remaining" | "details" = "remaining"): UsageView {
   const snapshot = state.snapshot
+  const { status, lanes, expired } = projectAllowance(state, now)
+  const headline = status ? { status, summary: status.text, summaryTone: status.tone } : {}
   if (!snapshot) {
     if (!state.error) return { cards: [], metrics: [], lines: [{ text: "Loading usage…", tone: "muted" }] }
     const retry = state.retryAt === undefined || state.retryAt <= now ? "" : ` · retry in ${formatCountdown(state.retryAt - now)}`
-    return { cards: [], metrics: [], lines: [{ text: `Usage unavailable: ${state.error}${retry}`, tone: "warning" }] }
+    return { cards: [], metrics: [], ...headline,
+      lines: [{ text: `Usage unavailable: ${state.error}${retry}`, tone: "warning" }] }
   }
   const lines: UsageLine[] = []
-  if (snapshot.lanes.length === 0) lines.push({ text: "No plan usage reported", tone: "muted" })
+  if (status && (mode === "remaining" || expired || !lanes.length)) lines.push(status)
+  if (!status) lines.push({ text: "No plan usage reported", tone: "muted" })
   if (snapshot.extra) {
     const limit = snapshot.extra.limitUsd === undefined ? "" : ` / ${money.format(snapshot.extra.limitUsd)}`
     const reached = snapshot.extra.limitUsd !== undefined && snapshot.extra.usedUsd >= snapshot.extra.limitUsd
@@ -190,30 +212,12 @@ export function usageView(state: UsageState, now = Date.now()): UsageView {
     lines.push({ text: `Last update failed${retry}`, tone: "warning" })
   }
   // The split lanes first; the total closes the section.
-  const ordered = [...snapshot.lanes.filter((lane) => lane.id !== "total"), ...snapshot.lanes.filter((lane) => lane.id === "total")]
-  const summary = laneSummary({ ...snapshot, lanes: ordered })
+  const detailed = mode === "details" && !expired
   return {
-    cards: ordered.map((lane) => card(snapshot, lane, now)),
-    metrics: spendMetrics(snapshot.spend, now),
+    cards: detailed ? lanes.map(lane => card(snapshot, lane, now)) : [],
+    metrics: detailed ? spendMetrics(snapshot.spend, now) : [],
     lines,
-    ...(snapshot.plan ? { plan: snapshot.plan.name } : {}),
-    ...(summary ? { summary } : {}),
-  }
-}
-
-/**
- * The TUI footer's and the desktop pill's line: the Cursor and third-party
- * lanes' left percentages, short enough not to be cut off; the reset is on
- * each card. Total stays in the cards; a plan reporting only a total shows it here.
- */
-export function usageStatusLine(state: UsageState): UsageLine | undefined {
-  const snapshot = state.snapshot
-  if (!snapshot || snapshot.lanes.length === 0) return undefined
-  const split = snapshot.lanes.filter((lane) => lane.id !== "total")
-  const lanes = split.length > 0 ? split : snapshot.lanes
-  const lowest = Math.min(...lanes.map(left))
-  return {
-    text: `${laneSummary({ ...snapshot, lanes })} left`,
-    tone: laneTone(lowest) === "normal" ? "muted" : laneTone(lowest),
+    ...(detailed && snapshot.plan ? { plan: snapshot.plan.name } : {}),
+    ...headline,
   }
 }

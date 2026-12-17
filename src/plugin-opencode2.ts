@@ -12,6 +12,7 @@ import { opencode2PlanDir, opencodeGlobalCacheDir, setNativePlansDir } from "./c
 import {
   discoverModelCache,
   isCacheFresh,
+  freshModelCache,
   readCache,
   type ModelCache,
   type ModelInfo,
@@ -46,9 +47,10 @@ import {
   applyCursorIntegration,
   requireCursorAccessToken,
 } from "./opencode2/integration.js"
-import { exposeDirectMcpTools, rememberDirectMcpNamespaces } from "./opencode2/mcp-direct.js"
 import { registerTodoTools } from "./opencode2/todo-tools.js"
 import { registerCursorImageSaveTool } from "./opencode2/image-save-tool.js"
+import { isCursorImageSaveTool } from "./image-save-tool.js"
+import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
 import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
 import { clearSessionTodos } from "./todo-store.js"
@@ -75,7 +77,7 @@ import {
 } from "./protocol/switch-mode.js"
 import { isHostPlanAgent, type HostPrimaryAgent } from "./protocol/cursor-mode.js"
 import { CursorPlugin } from "./plugin.js"
-import { nativeToolRefusal, preserveNativeToolResults, type ToolRefusal } from "./opencode2/tool-results.js"
+import { nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, type ToolRefusal } from "./opencode2/tool-results.js"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { CreateCursorOptions } from "./index.js"
 import type {
@@ -102,10 +104,10 @@ import type {
  * loads `./server` then `setup()`. OpenCode 1.18 also prefers `exports["./server"]`
  * and then calls `server()` so classic 1.x hooks still run.
  *
- * Load with:  { "plugins": ["cursor-opencode-provider@latest"] }  (no subpath)
- * or a local package directory under `$OPENCODE_CONFIG_DIR/plugins/` that
- * re-exports `dist/plugin-opencode2.js` (OpenCode 2.0 requires a directory,
- * not a .js path).
+ * Load from a local package directory under `$OPENCODE_CONFIG_DIR/plugins/`
+ * that re-exports `dist/plugin-opencode2.js` (OpenCode 2.0 requires a
+ * directory, not a .js path). A registry spec would
+ * install whatever npm holds under its name.
  */
 
 async function loadModels(
@@ -114,7 +116,8 @@ async function loadModels(
   forceRefresh = false,
 ): Promise<ModelCache> {
   const cached = forceRefresh ? null : await readCache(cacheDir)
-  if (cached?.models.length && isCacheFresh(cached)) return cached
+  const fresh = freshModelCache(cached)
+  if (fresh) return fresh
 
   return discoverModelCache(accessToken, cacheDir, {
     baseURL: cursorApiBaseURL(),
@@ -139,16 +142,29 @@ function eventPayload(event: any): any {
   return event
 }
 
-function markCompactionAndOptions(
-  event: Pick<SessionContext, "sessionID" | "options">,
+/** Hooks are shared by all providers. Only Cursor needs our tool metadata,
+ * directory lookup, edit checks and request flags. Other models may need to
+ * read old Cursor display history, but have no pending Cursor image writes. */
+function prepareCursorRequest(
+  event: Pick<SessionContext, "sessionID" | "model" | "messages" | "options"> & { tools?: SessionContext["tools"] },
   isCompaction: boolean,
-): void {
+): boolean {
+  if (event.model?.providerID && event.model.providerID !== CURSOR_PROVIDER_ID) {
+    if (Array.isArray(event.messages)) event.messages = projectLegacyEditNotices(event.messages)
+    if (event.tools && isCursorImageSaveTool(CURSOR_IMAGE_SAVE_TOOL, event.tools[CURSOR_IMAGE_SAVE_TOOL]?.description)) {
+      event.tools = { ...event.tools }
+      delete event.tools[CURSOR_IMAGE_SAVE_TOOL]
+    }
+    return false
+  }
+  event.messages = preserveNativeToolResults(event.messages, refusals)
   markCompactionSession(event.sessionID, isCompaction)
   // Keep the request-local flag authoritative. Explicit false prevents a
   // concurrent title/generate/primary request for the same session from
   // inheriting the process-wide fallback marker.
   event.options ??= {}
   event.options[CURSOR_COMPACTION_OPTION] = isCompaction
+  return true
 }
 
 type PendingPermissionCall = { sessionID: string; callID: string }
@@ -163,11 +179,40 @@ const sharedPermissionCalls = processShared("opencode2-permission-calls.v1", () 
 // Keep this bounded terminal evidence across setups and separate module graphs.
 const refusals = processShared("opencode2-tool-refusals.v1", () => new Map<string, ToolRefusal>())
 
+/** The server and direct subpaths can be loaded together. Share an in-flight
+ * setup by host context, never by directory: a replacement Location is a new
+ * owner even when it points at the same workspace. */
+function oncePerContext(install: (ctx: PluginContext) => Promise<Cleanup>) {
+  const active = new WeakMap<PluginContext, { ready: Promise<Cleanup>; owners: number }>()
+  return async (ctx: PluginContext): Promise<Cleanup> => {
+    let registration = active.get(ctx)
+    if (!registration) {
+      registration = { ready: Promise.resolve().then(() => install(ctx)), owners: 0 }
+      active.set(ctx, registration)
+    }
+    const owned = registration
+    owned.owners++
+    let cleanup: Cleanup
+    try { cleanup = await owned.ready } catch (error) {
+      if (active.get(ctx) === owned) active.delete(ctx)
+      throw error
+    }
+    let released = false
+    return async () => {
+      if (released) return
+      released = true
+      if (--owned.owners !== 0) return
+      active.delete(ctx)
+      await cleanup()
+    }
+  }
+}
+
 const plugin: Plugin2 & { server: typeof CursorPlugin } = {
   id: "cursor.provider",
   server: CursorPlugin,
 
-  setup: async (ctx: PluginContext): Promise<Cleanup> => {
+  setup: oncePerContext(async (ctx: PluginContext): Promise<Cleanup> => {
     const cacheDir = opencodeGlobalCacheDir()
     const workspaceRoot = ctx.location?.directory || process.cwd()
     // CreatePlan writes where OpenCode 2.0's Plan agent keeps plan files.
@@ -422,18 +467,8 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       )
     }
 
-    // Namespaces whose tools belong on the direct catalog. Filled by the MCP
-    // transform (config is not written) and read when tool transforms replay,
-    // including after a later MCP discovery reload.
-    const directMcpNamespaces = new Set<string>()
-    if (ctx.mcp) {
-      await track(
-        ctx.mcp.transform((editor) => {
-          rememberDirectMcpNamespaces(directMcpNamespaces, editor.list())
-        }),
-      )
-    }
-
+    // This editor is shared by every provider at the location. Only register
+    // our own tools here; OpenCode places MCP tools when it snapshots a request.
     await track(
       ctx.tool.transform((draft) => {
         // OpenCode 2 dropped host todowrite/todoread. Off by default
@@ -442,11 +477,6 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         // the host does not already own those names. When off, register none.
         registerTodoTools(draft, ctx)
         registerCursorImageSaveTool(draft, ctx)
-        // MCP tools default into Code Mode. Move every server that did not
-        // explicitly opt in onto the direct catalog so this provider can
-        // advertise them to Cursor (issue #29 still routes via CallDynamicTool).
-        // See `opencode2/mcp-direct.ts`.
-        exposeDirectMcpTools(draft, directMcpNamespaces)
       }),
     )
 
@@ -614,7 +644,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         const failure = compactionFailure(error, phase)
         event.options[CURSOR_COMPACTION_HOOK_OPTION] = "failed"
         event.options[CURSOR_COMPACTION_FAILURE_OPTION] = failure
-        trace(`compaction hook: summary failed sessionID=${event.sessionID} reason=${failure}: ${error instanceof Error ? error.message : String(error)}`)
+        trace(`compaction hook: summary failed sessionID=${event.sessionID} reason=${failure}: ${errorMessage(error)}`)
       }
     }
 
@@ -623,8 +653,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       ctx.session.hook("context", async (event) => {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
-        event.messages = preserveNativeToolResults(event.messages, refusals)
-        markCompactionAndOptions(event, event.agent === "compaction")
+        if (!prepareCursorRequest(event, event.agent === "compaction")) return
         event.options ??= {}
         event.options[CURSOR_HOST_AGENT_OPTION] = event.agent
         if (event.model?.providerID === CURSOR_PROVIDER_ID) {
@@ -696,8 +725,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
 
     await track(
       ctx.session.hook("compaction", async (event) => {
-        event.messages = preserveNativeToolResults(event.messages, refusals)
-        markCompactionAndOptions(event, true)
+        if (!prepareCursorRequest(event, true)) return
         await rememberSessionDirectory(event.sessionID)
         if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
         await answerCursorCompaction(event)
@@ -706,16 +734,14 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
 
     await track(
       ctx.session.hook("generate", async (event) => {
-        event.messages = preserveNativeToolResults(event.messages, refusals)
-        markCompactionAndOptions(event, false)
+        if (!prepareCursorRequest(event, false)) return
         await rememberSessionDirectory(event.sessionID)
       }),
     )
 
     await track(
       ctx.session.hook("title", async (event) => {
-        event.messages = preserveNativeToolResults(event.messages, refusals)
-        markCompactionAndOptions(event, false)
+        if (!prepareCursorRequest(event, false)) return
         await rememberSessionDirectory(event.sessionID)
       }),
     )
@@ -881,7 +907,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         await registration.dispose().catch(() => {})
       }
     }
-  },
+  }),
 }
 
 /** Host events that end a session turn (opencode `packages/core/src/plugin/warming.ts`). */

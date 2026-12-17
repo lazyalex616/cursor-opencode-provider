@@ -41,7 +41,7 @@ import {
   queueHostAgentModeSwitch,
   resetHostAgentModeSwitchForTests,
 } from "../src/host-agent-mode.js"
-import { consumeCursorShellResult, CURSOR_TIMEOUT_BACKGROUND, CURSOR_TIMEOUT_CANCEL, registerCursorShellCall, resetCursorShellCalls } from "../src/shell-timeout.js"
+import { consumeCursorShellResult, cursorShellEnvForCall, CURSOR_TIMEOUT_BACKGROUND, CURSOR_TIMEOUT_CANCEL, registerCursorShellCall, resetCursorShellCalls } from "../src/shell-timeout.js"
 import { createManagedTerminal } from "../src/terminal-runner.js"
 import { listenForHostSteers, matchEarlySteers, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
 import { nativeShellView, registerNativeBackgroundedShell, resetNativeShellViews } from "../src/shell-native.js"
@@ -1107,19 +1107,26 @@ describe("opencode2 setup", () => {
     expect(hostPlansDir()).not.toBe(opencode2PlanDir())
   })
 
-  test("puts MCP tools on the direct catalog without editing server config", async () => {
-    const { ctx, transforms } = fakeContext()
+  test("leaves MCP placement to the host across provider switches and discovery reloads", () => withTempHostCache(async () => {
+    const { ctx, transforms, hooks, sessionLocations } = fakeContext()
     const cleanup = await setupPlugin(ctx)
-    const servers: Record<string, { type: string; codemode?: boolean }> = {
-      github: { type: "local" },
-      executor: { type: "local", codemode: true },
-    }
-    const tools = [
-      { id: "github_create_pull_request", options: { namespace: "github", codemode: true as boolean | undefined, permission: "github_create_pull_request" } },
-      { id: "executor_run", options: { namespace: "executor", codemode: true as boolean | undefined } },
-      { id: "opencode_session_rename", options: { namespace: "opencode", codemode: true as boolean | undefined } },
+    const servers = [
+      ["docs", { type: "remote" }],
+      ["native", { type: "local", codemode: false }],
+      ["my.docs", { type: "remote" }],
+      ["my_docs", { type: "local", codemode: true }],
+      ["opencode", { type: "local" }],
     ]
-    const applyTools = () => {
+    const original = structuredClone(servers)
+    // These are OpenCode's registrations, before the location-wide transform.
+    const tools = [
+      { id: "docs_lookup", options: { namespace: "docs", codemode: { idempotent: true }, permission: "docs_lookup" } },
+      { id: "native_run", options: { namespace: "native", codemode: false } },
+      { id: "my_docs_search", options: { namespace: "my_docs", codemode: true } },
+      { id: "opencode_session_move", options: { namespace: "opencode", codemode: { pinned: true } } },
+    ]
+    const replay = () => {
+      const before = structuredClone(tools)
       transforms.get("tool")?.({
         add: () => {},
         list: () => tools,
@@ -1128,43 +1135,31 @@ describe("opencode2 setup", () => {
           if (tool) update(tool)
         },
       })
+      expect(tools).toEqual(before)
+      expect(servers).toEqual(original)
     }
 
-    applyTools()
-    expect(tools[0]?.options.codemode).toBe(true)
-
-    transforms.get("mcp")?.({ list: () => Object.entries(servers) })
-    expect(servers.github?.codemode).toBeUndefined()
-    expect(servers.executor?.codemode).toBe(true)
-
-    applyTools()
-    expect(tools[0]?.options).toEqual({
-      namespace: "github",
-      permission: "github_create_pull_request",
-      codemode: false,
-    })
-    expect(tools[1]?.options.codemode).toBe(true)
-    expect(tools[2]?.options.codemode).toBe(true)
-
-    // Discovery reloads rebuild from the host's original registrations, then
-    // replay this transform over newly discovered tools too.
-    tools.push({ id: "github_search", options: { namespace: "github", codemode: true } })
-    applyTools()
-    expect(tools[3]?.options.codemode).toBe(false)
-
-    servers.github!.codemode = true
-    transforms.get("mcp")?.({ list: () => Object.entries(servers) })
-    for (const tool of tools) tool.options.codemode = true
-    applyTools()
-    expect(tools[0]?.options.codemode).toBe(true)
-    expect(tools[3]?.options.codemode).toBe(true)
-
-    delete servers.github
-    transforms.get("mcp")?.({ list: () => Object.entries(servers) })
-    applyTools()
-    expect(tools[0]?.options.codemode).toBe(true)
+    replay()
+    transforms.get("mcp")?.({ list: () => servers })
+    replay()
+    const sessionID = "mcp-placement"
+    sessionLocations.set(sessionID, "/workspace")
+    for (const providerID of ["other", "cursor", "other"]) {
+      const event = {
+        sessionID, model: { providerID }, agent: "build", messages: [], system: [],
+        tools: { execute: { description: "Code Mode", input: {} }, native_run: { description: "Run", input: {} } },
+      }
+      const before = structuredClone(event.tools)
+      await hooks.get("session.context")!(event)
+      expect(event.tools).toEqual(before)
+      replay()
+    }
+    tools.push({ id: "docs_search", options: { namespace: "docs", codemode: true } })
+    replay()
+    transforms.get("mcp")?.({ list: () => [] })
+    replay()
     await cleanup()
-  })
+  }))
 
   test("sets up on a host without the mcp domain", async () => {
     const { ctx, registered } = fakeContext()
@@ -1192,7 +1187,7 @@ describe("opencode2 setup", () => {
     expect(registered).toContain("session.title")
     expect(registered).toContain("shell.create.before")
     expect(registered).toContain("websearch.transform")
-    expect(registered).toContain("mcp.transform")
+    expect(registered).not.toContain("mcp.transform")
     expect(typeof cleanup).toBe("function")
 
     const tools: Array<{
@@ -1219,6 +1214,41 @@ describe("opencode2 setup", () => {
     expect(tools.map((t) => t.name)).toEqual(["cursor_image_save"])
     expect(tools[0]?.options).toEqual({ codemode: false, permission: "edit" })
     expect(tools.map((t) => t.name)).not.toContain("custom_websearch")
+  })
+
+  test.each(["context", "compaction", "generate", "title"])("%s isolates foreign providers and replays only legacy edit notices", async hook => {
+    const { ctx, hooks, transforms } = fakeContext()
+    await setupPlugin(ctx)
+    const sessionRead = spyOn(ctx.session, "get")
+    const tools: Record<string, { description: string; input: unknown }> = { read: { description: "Read", input: {} } }
+    transforms.get("tool")!({ add(tool: { name: string; description: string; input: unknown }) {
+      tools[tool.name] = { description: tool.description, input: tool.input }
+    } })
+    const hosted = { id: "cursor-early_00000000-0000-4000-8000-000000000001_01decaf00123", name: "patch", providerExecuted: true }
+    const legacy = { role: "assistant", content: [
+      { ...hosted, type: "tool-call", input: {} },
+      { ...hosted, type: "tool-result", result: { type: "text", value: "No write" } },
+    ] }
+    const real = { role: "tool", content: [{ type: "tool-result", name: "read", id: "native", result: { type: "text", value: "Done" } }] }
+    const messages: unknown[] = [legacy, real]
+    const event = { sessionID: "foreign", agent: "build", model: { providerID: "github-copilot" },
+      messages, options: { own: true }, tools }
+    await hooks.get(`session.${hook}`)!(event)
+    expect(event.messages[0]).toEqual({ role: "assistant", content: [{ type: "text", text: "\n[Cursor patch notice] No write\n" }] })
+    expect(legacy.content).toHaveLength(2)
+    expect(event.messages[1]).toBe(real)
+    expect(event.tools).toEqual({ read: tools.read })
+    expect(tools.cursor_image_save).toBeDefined()
+    expect(event.options).toEqual({ own: true })
+    expect(sessionRead).not.toHaveBeenCalled()
+    const custom = { ...event, tools: { cursor_image_save: { description: "User tool", input: {} } } }
+    await hooks.get(`session.${hook}`)!(custom)
+    expect(custom.tools.cursor_image_save).toBeDefined()
+    const own = { ...event, model: { providerID: "cursor" }, messages: [legacy, real], tools }
+    await hooks.get(`session.${hook}`)!(own)
+    expect(own.messages[0]).toBe(legacy)
+    expect(own.tools.cursor_image_save).toBeDefined()
+    expect(own.messages[1]).not.toBe(real)
   })
 
   test("cursor_image_save obtains per-path native permission before committing staged bytes", async () => {
@@ -1380,6 +1410,22 @@ describe("opencode2 setup", () => {
       result,
     })
     expect(result.output).toBe("hello\n")
+  })
+
+  test("two entrypoint loads on one context share registration until the last cleanup", async () => {
+    const { ctx, registered, disposed } = fakeContext()
+    const [first, second] = await Promise.all([setupPlugin(ctx), setupPlugin(ctx)])
+    expect(registered.filter(label => label === "provider.transform")).toHaveLength(1)
+    expect(registered.filter(label => label === "session.context")).toHaveLength(1)
+    const initial = [...registered]
+    await first()
+    expect(disposed).toEqual([])
+    await second()
+    expect([...disposed].sort()).toEqual([...initial].sort())
+    const fresh = await setupPlugin(ctx)
+    expect(registered).toEqual([...initial, ...initial])
+    await fresh()
+    expect([...disposed].sort()).toEqual([...registered].sort())
   })
 
   test("cleanup disposes every registration", async () => {
@@ -3028,6 +3074,64 @@ describe("opencode2 setup", () => {
     expect(result.content[0]?.text).toBe(raw)
     expect(result.metadata.output).toBe(raw)
     expect(consumeCursorShellResult(id, result.content[0]!.text)).toEqual({ output: raw, outcome: { kind: "exit", code: 0 } })
+  })
+
+  test.each([CURSOR_TIMEOUT_BACKGROUND, CURSOR_TIMEOUT_CANCEL])("native Windows 2.x keeps timeout and shell environment for behavior %i", async behavior => {
+    const { ctx, hooks } = fakeContext()
+    await setupPlugin(ctx)
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+    try {
+      for (const cwd of ["C:/work/project", "\\\\server\\share\\project"]) {
+        const id = `cursor_native_${behavior}_${cwd.length}`
+        registerCursorShellCall(id, { native_opencode2: true, command: "echo original", shell_stream: true,
+          working_directory: cwd, timeout_behavior: behavior, timeout_ms: 1234, hard_timeout_ms: 5678 })
+        const input = { command: "echo approved", timeout: 1234, workdir: cwd }
+        await hooks.get("tool.execute.before")!({ tool: "shell", id, sessionID: "s", agent: "build", messageID: "m", input })
+        const event = { command: input.command, cwd, shell: "pwsh.exe", env: { PRESERVED: "yes" } }
+        await hooks.get("shell.create.before")!(event)
+        expect(event).toEqual({ command: "echo approved", cwd, shell: "pwsh.exe", env: { PRESERVED: "yes" } })
+        expect(input).toEqual({ command: "echo approved", timeout: 1234, workdir: cwd })
+        expect(cursorShellEnvForCall(id)).toBeUndefined()
+      }
+    } finally { Object.defineProperty(process, "platform", platform) }
+  })
+
+  test("a native handoff keeps the host command, one notice and a usable background job", async () => {
+    const { ctx, hooks } = fakeContext()
+    await setupPlugin(ctx)
+    const id = "cursor_native_handoff_1"
+    registerCursorShellCall(id, {
+      native_opencode2: true, shell_stream: true, command: "echo original", timeout_ms: 15_000,
+      // Windows also delegates the foreground deadline to the host; no POSIX wrapper runs there.
+      timeout_behavior: process.platform === "win32" ? CURSOR_TIMEOUT_CANCEL : CURSOR_TIMEOUT_BACKGROUND,
+    })
+    const input = { command: "echo from-earlier-hook", timeout: 15_000 }
+    const event = { id, tool: "shell", sessionID: "s", messageID: "m", agent: "build", input }
+    await hooks.get("tool.execute.before")!(event)
+    expect(input).toEqual({ command: "echo from-earlier-hook", timeout: 15_000 })
+    const raw = [
+      "Command moved to the background (shell ID: sh_019aa).",
+      "PID: 12345",
+      "The command did not finish within its timeout of 15 seconds and was moved to the background.",
+    ].join("\n")
+    const result = {
+      output: { output: raw, status: "running", shellID: "sh_019aa", pid: 12345 },
+      content: [{ type: "text", text: raw }], metadata: { output: raw },
+    }
+    await hooks.get("tool.execute.after")!({ ...event, status: "completed", result })
+    expect([result.output.output, result.content[0]!.text, result.metadata.output]).toEqual([raw, raw, raw])
+    const { outcome } = consumeCursorShellResult(id, raw)
+    expect(outcome).toMatchObject({ kind: "backgrounded", pid: 12345, shellId: expect.any(Number), msToWait: 15_000 })
+  })
+
+  test("does not format timeout-shaped stdout from a different provider", async () => {
+    const { ctx, hooks } = fakeContext()
+    await setupPlugin(ctx)
+    const text = "<shell_metadata>\nshell tool terminated command after exceeding timeout 2000 ms.\n</shell_metadata>"
+    const result = { output: { output: text, exit: 0 }, content: [{ type: "text", text }], metadata: { output: text } }
+    await hooks.get("tool.execute.after")!({ tool: "shell", id: "foreign_1", status: "completed", result })
+    expect([result.output.output, result.content[0]!.text, result.metadata.output]).toEqual([text, text, text])
   })
 
   test("shell execute.after reports OpenCode 2 cancel timeout-background as timeout", async () => {

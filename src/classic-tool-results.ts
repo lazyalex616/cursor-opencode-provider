@@ -1,3 +1,6 @@
+import { isLegacyEditPlaceholder } from "./early-tool-rows.js"
+import { asRecord as record } from "./values.js"
+import { CURSOR_PROVIDER_ID } from "./shared.js"
 import { restoreOpenCodeTimeout, withHostShellExitNotice } from "./shell-timeout.js"
 
 /**
@@ -11,17 +14,38 @@ import { restoreOpenCodeTimeout, withHostShellExitNotice } from "./shell-timeout
  * metadata, so the projection appends it as OpenCode 2 does. Stored messages
  * are not mutated.
  */
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+/** Classic selects the destination from the last user message. */
+function destinationProvider(messages: readonly unknown[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const info = record(record(messages[i])?.info)
+    if (info?.role !== "user") continue
+    const destination = record(info.model)?.providerID
+    return typeof destination === "string" && destination ? destination : undefined
+  }
+  return undefined
+}
 
 export function normalizeClassicInterruptedResults(messages: readonly unknown[]): any[] {
+  const destination = destinationProvider(messages)
+  const switching = destination && destination !== CURSOR_PROVIDER_ID
   return messages.map(message => {
     const msg = record(message)
     if (!msg || !Array.isArray(msg.parts)) return message
     return { ...msg, parts: msg.parts.map(item => {
       const part = record(item)
       const state = record(part?.state)
-      if (part?.type !== "tool" || typeof part.callID !== "string" || !part.callID.startsWith("cursor_") || !state) return item
+      if (part?.type !== "tool" || typeof part.callID !== "string" || !state) return item
+      if (switching && record(msg.info)?.providerID === CURSOR_PROVIDER_ID && part.executed !== false
+        && state.executed !== false && record(part.metadata)?.executed !== false
+        && record(part.metadata)?.providerExecuted === true && isLegacyEditPlaceholder(part.callID, part.tool, state.input)) {
+        const text = state.status === "error" ? state.error : state.status === "completed"
+          ? record(state.time)?.compacted ? "[Old tool result content cleared]" : state.output
+          : undefined
+        if (typeof text === "string") {
+          return { type: "text", id: part.id, sessionID: part.sessionID, messageID: part.messageID, text }
+        }
+      }
+      if (destination !== CURSOR_PROVIDER_ID && !part.callID.startsWith("cursor_")) return item
       const metadata = record(state.metadata)
       const timeoutMs = metadata?.cursorShellTimeoutMs
       if (state.status === "completed" && part.tool === "bash" && typeof state.output === "string"

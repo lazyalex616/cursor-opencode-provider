@@ -3,7 +3,7 @@ import { CursorAuthError } from "../src/errors.js"
 import { resetClientVersionCache } from "../src/protocol/client-version.js"
 import { unaryDashboard } from "../src/transport/connect.js"
 import { cursorSessionCookie, fetchCursorUsage } from "../src/usage-fetch.js"
-import { dailyShare, formatCountdown, formatResetIn, usageStatusLine, usageView } from "../src/usage-format.js"
+import { allowance, dailyShare, formatCountdown, formatResetIn, usageStatusLine, usageView } from "../src/usage-format.js"
 import {
   applyUsageSummary,
   normalizeCursorUsage,
@@ -328,9 +328,9 @@ describe("applyUsageSummary", () => {
   it("keeps the Team label on a weekly pooled allowance", () => {
     const weekly = normalizeCursorUsage({}, { planInfo: { includedUsagePeriod: 2, includedUsageResetsAt: END } }, NOW)
     const state = { snapshot: applyUsageSummary(weekly, { teamUsage: { pooled: { used: 1, limit: 4 } } }) }
-    expect(usageView(state, NOW).cards[0]?.title).toBe("Team 75% left")
-    expect(usageView(state, NOW).summary).toBe("Team 75%")
-    expect(usageStatusLine(state)?.text).toBe("Team 75% left")
+    expect(usageView(state, NOW, "details").cards[0]?.title).toBe("Team 75.00% left")
+    expect(usageView(state, NOW).summary).toBe("剩余 75.00%")
+    expect(usageStatusLine(state, NOW)?.text).toBe("剩余 75.00%")
   })
 
   it("keeps what the RPC reported, and the RPC cycle on a weekly plan or without a valid summary cycle", () => {
@@ -390,6 +390,46 @@ describe("parseCursorUsageSnapshot", () => {
 })
 
 describe("usage text", () => {
+  it.each([
+    [0, "0.00%", "danger"], [0.2, "0.20%", "danger"], [9.99, "9.99%", "danger"],
+    [10, "10.00%", "warning"], [20, "20.00%", "warning"], [24.99, "24.99%", "warning"],
+    [25, "25.00%", "normal"],
+    [0.001, "<0.01%", "danger"],
+  ] as const)("shares the quota boundary at %p across compact and detailed views", (percent, text, tone) => {
+    const state = { snapshot: snapshot({ lanes: [{ id: "total", label: "Total", usedPercent: 100 - percent }] }) }
+    expect(allowance(percent)).toEqual({ text, tone })
+    for (const mode of ["remaining", "details"] as const) {
+      const view = usageView(state, NOW, mode)
+      expect(view.status).toEqual({ text: `剩余 ${text}`, tone })
+      expect(view.summaryTone).toBe(tone)
+      if (mode === "details") expect(view.cards[0]).toMatchObject({ title: `Total ${text} left`, tone })
+      else expect(view.lines[0]).toBe(view.status!)
+    }
+  })
+
+  it("requires explicit unlimited evidence and keeps plan lanes separate from personal usage", () => {
+    expect(allowance(Infinity)).toEqual({ text: "-", tone: "muted" })
+    const unlimited = applyUsageSummary(snapshot({ lanes: [] }), { isUnlimited: true })
+    expect(usageStatusLine({ snapshot: unlimited }, NOW)).toEqual({ text: "剩余 ∞", tone: "normal" })
+    const plan = applyUsageSummary(snapshot(), { isUnlimited: true, individualUsage: { overall: { used: 99, limit: 100 } } })
+    expect(usageStatusLine({ snapshot: plan }, NOW)).toEqual({ text: "剩余 40.00%", tone: "normal" })
+  })
+  it.each([
+    [undefined, 99.8, "剩余 0.20%", "danger"],
+    [43.125, 99.8, "剩余 56.88%", "normal"],
+    [undefined, 99.9, "剩余 0.10%", "danger"],
+    [100, 17.5, "剩余 0.00%", "danger"],
+  ] as const)("uses one amount and tone regardless of order (total %p, split %p)", (total, split, text, tone) => {
+    const lanes = [{ id: "cursor" as const, label: "Cursor", usedPercent: 17.5 },
+      { id: "thirdParty" as const, label: "Third Party", usedPercent: split },
+      ...(total === undefined ? [] : [{ id: "total" as const, label: "Total", usedPercent: total }])]
+    for (const order of [lanes, [...lanes].reverse()]) {
+      const state = { snapshot: snapshot({ lanes: order }) }
+      expect(usageView(state, NOW)).toMatchObject({ summary: text, cards: [], metrics: [], lines: [{ text, tone }] })
+      expect(usageStatusLine(state, NOW)).toEqual({ text, tone })
+      expect(usageView(state, NOW, "details")).toMatchObject({ summary: text, summaryTone: tone })
+    }
+  })
   it("counts down like CodexBar and spreads what is left over the days to the reset", () => {
     expect(formatCountdown(5 * DAY + 2 * 60 * 60 * 1000 + 59 * 60 * 1000)).toBe("5d 2h")
     expect(formatCountdown(3 * 60 * 60 * 1000 + 20 * 60 * 1000)).toBe("3h 20m")
@@ -407,16 +447,29 @@ describe("usage text", () => {
     expect(dailyShare(50, undefined, saturday)).toBeUndefined()
   })
 
+  it("distinguishes unknown, expired, stale and exhausted allowances", () => {
+    const invalid = snapshot({ lanes: [{ id: "total", label: "Total", usedPercent: NaN }] })
+    expect(usageStatusLine({ snapshot: invalid }, NOW)).toBeUndefined()
+    expect(usageView({ snapshot: invalid }, NOW).lines[0]?.text).toBe("No plan usage reported")
+    const expired = { snapshot: snapshot({ resetsAt: NOW }) }
+    expect(usageStatusLine(expired, NOW)).toEqual({ text: "Usage period ended", tone: "warning" })
+    expect(usageView(expired, NOW, "details").cards).toEqual([])
+    expect(usageStatusLine({ snapshot: null, error: "offline" }, NOW)).toEqual({ text: "Usage unavailable", tone: "warning" })
+    expect(usageStatusLine({ snapshot: snapshot(), error: "offline" }, NOW)).toEqual({ text: "剩余 40.00% (stale)", tone: "warning" })
+    const low = { snapshot: snapshot({ lanes: [{ id: "cursor", label: "Cursor", usedPercent: 99.9 }] }) }
+    expect(usageView(low, NOW, "details").cards[0]?.tone).toBe("danger")
+  })
+
   it("renders one CodexBar card per lane, Total last, then extra usage", () => {
     const view = usageView({
       snapshot: snapshot({ extra: { usedUsd: 2.5, limitUsd: 10, pooled: false }, plan: { name: "Pro" }, message: "Heads up" }),
-    }, NOW)
+    }, NOW, "details")
     expect(view.plan).toBe("Pro")
-    expect(view.summary).toBe("Cursor 70% · 3P 10% · Total 40%")
+    expect(view.summary).toBe("剩余 40.00%")
     expect(view.cards.map((card) => [card.title, card.reset, card.leftPercent, card.tone])).toEqual([
-      ["Cursor 70% left", "Resets in 15d 0h", 70, "normal"],
-      ["Third Party 10% left", "Resets in 15d 0h", 10, "warning"],
-      ["Total 40% left", "Resets in 15d 0h", 40, "normal"],
+      ["Cursor 70.00% left", "Resets in 15d 0h", 70, "normal"],
+      ["Third Party 10.00% left", "Resets in 15d 0h", 10, "warning"],
+      ["Total 40.00% left", "Resets in 15d 0h", 40, "normal"],
     ])
     const [cursor, thirdParty, total] = view.cards.map((card) => card.details.map((line) => line.text))
     expect(total![0]).toBe("10% in deficit · Runs out in 10d 0h")
@@ -433,21 +486,21 @@ describe("usage text", () => {
       lanes: [{ id: "total", label: "Total", usedPercent: 100 }],
       extra: { usedUsd: 5, limitUsd: 5, pooled: true },
     })
-    const view = usageView({ snapshot: weekly, error: "offline", retryAt: NOW + 25 * 60_000 }, NOW)
-    expect(view.cards[0]).toMatchObject({ title: "Weekly 0% left", tone: "danger", leftPercent: 0 })
+    const view = usageView({ snapshot: weekly, error: "offline", retryAt: NOW + 25 * 60_000 }, NOW, "details")
+    expect(view.cards[0]).toMatchObject({ title: "Weekly 0.00% left", tone: "danger", leftPercent: 0 })
     // No daily share on a weekly window, nor once nothing is left.
     expect(view.cards[0]!.details.map((line) => line.text)).toEqual(["50% in deficit · Runs out now"])
     expect(view.lines).toEqual([
       { text: "Extra usage (team): $5.00 / $5.00", tone: "danger" },
       { text: "Last update failed; retrying in 25m", tone: "warning" },
     ])
-    expect(view.summary).toBe("Weekly 0%")
+    expect(view.summary).toBe("剩余 0.00% (stale)")
   })
 
   it("says on pace and leaves out pace without a window", () => {
-    const view = usageView({ snapshot: snapshot({ lanes: [{ id: "total", label: "Total", usedPercent: 49 }] }) }, NOW)
+    const view = usageView({ snapshot: snapshot({ lanes: [{ id: "total", label: "Total", usedPercent: 49 }] }) }, NOW, "details")
     expect(view.cards[0]!.details[0]!.text).toBe("On pace · Lasts until reset")
-    const bare = usageView({ snapshot: snapshot({ windowStart: undefined, resetsAt: undefined }) }, NOW)
+    const bare = usageView({ snapshot: snapshot({ windowStart: undefined, resetsAt: undefined }) }, NOW, "details")
     expect(bare.cards[0]).not.toHaveProperty("reset")
     expect(bare.cards[0]!.details).toEqual([])
   })
@@ -463,25 +516,24 @@ describe("usage text", () => {
 
   it("names a team's pooled allowance on its card, in the summary and in the footer", () => {
     const team = { snapshot: snapshot({ lanes: [{ id: "total", label: "Team", usedPercent: 60 }] }) }
-    expect(usageView(team, NOW).cards[0]!.title).toBe("Team 40% left")
-    expect(usageView(team, NOW).summary).toBe("Team 40%")
-    expect(usageStatusLine(team)).toEqual({ text: "Team 40% left", tone: "muted" })
+    expect(usageView(team, NOW, "details").cards[0]!.title).toBe("Team 40.00% left")
+    expect(usageView(team, NOW).summary).toBe("剩余 40.00%")
+    expect(usageStatusLine(team, NOW)).toEqual({ text: "剩余 40.00%", tone: "normal" })
   })
 
-  it("puts the Cursor and third-party lanes in the footer, without Total", () => {
-    // Short enough not to be cut off: the reset is on each card.
-    expect(usageStatusLine({ snapshot: snapshot() })).toEqual({
-      text: "Cursor 70% · 3P 10% left",
-      tone: "warning",
+  it("uses the reported total on monthly and weekly plans", () => {
+    expect(usageStatusLine({ snapshot: snapshot() }, NOW)).toEqual({
+      text: "剩余 40.00%",
+      tone: "normal",
     })
-    const totalOnly = usageStatusLine({ snapshot: snapshot({ lanes: [{ id: "total", label: "Total", usedPercent: 50 }] }) })
-    expect(totalOnly).toEqual({ text: "Total 50% left", tone: "muted" })
+    const totalOnly = usageStatusLine({ snapshot: snapshot({ lanes: [{ id: "total", label: "Total", usedPercent: 50 }] }) }, NOW)
+    expect(totalOnly).toEqual({ text: "剩余 50.00%", tone: "normal" })
     const weekly = usageStatusLine({
       snapshot: snapshot({ period: "weekly", lanes: [{ id: "total", label: "Total", usedPercent: 10 }] }),
-    })
-    expect(weekly).toEqual({ text: "Weekly 90% left", tone: "muted" })
+    }, NOW)
+    expect(weekly).toEqual({ text: "剩余 90.00%", tone: "normal" })
     expect(usageStatusLine({ snapshot: null })).toBeUndefined()
-    expect(usageStatusLine({ snapshot: snapshot({ lanes: [] }) })).toBeUndefined()
+    expect(usageStatusLine({ snapshot: snapshot({ lanes: [] }) }, NOW)).toBeUndefined()
   })
 })
 
@@ -545,7 +597,7 @@ describe("usage events", () => {
       requests: 1_234,
       today: { day: "2026-12-16", costUsd: 70.28 },
     }
-    const view = usageView({ snapshot: snapshot({ spend }) }, LOCAL_NOW)
+    const view = usageView({ snapshot: snapshot({ spend }) }, LOCAL_NOW, "details")
     expect(view.metrics).toEqual([
       { label: "Cursor-metered", value: "$338.33", emphasis: true },
       { label: "Today", value: "$70.28", emphasis: true },
@@ -554,14 +606,14 @@ describe("usage events", () => {
       { label: "Requests", value: compact(1_234), emphasis: false },
     ])
     const { meteredUsd: _metered, costUsd: _cost, ...unpriced } = spend
-    const nextDay = usageView({ snapshot: snapshot({ spend: unpriced }) }, LOCAL_NOW + DAY).metrics
+    const nextDay = usageView({ snapshot: snapshot({ spend: unpriced }) }, LOCAL_NOW + DAY, "details").metrics
     expect(nextDay.map((metric) => [metric.label, metric.value])).toEqual([
       ["Today", "—"],
       ["Last 7 days Cost", "—"],
       ["Last 7 days tokens", compact(615_000_000)],
       ["Requests", compact(1_234)],
     ])
-    expect(usageView({ snapshot: snapshot() }, LOCAL_NOW).metrics).toEqual([])
+    expect(usageView({ snapshot: snapshot() }, LOCAL_NOW, "details").metrics).toEqual([])
   })
 
   it("drops a damaged spend from a cached snapshot and keeps the rest", () => {

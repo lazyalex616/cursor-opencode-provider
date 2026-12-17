@@ -95,6 +95,7 @@ describe("held Run reader", () => {
     send(kvSet(8))
     await settle()
     expect(session.pending.get(0)?.aborted).toBe(true)
+    expect(session.replaySafety?.historyRebaseUnsafe).toBe(true)
     expect(written.map((message) => message.kv_client_message?.id)).toEqual([7, 8])
 
     // The pump then reads exactly the frames the reader did not handle, in arrival order.
@@ -131,6 +132,17 @@ describe("held Run reader", () => {
       sessionManager.close(session)
       expect(takeReadyShellCompletionNotes(sessionKey)).toEqual([note])
     } finally { forgetShellCompletions(sessionKey) }
+  })
+
+  it("keeps a mixed control message intact for the pump rather than acting on a partial decode", async () => {
+    const { session, sendRaw } = heldRun()
+    sessionManager.registerPending(1, session, "grep_result", "grep", false)
+    readHeldRun(session)
+    const mixed = { flags: 0, payload: Uint8Array.of(0x2a, 6, 0x0a, 4, 8, 1, 16, 1) }
+    sendRaw(mixed)
+    await settle()
+    expect(session.pending.get(1)?.aborted).toBeUndefined()
+    expect(session.heldFrames).toEqual([mixed])
   })
 
   it("keeps an abort behind the exec request it refers to", async () => {

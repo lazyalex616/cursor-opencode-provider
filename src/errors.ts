@@ -500,6 +500,11 @@ export function toCursorProviderError(
   })
 }
 
+function errorDiagnostics(cause: CursorProviderError): CursorErrorDiagnostics {
+  const { statusCode, grpcStatus, rstCode, code, cursorError, retryAfterMs } = cause
+  return { statusCode, grpcStatus, rstCode, code, cursorError, retryAfterMs }
+}
+
 /**
  * A transient failure after the attempt showed only text or reasoning, before
  * any checkpoint of the turn. Cursor CLI sends the same action again; the host
@@ -516,12 +521,7 @@ export function hostRetryError(cause: CursorProviderError, beforeOutput = false)
       transient: false,
       replaySafe: false,
       hostRetryable: true,
-      statusCode: cause.statusCode,
-      grpcStatus: cause.grpcStatus,
-      rstCode: cause.rstCode,
-      code: cause.code,
-      cursorError: cause.cursorError,
-      retryAfterMs: cause.retryAfterMs,
+      ...errorDiagnostics(cause),
       cause,
     },
   )
@@ -563,12 +563,7 @@ export function retrySuppressedError(
       transient: false,
       replaySafe: false,
       retryable: false,
-      statusCode: cause.statusCode,
-      grpcStatus: cause.grpcStatus,
-      rstCode: cause.rstCode,
-      code: cause.code,
-      cursorError: cause.cursorError,
-      retryAfterMs: cause.retryAfterMs,
+      ...errorDiagnostics(cause),
       cause,
     },
   )

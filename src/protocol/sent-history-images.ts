@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import type { SentImageSource } from "../write-decision.js"
 
 // Content hashes of the history images a session's Cursor conversation holds, so
 // growing history does not re-upload old screenshots. Each set belongs to one
@@ -26,7 +27,18 @@ export type RunHistoryImages = {
   held: readonly string[]
   checkpointed: string[]
   sent: Array<{ hash: string; afterArrival: number }>
+  /**
+   * Where this turn's tagged images came from and the last frame arrival when
+   * each was sent, kept when a checkpoint takes them, at most
+   * `MAX_RUN_IMAGE_ORIGINS` (newest), dropped at turn end. Evidence for
+   * `src/write-decision.ts`: only a write that arrived after an image was sent
+   * can echo it.
+   */
+  origins?: ImageOrigin[]
 }
+
+export type ImageOrigin = { hash: string; source: SentImageSource; afterArrival: number }
+export const MAX_RUN_IMAGE_ORIGINS = 256
 
 export function checkpointFingerprint(checkpoint: Uint8Array): string {
   return createHash("sha256").update(checkpoint).digest("hex")
@@ -111,9 +123,22 @@ export function runHasHistoryImage(run: RunHistoryImages, hash: string): boolean
     || run.sent.some((image) => image.hash === hash)
 }
 
-/** `lastArrival`: the last frame arrival once the images are written. */
-export function noteHistoryImagesSent(run: RunHistoryImages, hashes: readonly string[], lastArrival = 0): void {
+/** `lastArrival`: the last frame arrival once the images are written. `sources` aligns with `hashes`, or names one source for all. */
+export function noteHistoryImagesSent(
+  run: RunHistoryImages,
+  hashes: readonly string[],
+  lastArrival = 0,
+  sources?: SentImageSource | readonly SentImageSource[],
+): void {
   run.sent.push(...hashes.map((hash) => ({ hash, afterArrival: lastArrival })))
+  const origins = hashes.flatMap((hash, index): ImageOrigin[] => {
+    const source = typeof sources === "string" ? sources : sources?.[index]
+    return source ? [{ hash, source, afterArrival: lastArrival }] : []
+  })
+  if (origins.length === 0) return
+  const kept = run.origins ??= []
+  kept.push(...origins)
+  if (kept.length > MAX_RUN_IMAGE_ORIGINS) kept.splice(0, kept.length - MAX_RUN_IMAGE_ORIGINS)
 }
 
 /**
@@ -150,6 +175,7 @@ export function confirmHistoryImagesAtTurnEnd(
   }
   run.checkpointed = []
   run.sent = []
+  delete run.origins
 }
 
 /** For the restart snapshot: the set the checkpoint being saved holds. */

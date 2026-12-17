@@ -140,13 +140,17 @@ describe("provider / compatibility-layer architecture", () => {
     expect(pkg.scripts?.typecheck).toContain("tsconfig.test.json")
   })
 
-  test("the desktop entry needs only the app's own solid-js", () => {
-    const entry = path.join(ROOT, "src/gui/index.ts")
-    expect(staticImports(source(entry), /^[^.]/, true)).toEqual(["solid-js"])
-    const bundle = path.join(ROOT, "dist/gui-experimental.cjs")
-    if (!existsSync(bundle)) return
-    const required = [...source(bundle).matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map(match => match[1])
-    expect([...new Set(required)]).toEqual(["solid-js"])
+  test("usage ships through the TUI and RPC without a desktop entry or bundle", () => {
+    expect(filesUnder("src/gui", [""])).toEqual([])
+    expect(filesUnder("dist/gui", [""])).toEqual([])
+    expect(existsSync(path.join(ROOT, "dist/gui-experimental.cjs"))).toBe(false)
+    expect(violations([...SOURCE_FILES, ...DIST_FILES, PACKAGE_FILES[0]!],
+      /gui-experimental|build:gui|composer-pill|GUI_REGISTRY|data-component=["']cursor-usage["']/)).toEqual([])
+    const external = (name: string) => staticImports(source(path.join(ROOT, name)), /^[^.]/, true)
+    expect(external("src/tui/index.ts")).toEqual(["@opentui/solid", "solid-js"])
+    expect(external("src/usage-feed.ts")).toEqual(["solid-js"])
+    expect(external("src/usage-format.ts")).toEqual([])
+    expect(external("src/opencode2/usage-rpc.ts")).toEqual([])
   })
 
   test("built output preserves the boundary after build", () => {

@@ -357,6 +357,41 @@ print("\n".join(dict.fromkeys(ids)))
 PY
 }
 
+# Both compactions measure their own current occupancy. The calling turn owns
+# measured, max_tokens and reserve; return failure before changing host settings.
+measure_live_window() {
+  local db="$1" major="$2" host_session="$3" model="$4" missing="$5"
+  if ! measured="$(host_prompt_tokens "$db" "$major" "$host_session")"; then
+    echo "LIVE_COMPACTION major=$major occupancy=$missing"
+    return 1
+  fi
+  if ! max_tokens="$(context_window "$model")"; then
+    echo "LIVE_COMPACTION major=$major window=unavailable model=$model"
+    return 1
+  fi
+  if ! reserve="$(compaction_reserve "$measured" "$max_tokens" "$major")"; then
+    echo "LIVE_COMPACTION major=$major reserve=unusable measured=$measured window=$max_tokens"
+    return 1
+  fi
+}
+
+apply_live_reserve() {
+  local major="$1" reserve="$2" max_tokens="$3" model_id="$4" run_home="$5"
+  unset OPENCODE_COMPACTION_BUFFER OPENCODE_COMPACTION_BACKGROUND OPENCODE_COMPACTION_RESERVED OPENCODE_COMPACTION_AUTO OPENCODE_COMPACTION_INPUT OPENCODE_COMPACTION_MODEL
+  if [[ "$major" == "2" ]]; then
+    OPENCODE_COMPACTION_BUFFER="$reserve" OPENCODE_COMPACTION_BACKGROUND=0 \
+      "$ROOT/scripts/configure-opencode.sh"
+    # shellcheck disable=SC1091
+    source "$run_home/env"
+  else
+    OPENCODE_COMPACTION_RESERVED="$reserve" OPENCODE_COMPACTION_AUTO=1 \
+      OPENCODE_COMPACTION_INPUT="$max_tokens" OPENCODE_COMPACTION_MODEL="$model_id" \
+      "$ROOT/scripts/configure-opencode.sh"
+    # shellcheck disable=SC1091
+    source "$run_home/env-opencode1"
+  fi
+}
+
 live_compaction_main() {
   if [[ -z "${CURSOR_API_KEY:-}" ]]; then
     echo "LIVE_COMPACTION=skipped"
@@ -494,35 +529,12 @@ live_compaction_main() {
     fi
     local measured max_tokens reserve model_id="${model#cursor/}"
     local db="${XDG_DATA_HOME}/opencode/opencode.db"
-    if ! measured="$(host_prompt_tokens "$db" "$major" "$host_session")"; then
-      echo "LIVE_COMPACTION major=$major occupancy=missing"
-      failed=1
-      continue
-    fi
-    if ! max_tokens="$(context_window "$model")"; then
-      echo "LIVE_COMPACTION major=$major window=unavailable model=$model"
-      failed=1
-      continue
-    fi
-    if ! reserve="$(compaction_reserve "$measured" "$max_tokens" "$major")"; then
-      echo "LIVE_COMPACTION major=$major reserve=unusable measured=$measured window=$max_tokens"
+    if ! measure_live_window "$db" "$major" "$host_session" "$model" missing; then
       failed=1
       continue
     fi
     echo "LIVE_COMPACTION major=$major occupancy=$measured/$max_tokens reserve=$reserve"
-    unset OPENCODE_COMPACTION_BUFFER OPENCODE_COMPACTION_BACKGROUND OPENCODE_COMPACTION_RESERVED OPENCODE_COMPACTION_AUTO OPENCODE_COMPACTION_INPUT OPENCODE_COMPACTION_MODEL
-    if [[ "$major" == "2" ]]; then
-      OPENCODE_COMPACTION_BUFFER="$reserve" OPENCODE_COMPACTION_BACKGROUND=0 \
-        "$ROOT/scripts/configure-opencode.sh"
-      # shellcheck disable=SC1091
-      source "$run_home/env"
-    else
-      OPENCODE_COMPACTION_RESERVED="$reserve" OPENCODE_COMPACTION_AUTO=1 \
-        OPENCODE_COMPACTION_INPUT="$max_tokens" OPENCODE_COMPACTION_MODEL="$model_id" \
-        "$ROOT/scripts/configure-opencode.sh"
-      # shellcheck disable=SC1091
-      source "$run_home/env-opencode1"
-    fi
+    apply_live_reserve "$major" "$reserve" "$max_tokens" "$model_id" "$run_home"
     local filler_out="$major_dir/filler.out" filler_err="$major_dir/filler.err" filler_mark
     filler_mark="$(debug_offset "$debug_file")"
     run_turn compact filler 1 "Reply with ACK only. Do not use tools." "$filler_out" "$filler_err" || failed=1
@@ -570,32 +582,11 @@ live_compaction_main() {
       echo "LIVE_COMPACTION major=$major missing=$missing"
       failed=1
     fi
-    if ! measured="$(host_prompt_tokens "$db" "$major" "$host_session")"; then
-      echo "LIVE_COMPACTION major=$major occupancy=missing-after-recall"
+    if ! measure_live_window "$db" "$major" "$host_session" "$model" missing-after-recall; then
       failed=1
       continue
     fi
-    if ! max_tokens="$(context_window "$model")"; then
-      echo "LIVE_COMPACTION major=$major window=unavailable model=$model"
-      failed=1
-      continue
-    fi
-    if ! reserve="$(compaction_reserve "$measured" "$max_tokens" "$major")"; then
-      echo "LIVE_COMPACTION major=$major reserve=unusable measured=$measured window=$max_tokens"
-      failed=1
-      continue
-    fi
-    unset OPENCODE_COMPACTION_BUFFER OPENCODE_COMPACTION_BACKGROUND OPENCODE_COMPACTION_RESERVED OPENCODE_COMPACTION_AUTO OPENCODE_COMPACTION_INPUT OPENCODE_COMPACTION_MODEL
-    if [[ "$major" == "2" ]]; then
-      OPENCODE_COMPACTION_BUFFER="$reserve" OPENCODE_COMPACTION_BACKGROUND=0 \
-        "$ROOT/scripts/configure-opencode.sh"
-      source "$run_home/env"
-    else
-      OPENCODE_COMPACTION_RESERVED="$reserve" OPENCODE_COMPACTION_AUTO=1 \
-        OPENCODE_COMPACTION_INPUT="$max_tokens" OPENCODE_COMPACTION_MODEL="$model_id" \
-        "$ROOT/scripts/configure-opencode.sh"
-      source "$run_home/env-opencode1"
-    fi
+    apply_live_reserve "$major" "$reserve" "$max_tokens" "$model_id" "$run_home"
     local second_out="$major_dir/second.out" second_err="$major_dir/second.err" second_mark
     second_mark="$(debug_offset "$debug_file")"
     run_turn compact second 1 "Reply with ACK only. Do not use tools." "$second_out" "$second_err" || failed=1

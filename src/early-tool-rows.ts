@@ -1,42 +1,8 @@
 import { createHash } from "node:crypto"
+import { asRecord as record } from "./values.js"
 
 /** Shown when an announced edit ends with its Run, never becoming a host tool call. */
 export const EARLY_ROW_CLOSED = "Cursor did not finish this tool call."
-
-/**
- * Shown when the announced call runs as a host tool the row did not predict,
- * such as a rewrite with unchanged content, which stays a `write`. The row's
- * tool name cannot change once started (OpenCode 2 rejects a renamed call),
- * so it completes and names the call that carries on.
- */
-export function earlyRowHandoff(toolName: string): string {
-  return `Cursor continued this call as \`${toolName}\`.`
-}
-
-/**
- * Shown when the step ends on another call's exec while this one is still
- * running in Cursor: its exec, if any, comes in a later step under its own id.
- */
-export const EARLY_ROW_DEFERRED = "Cursor runs this call after the step's other tool calls."
-
-export type EarlyRowClose =
-  | { kind: "abandoned" }
-  | { kind: "deferred" }
-  | { kind: "handoff"; toolName: string }
-  | { kind: "outcome"; text: string; isError: boolean }
-
-export function earlyRowResult(close: EarlyRowClose): { result: string; isError: boolean } {
-  switch (close.kind) {
-    case "abandoned": return { result: EARLY_ROW_CLOSED, isError: true }
-    case "deferred": return { result: EARLY_ROW_DEFERRED, isError: false }
-    case "handoff": return { result: earlyRowHandoff(close.toolName), isError: false }
-    case "outcome": return { result: close.text, isError: close.isError }
-  }
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-}
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
@@ -92,9 +58,13 @@ export function earlyRowToolCallId(sessionId: string, cursorCallId: string): str
   return `${EARLY_ROW_PREFIX}${sessionId}_${digest}`
 }
 
-/** Distinct from the call's early row, which an earlier step may have closed. */
-export function cursorEditFailureToolCallId(sessionId: string, cursorCallId: string): string {
-  return earlyRowToolCallId(sessionId, `${cursorCallId}\nfailed`)
+/** Only the old provider-executed, empty edit placeholders are display history.
+ * Real host writes can have the same id format; callers must also verify ownership. */
+export function isLegacyEditPlaceholder(id: unknown, name: unknown, input: unknown): boolean {
+  if (typeof id !== "string" || !/^cursor-early_[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}_[a-f0-9]{12}$/.test(id)) return false
+  if (name !== "edit" && name !== "write" && name !== "patch" && name !== "apply_patch") return false
+  const args = record(input)
+  return !!args && Object.keys(args).length === 0
 }
 
 /** No exec has this id: the result is this provider's, but its exec is unknown. */

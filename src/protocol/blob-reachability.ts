@@ -1,4 +1,5 @@
 import protobuf from "protobufjs"
+import { hex } from "./bytes.js"
 
 type BytesField = {
   number: number
@@ -8,14 +9,6 @@ type BytesField = {
 type ResolveBlob = (id: Uint8Array) => Uint8Array | undefined
 
 const MAX_NESTED_STATE_DEPTH = 64
-
-function hex(bytes: Uint8Array): string {
-  let result = ""
-  for (let index = 0; index < bytes.length; index++) {
-    result += bytes[index]!.toString(16).padStart(2, "0")
-  }
-  return result
-}
 
 /** Read only length-delimited fields while still validating the complete protobuf. */
 function bytesFields(data: Uint8Array): BytesField[] {

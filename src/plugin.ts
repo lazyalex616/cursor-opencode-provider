@@ -23,7 +23,7 @@ import {
 import { CursorAuthError } from "./errors.js"
 import { errorMessage, trace } from "./debug.js"
 import { normalizeClassicInterruptedResults } from "./classic-tool-results.js"
-import { readCache, discoverModels, isCacheFresh } from "./models.js"
+import { readCache, discoverModels, freshModelCache } from "./models.js"
 import { modelsToConfig } from "./model-config.js"
 import { loadClassicTools } from "./classic-tools.js"
 import { opencodeGlobalCacheDir } from "./context/paths.js"
@@ -408,8 +408,9 @@ export async function CursorPlugin(input: PluginInput): Promise<Hooks> {
 
   async function loadModels(): Promise<Record<string, any>> {
     const cached = await readCache(cacheDir)
-    if (cached?.models.length && isCacheFresh(cached)) {
-      return modelsToConfig(cached.models)
+    const fresh = freshModelCache(cached)
+    if (fresh) {
+      return modelsToConfig(fresh.models)
     }
 
     // Config runs before auth.loader and has no getAuth(); read the durable
@@ -675,7 +676,7 @@ export async function CursorPlugin(input: PluginInput): Promise<Hooks> {
           // Skip when config already filled a fresh cache (avoids a second
           // AvailableModels round-trip + background refresh on cold start).
           const cached = await readCache(cacheDir)
-          if (!cached || cached.models.length === 0 || !isCacheFresh(cached)) {
+          if (!freshModelCache(cached)) {
             // Await so an empty/missing cache is written before the loader returns
             // (fire-and-forget often loses the race on short-lived CLI commands).
             await discoverModels(accessToken, cacheDir, { baseURL: apiBaseURL }).catch(() => { /* non-fatal */ })

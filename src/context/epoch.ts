@@ -17,6 +17,7 @@
  */
 import { createHash } from "node:crypto"
 import { trace } from "../debug.js"
+import { rememberBounded } from "../values.js"
 
 export const MAX_CONTEXT_EPOCHS = 256
 
@@ -180,13 +181,7 @@ function renderSourceUpdates(
 }
 
 function touch(epoch: ContextEpoch): void {
-  byConversationId.delete(epoch.conversationId)
-  byConversationId.set(epoch.conversationId, epoch)
-  while (byConversationId.size > MAX_CONTEXT_EPOCHS) {
-    const oldest = byConversationId.keys().next().value as string | undefined
-    if (!oldest) break
-    byConversationId.delete(oldest)
-  }
+  rememberBounded(byConversationId, epoch.conversationId, epoch, MAX_CONTEXT_EPOCHS)
 }
 
 function combineMessages(parts: readonly string[]): string | undefined {

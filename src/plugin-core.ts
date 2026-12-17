@@ -1,5 +1,9 @@
+import { realpathSync } from "node:fs"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { CURSOR_API_HOST, CURSOR_PROVIDER_ID, CURSOR_WEBSITE_HOST } from "./shared.js"
 import { createCursorLanguageModel } from "./language-model.js"
+import { CURSOR_AISDK_PACKAGE } from "./opencode2/catalog.js"
+import { PACKAGE_NAME } from "./package-identity.js"
 import type { CreateCursorOptions } from "./index.js"
 
 /**
@@ -27,18 +31,42 @@ export function createSdk(options: CreateCursorOptions): CursorSdk {
 }
 
 /**
+ * This build's root entry as the hosts name it: the 1.x classic config's
+ * `npm` (the entry beside this module), its symlink-resolved form, and the
+ * package the 2.x catalog publishes.
+ */
+export function ownEntryUrls(moduleUrl: string, published: string = CURSOR_AISDK_PACKAGE): Set<string> {
+  const entry = new URL("./index.js", moduleUrl)
+  const urls = new Set([entry.href, published.startsWith("aisdk:") ? published.slice("aisdk:".length) : published])
+  try {
+    urls.add(pathToFileURL(realpathSync(fileURLToPath(entry))).href)
+  } catch {
+    // Not built, or not on disk.
+  }
+  return urls
+}
+
+const OWN_ENTRIES = ownEntryUrls(import.meta.url)
+
+/**
  * Whether an OpenCode `aisdk` package string refers to this provider.
  *
  * Matches on the provider id first (the common case once the catalog entry is
- * ours), then on the package specifier so a bare `cursor-opencode-provider`,
- * an `aisdk:`-prefixed form, or a resolved `dist/index.js` file URL all hit.
+ * ours), then, with or without `aisdk:`, on this package's exact name,
+ * optionally with a version, or on this build's own root entry. A package or
+ * path that merely contains the name, such as a fork or the upstream package,
+ * does not match.
  */
-export function isCursorPackage(pkg: string, providerID: string): boolean {
+export function isCursorPackage(
+  pkg: string,
+  providerID: string,
+  ownEntries: ReadonlySet<string> = OWN_ENTRIES,
+): boolean {
   if (providerID === CURSOR_PROVIDER_ID) return true
-  return (
-    pkg.includes("cursor-opencode-provider") ||
-    /cursor-opencode-provider[/\\]dist[/\\]index\.js/.test(pkg)
-  )
+  const spec = pkg.startsWith("aisdk:") ? pkg.slice("aisdk:".length) : pkg
+  if (spec === PACKAGE_NAME) return true
+  if (spec.startsWith(`${PACKAGE_NAME}@`) && /^[^/\\@\s]+$/.test(spec.slice(PACKAGE_NAME.length + 1))) return true
+  return ownEntries.has(spec)
 }
 
 /** API base for auth, model discovery, and GetServerConfig. */

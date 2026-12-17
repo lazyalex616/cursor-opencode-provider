@@ -233,6 +233,25 @@ describe("Run write drain", () => {
     expect(await failureOf(run.waitForDrain!())).toBeInstanceOf(CursorProviderError)
   }, 5_000)
 
+  it("arms a ten-minute inbound silence watchdog by default", async () => {
+    fake = await startSlowCursor(200_000)
+    const timers: number[] = []
+    const schedule = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, ms: number, ...args: any[]) => {
+      timers.push(ms)
+      return schedule(fn, ms, ...args)
+    }) as typeof setTimeout
+    try {
+      const run = await bidiRunStream("token", { baseURL: ORIGIN })
+      try {
+        await run.write(encodeFrame(0, new Uint8Array()))
+        expect((await run.frames()[Symbol.asyncIterator]().next()).done).toBe(false)
+        expect(timers).toContain(600_000)
+        expect(timers).not.toContain(120_000)
+      } finally { run.destroy() }
+    } finally { globalThis.setTimeout = schedule }
+  })
+
   it("leaves a stalled write to the read-idle watchdog", async () => {
     fake = await startSlowCursor(200_000)
     const run = await bidiRunStream("token", { baseURL: ORIGIN, readIdleMs: 500 })

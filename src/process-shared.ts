@@ -1,3 +1,5 @@
+import { sharedStateKey } from "./package-identity.js"
+
 /**
  * State shared by every copy of this package in one process.
  *
@@ -12,7 +14,7 @@
  * changes, so two package versions in one process never read each other's data.
  */
 export function processShared<T>(name: string, create: () => T): T {
-  const key = Symbol.for(`cursor-opencode-provider.${name}`)
+  const key = sharedStateKey(name)
   const registry = globalThis as unknown as Record<symbol, T | undefined>
   return registry[key] ??= create()
 }

@@ -1,0 +1,77 @@
+// Run after build with Node. Loads the built package by file, as a host loads a
+// local build, and checks that it names itself and its own entry, never a
+// registry package or the upstream one. No credentials, network or host state.
+import "./node-tmpdir.mjs"
+import assert from "node:assert/strict"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+
+delete process.env.CURSOR_OPENCODE2_DEV_ENTRY
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
+const entry = pathToFileURL(realpathSync(path.join(root, "dist", "index.js"))).href
+const upstream = "cursor-opencode-provider"
+
+assert.equal(manifest.name, "cursor-for-opencode")
+assert.equal(manifest.private, true)
+assert.equal(manifest.version, "0.10.1")
+assert.deepEqual(Object.keys(manifest.exports).sort(), [
+  ".", "./plugin", "./plugin/v2", "./plugin/opencode2", "./server", "./errors",
+  "./models", "./pricing", "./auth", "./image-save", "./tui", "./rpc",
+].sort())
+assert.throws(() => import.meta.resolve(`${manifest.name}/gui-experimental`), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
+for (const obsolete of ["dist/gui", "dist/gui-experimental.cjs"]) {
+  assert.equal(existsSync(path.join(root, obsolete)), false, `Unexpected desktop output: ${obsolete}`)
+}
+const targets = Object.entries(manifest.exports).flatMap(([subpath, target]) =>
+  (typeof target === "string" ? [target] : Object.values(target)).map(file => ({ subpath, file })))
+assert.equal(targets.length, 24)
+assert.deepEqual(targets.filter(({ file }) => !existsSync(path.join(root, file))), [])
+for (const [subpath, target] of Object.entries(manifest.exports)) {
+  const specifier = subpath === "." ? manifest.name : `${manifest.name}/${subpath.slice(2)}`
+  assert.equal(import.meta.resolve(specifier), pathToFileURL(path.join(root, target.import)).href)
+  assert.equal(target.types, target.import.replace(/\.js$/, ".d.ts"))
+}
+const rpc = await import("cursor-for-opencode/rpc")
+assert.equal(rpc.default, rpc.cursorUsageRpc)
+assert.equal(rpc.cursorUsageRpc.id, "cursor.usage")
+assert.ok(rpc.cursorUsageRpc.methods.get)
+assert.ok(rpc.cursorUsageRpc.events.changed)
+
+const { PACKAGE_NAME, sharedStateKey } = await import("../dist/package-identity.js")
+const { CURSOR_AISDK_PACKAGE, resolveAiSdkPackageSpec } = await import("../dist/opencode2/catalog.js")
+const { isCursorPackage } = await import("../dist/plugin-core.js")
+const server = await import(pathToFileURL(path.join(root, manifest.exports["./server"].import)).href)
+const direct = await import("cursor-for-opencode/plugin/opencode2")
+const classic = await import("cursor-for-opencode/plugin")
+const promisePlugin = await import("cursor-for-opencode/plugin/v2")
+const factory = await import("cursor-for-opencode")
+assert.equal(direct.default, server.default)
+assert.equal(classic.CursorPlugin, server.default.server)
+assert.equal(factory.default, classic.CursorPlugin)
+assert.equal(factory.CursorPluginV2, undefined)
+assert.notEqual(promisePlugin.default, direct.default)
+assert.equal(typeof promisePlugin.default.setup, "function")
+assert.equal(promisePlugin.default.server, undefined)
+
+assert.equal(PACKAGE_NAME, manifest.name)
+assert.equal(sharedStateKey("probe.v1"), Symbol.for("cursor-for-opencode.probe.v1"))
+
+// The built catalog publishes this build's own entry, whatever its env says about the old registry switch.
+assert.equal(CURSOR_AISDK_PACKAGE, `aisdk:${entry}`)
+const catalogUrl = pathToFileURL(path.join(root, "dist", "opencode2", "catalog.js")).href
+assert.equal(resolveAiSdkPackageSpec(catalogUrl, { CURSOR_OPENCODE2_USE_LOCAL_DIST: "0" }), `aisdk:${entry}`)
+
+assert.equal(isCursorPackage(CURSOR_AISDK_PACKAGE, "custom"), true)
+assert.equal(isCursorPackage(pathToFileURL(path.join(root, "dist", "index.js")).href, "custom"), true)
+for (const spec of [upstream, `aisdk:${upstream}`, `aisdk:${upstream}@latest`, `file:///x/${upstream}/dist/index.js`, `${PACKAGE_NAME}-fork`]) {
+  assert.equal(isCursorPackage(spec, "custom"), false, spec)
+}
+
+assert.equal(server.default.id, "cursor.provider")
+assert.equal(typeof server.default.setup, "function")
+assert.equal(typeof server.default.server, "function")
+
+console.log(JSON.stringify({ package: PACKAGE_NAME, version: manifest.version, exports: Object.keys(manifest.exports).length, exportFiles: targets.length, aisdk: CURSOR_AISDK_PACKAGE }))

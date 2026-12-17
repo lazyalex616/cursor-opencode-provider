@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { systemPath } from "./system-path.js"
+import { selectedPython } from "./selected-python.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
 // under ordinary machine load, unevenly across cases.
@@ -58,13 +59,6 @@ function textEvent(text: string): string {
 
 function hostKernel(): string {
   return spawnSync("uname", ["-s"], { encoding: "utf8" }).stdout.trim()
-}
-
-function selectedPython(): string {
-  const result = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" })
-  const found = (result.stdout || "").trim()
-  if (result.status !== 0 || !found.startsWith("/")) throw new Error(result.stderr || "python3 is required")
-  return found
 }
 
 function writeTimeoutAdapter(file: string, python: string): void {
@@ -2627,10 +2621,15 @@ print("SAW=" + str(found))
     expect(yaml).not.toContain("bash scripts/ci-enable-userns.sh")
     expect(yaml).toContain("kernel.apparmor_restrict_unprivileged_userns")
     expect(yaml).toContain("*userns-step")
-    const publish = fs.readFileSync(path.join(root, ".github/workflows/publish.yml"), "utf8")
-    expect(publish).not.toContain("bash scripts/ci-enable-userns.sh")
-    expect(publish).toContain("kernel.apparmor_restrict_unprivileged_userns")
-    expect(publish).toContain("Allow user namespaces")
+  })
+
+  it("blocks npm publishing on the refined branch", () => {
+    expect(fs.existsSync(path.join(root, ".github/workflows/publish.yml"))).toBe(false)
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { private?: unknown }
+    expect(pkg.private).toBe(true)
+    const result = spawnSync(process.execPath, ["run", "prepublishOnly"], { cwd: root, encoding: "utf8" })
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain("npm publishing is disabled")
   })
 
   it("shares independent signed Ubuntu mirrors between tests and coverage and stops on update failure", () => {

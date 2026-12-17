@@ -1,8 +1,6 @@
 /**
- * The usage state an OpenCode 2.x client shows, read from the server plugin's
- * `cursor.usage` RPC: the TUI entry and the desktop entry share it. Reactive
- * through the host's own `solid-js`; the server's shared cache keeps every
- * client on one fetch.
+ * The OpenCode 2.x TUI reads the server plugin's `cursor.usage` RPC once
+ * for its sidebar and footer. The server shares its cache across clients.
  */
 
 import { createSignal, type Accessor } from "solid-js"
@@ -19,7 +17,7 @@ export const USAGE_CLOCK_MS = 30_000
 const FIRST_RETRY_MS = 1_000
 const MAX_RETRY_MS = 30_000
 
-/** The `cursor.usage` RPC client as both hosts' `client.rpc(definition)` returns it. */
+/** The TUI's `client.rpc(cursorUsageRpc)` interface. */
 export interface UsageClient {
   readonly get: (input: { readonly refresh?: boolean }) => Promise<unknown>
   readonly events: {
@@ -54,10 +52,9 @@ function errorText(error: unknown): string {
 /**
  * Reads now, then every `USAGE_POLL_MS` while `enabled`, and follows the
  * `changed` event once the RPC answered (before the server registers it, the
- * client's event stream can end for good). `client` is read on every call: a
- * new client object (the desktop app's server restarted) is subscribed again.
+ * client's event stream can end for good). Each TUI setup owns one client.
  */
-export function createUsageFeed(client: () => UsageClient, enabled: Accessor<boolean>): UsageFeed {
+export function createUsageFeed(client: UsageClient, enabled: Accessor<boolean>): UsageFeed {
   const [state, setState] = createSignal<UsageState>({ snapshot: null })
   const [reached, setReached] = createSignal(false)
   const [now, setNow] = createSignal(Date.now())
@@ -65,7 +62,7 @@ export function createUsageFeed(client: () => UsageClient, enabled: Accessor<boo
   let loadedAt = Number.NEGATIVE_INFINITY
   let retryDelay = FIRST_RETRY_MS
   let retry: ReturnType<typeof setTimeout> | undefined
-  let subscribed: { readonly client: UsageClient; readonly stop: () => void } | undefined
+  let unsubscribe: (() => void) | undefined
   let disposed = false
 
   const apply = (value: unknown) => {
@@ -74,12 +71,6 @@ export function createUsageFeed(client: () => UsageClient, enabled: Accessor<boo
     setState(next)
     setReached(true)
     return true
-  }
-
-  const subscribe = (current: UsageClient) => {
-    if (disposed || subscribed?.client === current) return
-    subscribed?.stop()
-    subscribed = { client: current, stop: current.events.on("changed", (event) => { apply(event.data) }) }
   }
 
   const scheduleRetry = () => {
@@ -96,12 +87,12 @@ export function createUsageFeed(client: () => UsageClient, enabled: Accessor<boo
     if (loading || disposed || !enabled()) return
     loading = true
     loadedAt = Date.now()
-    const current = client()
-    void current.get(refresh ? { refresh: true } : {})
+    void client.get(refresh ? { refresh: true } : {})
       .then((value) => {
         if (disposed || !apply(value)) return
         retryDelay = FIRST_RETRY_MS
-        subscribe(current)
+        // Applying the state can synchronously dispose the reactive owner.
+        if (!disposed) unsubscribe ??= client.events.on("changed", (event) => { apply(event.data) })
       })
       .catch((error: unknown) => {
         if (disposed) return
@@ -135,8 +126,8 @@ export function createUsageFeed(client: () => UsageClient, enabled: Accessor<boo
       disposed = true
       clearInterval(clock)
       if (retry) clearTimeout(retry)
-      subscribed?.stop()
-      subscribed = undefined
+      unsubscribe?.()
+      unsubscribe = undefined
     },
   }
 }

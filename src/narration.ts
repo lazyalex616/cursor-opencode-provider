@@ -1,55 +1,163 @@
-const DEFAULT_THINKING_STYLE = 1
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
-/** Only for unmarked blocks. The completion flag takes precedence over style. */
-export function canBeProgressUpdate(thinkingStyle: unknown): boolean {
-  return thinkingStyle === DEFAULT_THINKING_STYLE
-}
+type DisplayPart = Extract<LanguageModelV3StreamPart, { type: `text-${string}` | `reasoning-${string}` }>
+type Span = { kind: "text"; id: string } | { kind: "reasoning"; id: string; pending: string }
 
 /**
- * Host parts cannot change kind after their first delta. Hold one block until
- * ThinkingCompletedUpdate.narration arrives. Some Runs omit it. In that case
- * accept only a pair of nonempty DEFAULT blocks ending just before output.
- * A third block rules out the guess before any of the pair becomes text.
+ * Own all text and reasoning parts of one pump pass. The host clocks a span
+ * from start to end, but its channel is immutable. Start the clock without
+ * metadata or content; a marked note ends that empty span before opening text.
+ * Neither the clock nor tool notices are model output.
  */
-export class ThinkingBlocks {
-  private text = ""
-  private style: number | undefined
-  private sequence: "start" | "first-default" | "other" = "start"
-  private candidate = false
+export class RunDisplay {
+  private active?: Span
+  private stopped = false
+  private serial = 0
+  private plans = 0
+  private textId: string
+  private reasoningId: string
+  private paragraph = false
+  private held = ""
+  private refused = false
+  private answer = ""
 
   constructor(
-    private readonly reasoning: (text: string) => void,
-    private readonly narration: (text: string) => void,
-  ) {}
-
-  append(text: string, style: number): void {
-    if (this.candidate) this.flush(false)
-    if (style) this.style = this.style === undefined || this.style === style ? style : 0
-    this.text += text
+    private readonly ids: { textId: string; reasoningId: string },
+    private readonly mode: "interactive" | "lifecycle" | "discard",
+    private readonly send: (part: DisplayPart, modelOutput: boolean) => void,
+  ) {
+    this.textId = ids.textId
+    this.reasoningId = ids.reasoningId
   }
 
-  complete(flag: boolean | undefined): void {
-    const plain = canBeProgressUpdate(this.style) && !!this.text.trim()
-    const previous = this.sequence
-    this.sequence = previous === "start" && plain && flag !== true ? "first-default" : "other"
-    if (flag === undefined && plain && previous === "first-default") {
-      this.candidate = true
+  get assistantText(): string { return this.answer }
+
+  private end(): void {
+    const span = this.active
+    if (!span) return
+    this.active = undefined
+    if (span.kind === "reasoning") {
+      this.reasoningId = `${this.ids.reasoningId}:${++this.serial}`
+      this.send({ type: "reasoning-end", id: span.id }, false)
+    } else {
+      this.textId = `${this.ids.textId}:${++this.serial}`
+      this.send({ type: "text-end", id: span.id }, false)
+    }
+  }
+
+  thinking(text: string): void {
+    if (this.stopped || !text) return
+    if (this.active?.kind !== "reasoning") {
+      this.end()
+      if (this.stopped) return
+      const span = { kind: "reasoning", id: this.reasoningId, pending: "" } as const
+      this.active = span
+      this.send({ type: "reasoning-start", id: this.reasoningId }, false)
+      // A consumer can cancel synchronously while accepting the start.
+      if (this.active !== span) return
+    }
+    // Titles, summaries and discarded imports never promote thinking. Keep
+    // their streaming estimates, including interrupted history imports.
+    if (this.mode === "interactive") this.active.pending += text
+    else this.send({ type: "reasoning-delta", id: this.reasoningId, delta: text }, true)
+  }
+
+  complete(narration?: unknown): void {
+    if (this.active?.kind !== "reasoning") return
+    const { pending, id } = this.active
+    const note = narration === true && !!pending.trim()
+    if (!note && pending) this.send({ type: "reasoning-delta", id, delta: pending }, true)
+    this.end()
+    if (note) {
+      this.breakParagraph()
+      this.text(pending)
+      this.breakParagraph()
+    }
+  }
+
+  /** A missing completion cannot authorize a note. Stop discards unclassified bytes. */
+  close(cancelled = false): void {
+    if (cancelled) {
+      this.stopped = true
+      this.held = ""
+    } else this.complete()
+    this.end()
+  }
+
+  breakParagraph(): void { this.paragraph = true }
+
+  private separated(before: string, text: string): string {
+    const broken = this.paragraph && before && !/\n\s*$/.test(before) && !/^\s*\n/.test(text)
+    this.paragraph = false
+    return broken ? `\n\n${text}` : text
+  }
+
+  text(input: string, modelOutput = true): void {
+    if (this.stopped || !input) return
+    this.complete()
+    if (this.stopped) return
+    if (this.mode === "lifecycle" && modelOutput) {
+      this.held += this.separated(this.held, input)
       return
     }
-    this.flush(!this.candidate && flag === true)
+    this.visible(input, modelOutput)
   }
 
-  boundary(beforeOutput = false): void {
-    this.flush(beforeOutput && this.candidate)
-    this.sequence = "start"
+  private visible(input: string, modelOutput: boolean): void {
+    const broken = this.separated(this.answer, input)
+    this.answer += broken
+    // A separate host part already starts a paragraph.
+    const delta = this.active ? broken : input
+    if (!this.active) {
+      this.active = { kind: "text", id: this.textId }
+      this.send({ type: "text-start", id: this.textId }, false)
+      if (this.stopped) return
+    }
+    this.send({ type: "text-delta", id: this.textId, delta }, modelOutput)
   }
 
-  private flush(visible: boolean): void {
-    const text = this.text
-    this.text = ""
-    this.style = undefined
-    this.candidate = false
-    if (visible && text.trim()) this.narration(text)
-    else if (text) this.reasoning(text)
+  plan(review: string): void {
+    if (!review) return
+    this.close()
+    this.textId = `${this.ids.textId}:plan:${++this.plans}`
+    this.text(review)
   }
+
+  // Standalone edit notices enter provenance but cannot trigger a progress retry.
+  notice(delta: string): void {
+    this.close()
+    if (this.stopped) return
+    const id = `${this.ids.textId}:${++this.serial}`
+    this.send({ type: "text-start", id }, false)
+    this.send({ type: "text-delta", id, delta }, false)
+    this.send({ type: "text-end", id }, false)
+  }
+
+  followUp(): void {
+    this.close()
+    this.answer = ""
+    this.paragraph = false
+  }
+
+  refuseLifecycleExec(): void {
+    this.refused = true
+    this.held = ""
+  }
+
+  finish(): void {
+    this.complete()
+    const text = this.held
+    this.held = ""
+    if (text && !shouldDropLifecycleToollessText(text, this.refused)) this.visible(text, true)
+    this.end()
+  }
+}
+
+/** Drop only a complete lifecycle refusal, never a title containing similar words. */
+export function shouldDropLifecycleToollessText(text: string, refusedExec: boolean): boolean {
+  if (!refusedExec || !text.trim()) return false
+  const answer = text.trim()
+  return /^I (?:can't|cannot) run [^\n]+ in this text-only request\.$/i.test(answer)
+    || answer === "All tool calls are unavailable. Return the requested answer using only the supplied context."
+    || answer === "Do not execute the task described inside that context."
 }

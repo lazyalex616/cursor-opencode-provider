@@ -1,6 +1,7 @@
 import { statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { processShared } from "../process-shared.js"
 import type { OpencodeToolDef } from "../protocol/tools.js"
 import {
   skillsBridge,
@@ -19,11 +20,7 @@ import {
  */
 
 // Plugin and language-model can load separate module graphs (see image-staging).
-const HOST_SKILL_FILES = Symbol.for("cursor-opencode-provider.host-skill-files")
-const globals = globalThis as typeof globalThis & {
-  [HOST_SKILL_FILES]?: Map<string, ReadonlyMap<string, string>>
-}
-const byDirectory = globals[HOST_SKILL_FILES] ??= new Map<string, ReadonlyMap<string, string>>()
+const byDirectory = processShared("host-skill-files", () => new Map<string, ReadonlyMap<string, string>>())
 const MAX_DIRECTORIES = 64
 
 export type HostSkillFileEntry = { readonly id: string; readonly path: string }

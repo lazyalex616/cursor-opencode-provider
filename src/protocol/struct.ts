@@ -132,7 +132,7 @@ function readBoundedVarint(
  * returns `undefined` instead of a partial result: callers must fail closed when
  * deciding whether replay is safe.
  */
-export function readAllFieldsStrict(bytes: Uint8Array): StrictRawField[] | undefined {
+export function readAllFieldsStrict(bytes: Uint8Array, diagnosticTags?: number[]): StrictRawField[] | undefined {
   let offset = 0
   const fields: StrictRawField[] = []
 
@@ -143,6 +143,9 @@ export function readAllFieldsStrict(bytes: Uint8Array): StrictRawField[] | undef
 
     const fieldNumber = Number(tag.value >> 3n)
     const wireType = Number(tag.value & 7n)
+    // Diagnostics may report an observed tag even when its value is cut off.
+    // The strict result still requires the entire message to validate.
+    diagnosticTags?.push(fieldNumber)
     if (fieldNumber === 0 || fieldNumber > MAX_PROTOBUF_FIELD_NUMBER) return undefined
 
     if (wireType === 0) {
@@ -183,6 +186,14 @@ export function readAllFieldsStrict(bytes: Uint8Array): StrictRawField[] | undef
   }
 
   return fields
+}
+
+/** Return the original length-delimited bytes, including unknown inner fields. */
+export function submessageBytes(bytes: Uint8Array, field: number, occurrence: "first" | "last"): Uint8Array | undefined {
+  const fields = readAllFieldsStrict(bytes)
+  if (!fields) return
+  const matches = (item: StrictRawField) => item.fn === field && item.wt === 2
+  return (occurrence === "first" ? fields.find(matches) : fields.reverse().find(matches))?.bytes
 }
 
 function decodeStructBytes(b: Uint8Array): Record<string, unknown> {

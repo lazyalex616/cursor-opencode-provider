@@ -6,8 +6,8 @@ import {
   restoreTurnToolCatalog,
   resolveTurnConversationReset,
   resolveTurnToolState,
-  shouldDropLifecycleToollessText,
 } from "../src/language-model.js"
+import { shouldDropLifecycleToollessText } from "../src/narration.js"
 import {
   bindConversationId,
   resetConversationBindingsForTests,

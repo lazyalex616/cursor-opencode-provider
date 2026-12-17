@@ -866,7 +866,7 @@ describe("parseExecServerMessage", () => {
     expect(result!.toolName).toBe("write")
     expect(result!.args).toEqual({ filePath: "/out.txt", content: "hello" })
     expect(result!.resultField).toBe("write_result")
-    expect(result!.resultMetadata).toEqual({ path: "/out.txt" })
+    expect(result!.resultMetadata).toEqual({ path: "/out.txt", writtenBytes: 5, writtenLines: 1 })
   })
 
   it("parses pi_write_args as OpenCode write + pi_write_result", () => {
@@ -877,7 +877,7 @@ describe("parseExecServerMessage", () => {
     expect(result!.toolName).toBe("write")
     expect(result!.args).toEqual({ filePath: "/out.txt", content: "hello pi" })
     expect(result!.resultField).toBe("pi_write_result")
-    expect(result!.resultMetadata).toEqual({ path: "/out.txt" })
+    expect(result!.resultMetadata).toEqual({ path: "/out.txt", writtenBytes: 8, writtenLines: 1 })
   })
 
   it("decodes canonical field #28 and maps it to OpenCode task", () => {
@@ -3591,23 +3591,22 @@ describe("exec safety net (unmapped variants)", () => {
       .flatMap((server: { tools: Array<{ description: string; provider_identifier: string; tool_name: string; input_schema: Uint8Array }> }) => server.tools)
     expect(definitions).toHaveLength(descriptors.length)
     expect(definitions.map((definition, index) => {
-      // Cursor's search result truncates descriptions: identity must survive.
-      const identity = JSON.parse(definition.description.slice(0, 170).match(/\{[^\n]+?\}/)![0])
-      const envelope = `Complete outer envelope: ${JSON.stringify({
-        namespace: definition.provider_identifier, toolName: definition.tool_name, arguments: {},
-      })}`
+      // The truncated search hit must contain both the callable envelope and
+      // the tool's own purpose, without a second copy of the identity.
+      const preview = definition.description.slice(0, 200)
+      const envelope = JSON.parse(preview.slice(0, 170).match(/^CallDynamicTool (.+)\n/)![1]!)
+      expect(preview).toContain(String(descriptors[index]!.description))
+      expect(definition.description.match(/"namespace":/g)).toHaveLength(1)
       return {
         index,
-        identity,
-        catalog: identity,
-        envelope: definition.description.includes(envelope),
+        identity: { namespace: envelope.namespace, toolName: envelope.toolName },
+        envelope,
         schema: Buffer.from(definition.input_schema).equals(Buffer.from(descriptors[index]!.input_schema as Uint8Array)),
       }
     })).toEqual(definitions.map((definition, index) => ({
       index,
       identity: { namespace: definition.provider_identifier, toolName: definition.tool_name },
-      catalog: { namespace: descriptors[index]!.provider_identifier, toolName: descriptors[index]!.tool_name },
-      envelope: true,
+      envelope: { namespace: descriptors[index]!.provider_identifier, toolName: descriptors[index]!.tool_name, arguments: {} },
       schema: true,
     })))
     expect(definitions.map((definition) => definition.tool_name)).toContain(CUSTOM_WEBSEARCH_TOOL)
@@ -3704,6 +3703,18 @@ describe("isUriReadTarget", () => {
     ]) {
       expect(isUriReadTarget(target), target).toBe(false)
     }
+  })
+
+  it("keeps each workspace's path spelling and never walks above a drive or share", () => {
+    expect(resolveReadTargetPath("../src/a.ts", "D:/my project/docs")).toBe("D:/my project/src/a.ts")
+    expect(resolveReadTargetPath("../../a.ts", "D:/docs")).toBe("D:/a.ts")
+    expect(resolveReadTargetPath("src/a.ts", "D:\\my project")).toBe("D:\\my project\\src\\a.ts")
+    expect(resolveReadTargetPath("../../a.ts", "\\\\server\\share\\docs")).toBe("\\\\server\\share\\a.ts")
+    expect(resolveReadTargetPath("../src/", "/work/docs")).toBe("/work/src/")
+    const result = buildTypedExecResult("grep_result", "src/a.ts", undefined, "grep", undefined, undefined, "D:/my project")
+    expect(result).toMatchObject({ success: { workspace_results: {
+      "D:/my project": { files: { files: ["D:/my project/src/a.ts"] } },
+    } } })
   })
 
   it("does not prefix a Windows read target with the workspace", () => {

@@ -7,7 +7,8 @@ import type { CursorImageInput } from "../image-input.js"
 import { encodeJsonAsValue, decodeStructEntriesToJson, readAllFields } from "./struct.js"
 import { buildEnv } from "../context/env.js"
 import { ensureOpencodeProjectDir } from "../context/paths.js"
-import { trace, traceRequestContextPaths } from "../debug.js"
+import { errorMessage, trace, traceRequestContextPaths } from "../debug.js"
+import { deleteArgs } from "../shell-args.js"
 import {
   cursorExecVariantByRequestName,
   FORCE_BACKGROUND_STATUS_ERROR,
@@ -27,6 +28,7 @@ import {
 } from "../shell-timeout.js"
 import { normalizeOpencodeQuestionArgs } from "./ask-question.js"
 import { normalizeOpencodeTodoArgs } from "../todo-store.js"
+import { textWriteSuccess, writtenTextMetadata } from "../write-receipts.js"
 
 // Exec variant field number whose reply is the server-initiated request_context
 // probe (ExecServerMessage #10 → ExecClientMessage #10). request/result share a
@@ -535,6 +537,9 @@ const CURSOR_INTERNAL_KEYS = new Set([
   // WriteArgs #4. A request for WriteSuccess.file_content_after_write, which we
   // do not populate; harmless to omit, but it is not tool input.
   "return_file_content_after_write",
+  // WriteArgs #1001: which Cursor tool the write belongs to, evidence only.
+  "part_of_another_tool_call",
+  "partOfAnotherToolCall",
   "ignore",
 ])
 // WriteArgs #5/#6 are deliberately NOT internal: `file_bytes` carries the file
@@ -834,11 +839,28 @@ const MAX_EDIT_SOURCE_BYTES = 50 * 1024 * 1024
  */
 export type CursorEditReadAnswer = "empty" | "host-complete" | "external" | "host"
 
+// Windows may report ENOENT for `file.txt/child` where POSIX reports ENOTDIR.
+// Only a missing target below a directory can be treated as a new, empty file.
+function missingEditTarget(target: string, error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") return false
+  if (process.platform !== "win32") return true
+  try {
+    let parent = path.dirname(target)
+    while (parent !== target) {
+      const stat = fs.statSync(parent, { throwIfNoEntry: false })
+      if (stat) return stat.isDirectory()
+      target = parent
+      parent = path.dirname(target)
+    }
+  } catch { /* Unknown parent: let the host handle the read. */ }
+  return false
+}
+
 export function cursorEditReadAnswer(absolutePath: string, workspaceRoot: string): CursorEditReadAnswer {
   try {
     fs.lstatSync(absolutePath)
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "empty" : "host"
+    return missingEditTarget(absolutePath, error) ? "empty" : "host"
   }
   // Do not bypass OpenCode's external-directory permission boundary.
   let relative: string
@@ -961,7 +983,7 @@ export function buildTaskAttachmentReadMessages(
       ? { file_not_found: { path: sourcePath } }
       : undefined
     return buildReadRejectionMessages(execId, rejected ?? {
-      error: { path: resultPath, error: error instanceof Error ? error.message : String(error) },
+      error: { path: resultPath, error: errorMessage(error) },
     })
   }
   return [
@@ -1117,7 +1139,7 @@ export function hostToolForCursorEdit(
     if (patchTool === "patch" && /\r(?:\n|$)/.test(fs.readFileSync(absolute, "utf8"))) return undefined
     return patchTool
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
+    if (!missingEditTarget(absolute, error)) return undefined
     return catalog.has("write") ? "write" : patchTool
   }
 }
@@ -1258,7 +1280,7 @@ function preserveDirectPatchLineEndings(parsed: ParsedExecRequest, workspaceRoot
     parsed.args.patchText = lines.join("\n")
   } catch (error) {
     parsed.args = {}
-    parsed.localError = `Cursor ${parsed.toolName} request cannot preserve file contents: ${error instanceof Error ? error.message : String(error)}.`
+    parsed.localError = `Cursor ${parsed.toolName} request cannot preserve file contents: ${errorMessage(error)}.`
   }
 }
 
@@ -1377,7 +1399,7 @@ export function remapEditToolsForCatalog(
       patchText = buildUpdateFilePatch(filePath, plan.chunks, patchTool)
     }
   } catch (error) {
-    refuse(error instanceof Error ? error.message : String(error))
+    refuse(errorMessage(error))
     return
   }
 
@@ -1481,6 +1503,7 @@ export function rejectPartialReadMutation(parsed: ParsedExecRequest): void {
 export function parseExecServerMessage(
   msg: Record<string, unknown>,
   dialect: HostToolDialect = OPENCODE_1_TOOL_DIALECT,
+  lookup?: (server: string, name: string) => string | undefined,
 ): ParsedExecRequest | undefined {
   const id = msg.id as number | undefined
   if (id === undefined) return undefined
@@ -1582,7 +1605,7 @@ export function parseExecServerMessage(
     // decode the argument map back into JSON for opencode to execute.
     const m = (msg.mcp_args as Record<string, unknown>) ?? {}
     const rawArgs = decodeMcpArgs(m.args)
-    const mapped = mapCursorArgsToOpencode(mcpRealToolName(m), rawArgs, "mcp_args", dialect)
+    const mapped = mapCursorArgsToOpencode(mcpRealToolName(m, "opencode", lookup), rawArgs, "mcp_args", dialect)
     return {
       id,
       execId,
@@ -1661,6 +1684,10 @@ export function parseExecServerMessage(
       mapped.args.timeout = resultMetadata.timeout_ms
     }
   }
+  // A text write's receipt reports its content's size, never the host's message.
+  const writtenText = mapped.toolName === "write" && !mapped.binaryBytes && typeof mapped.args.content === "string"
+    ? writtenTextMetadata(mapped.args.content)
+    : undefined
   const enrichedMetadata = resultMetadata
     ? {
         ...resultMetadata,
@@ -1671,13 +1698,14 @@ export function parseExecServerMessage(
               path: str(rawArgs.path) ?? str(rawArgs.file_path) ?? "",
             }
           : {}),
+        ...writtenText,
       }
     : mapped.binaryBytes
       ? {
           binaryWriteBytes: mapped.binaryBytes,
           path: str(rawArgs.path) ?? str(rawArgs.file_path) ?? "",
         }
-      : undefined
+      : writtenText
   return {
     id,
     execId,
@@ -1749,15 +1777,13 @@ export function mapCursorArgsToOpencode(
   // as any other bash tool call.
   if (execVariant === "delete_args") {
     const target = str(cleaned.path) ?? str(cleaned.filePath)
-    return mapCursorArgsToOpencode(dialect.shellTool, {
-      command: target ? `rm -f -- ${shellQuote(target)}` : "true",
-    }, undefined, dialect)
+    return mapCursorArgsToOpencode(dialect.shellTool, deleteArgs(target), undefined, dialect)
   }
 
   switch (toolName) {
     case "read": {
       const args: Record<string, unknown> = {}
-      const filePath = str(cleaned.filePath) ?? str(cleaned.path) ?? str(cleaned.file_path)
+      const filePath = opencodePathArg(cleaned)
       assignHostFilePath(args, filePath, dialect)
       // Cursor often sends offset=0/limit=0 as protobuf defaults. OpenCode's
       // read treats limit=0 as "read zero lines" (empty content) — omit zeros.
@@ -1770,7 +1796,7 @@ export function mapCursorArgsToOpencode(
     }
     case "write": {
       const args: Record<string, unknown> = {}
-      const filePath = str(cleaned.filePath) ?? str(cleaned.path) ?? str(cleaned.file_path)
+      const filePath = opencodePathArg(cleaned)
       assignHostFilePath(args, filePath, dialect)
       // Cursor's LocalWriteExecutor prefers `file_bytes` whenever it is
       // non-empty and only falls back to `file_text`; mirror that order so a
@@ -1806,7 +1832,7 @@ export function mapCursorArgsToOpencode(
         return { toolName: "edit", args }
       }
       const args: Record<string, unknown> = {}
-      const filePath = str(cleaned.filePath) ?? str(cleaned.path) ?? str(cleaned.file_path)
+      const filePath = opencodePathArg(cleaned)
       assignHostFilePath(args, filePath, dialect)
       const oldString = stringValue(cleaned.oldString) ?? stringValue(cleaned.old_string)
       if (oldString !== undefined) args.oldString = oldString
@@ -2003,10 +2029,6 @@ export function preferCorrelatedTaskDescription(
   parsed.args.description = trimmed
 }
 
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`
-}
-
 /**
  * Map Cursor McpArgs back to the OpenCode tool id.
  * Prefers provider_identifier + bare tool_name (github + create_pull_request
@@ -2015,13 +2037,17 @@ function shellQuote(s: string): string {
 export function mcpRealToolName(
   mcpArgs: Record<string, unknown>,
   defaultServer = "opencode",
+  lookup?: (server: string, name: string) => string | undefined,
 ): string {
   const toolName = typeof mcpArgs.tool_name === "string" ? mcpArgs.tool_name : undefined
   const provider =
     typeof mcpArgs.provider_identifier === "string" ? mcpArgs.provider_identifier : undefined
 
   if (toolName) {
+    const exact = provider && lookup?.(provider, toolName)
+    if (exact) return exact
     if (provider && provider !== defaultServer) {
+      if (mcpArgs.name === `${provider}-${toolName}`) return `${provider}_${toolName}`
       // Already a full OpenCode id (legacy ads or model echo).
       if (toolName.startsWith(`${provider}_`)) return toolName
       return `${provider}_${toolName}`
@@ -2104,9 +2130,7 @@ export function isUriReadTarget(requested: string): boolean {
  */
 export function resolveReadTargetPath(requested: string, workspaceRoot: string): string {
   const expanded = untildify(requested)
-  if (isAbsoluteToolPath(expanded)) {
-    return isForeignAbsoluteToolPath(expanded) ? expanded : path.resolve(expanded)
-  }
+  if (isAbsoluteToolPath(expanded)) return joinResolvedToolPath(expanded)
   if (workspaceRoot) return joinToolPath(workspaceRoot, expanded)
   return path.resolve(expanded)
 }
@@ -2794,23 +2818,13 @@ function isAbsoluteToolPath(filePath: string): boolean {
     || filePath.startsWith("\\\\")
 }
 
-/** Windows drive or UNC path that `path.isAbsolute` rejects on this host. */
-function isForeignAbsoluteToolPath(filePath: string): boolean {
-  return isAbsoluteToolPath(filePath) && !path.isAbsolute(filePath)
-}
-
-/** Separator already used by a drive or UNC path. Host paths keep `path.sep`. */
+/** Keep the style the host used for the root, including C:/ on Windows. */
 function toolPathSeparator(filePath: string): string {
-  if (path.isAbsolute(filePath)) return path.sep
-  if (filePath.startsWith("\\\\") || (filePath.includes("\\") && !filePath.includes("/"))) return "\\"
-  return "/"
+  if (filePath.startsWith("/") || /^[A-Za-z]:\//.test(filePath)) return "/"
+  if (filePath.startsWith("\\\\") || /^[A-Za-z]:\\/.test(filePath)) return "\\"
+  return path.sep
 }
 
-/**
- * Join `relative` onto `root`. Node's `path.resolve` treats `C:/…` and
- * `\\server\…` as relative on posix and prefixes the process cwd. Keep those
- * roots intact, including `..`, and still use `path.resolve` for host paths.
- */
 function joinToolPath(root: string, relative: string): string {
   // `path.resolve` drops a trailing separator. Glob and find use that separator
   // to tell a directory from a file; putting it back keeps the marker.
@@ -2820,36 +2834,18 @@ function joinToolPath(root: string, relative: string): string {
   return `${joined}${toolPathSeparator(joined)}`
 }
 
-function joinResolvedToolPath(root: string, relative: string): string {
-  if (!isForeignAbsoluteToolPath(root)) return path.resolve(root, relative)
-  const sep = toolPathSeparator(root)
-  const base = splitForeignAbsolute(root, sep)
-  const parts = [...base.segments]
-  for (const part of relative.split(/[\\/]+/)) {
-    if (!part || part === ".") continue
-    if (part === "..") {
-      if (parts.length > base.frozen) parts.pop()
-      continue
-    }
-    parts.push(part)
+/** Resolve according to the supplied workspace, not the daemon's current
+ * drive. A search result is keyed by that workspace, including its spelling. */
+function joinResolvedToolPath(root: string, relative = ""): string {
+  if (/^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\")) {
+    if (!relative && !path.isAbsolute(root)) return root
+    const resolved = path.win32.resolve(root, relative)
+    return toolPathSeparator(root) === "/" ? resolved.replaceAll("\\", "/") : resolved
   }
-  return parts.length === 0 ? base.prefix : `${base.prefix}${parts.join(sep)}`
-}
-
-function splitForeignAbsolute(
-  filePath: string,
-  sep: string,
-): { prefix: string; segments: string[]; frozen: number } {
-  if (filePath.startsWith("\\\\")) {
-    const segments = filePath.slice(2).split(/[\\/]+/).filter(Boolean)
-    return { prefix: "\\\\", segments, frozen: Math.min(2, segments.length) }
+  if (process.platform === "win32" && root.startsWith("/") && !root.startsWith("//")) {
+    return path.posix.resolve(root.replaceAll("\\", "/"), relative.replaceAll("\\", "/"))
   }
-  const rest = filePath.slice(2).replace(/^[\\/]+/, "")
-  return {
-    prefix: `${filePath.slice(0, 2)}${sep}`,
-    segments: rest ? rest.split(/[\\/]+/).filter(Boolean) : [],
-    frozen: 0,
-  }
+  return path.resolve(root, relative)
 }
 
 function resolveListedEntry(directory: string, entry: string): string {
@@ -3282,10 +3278,7 @@ export function buildTypedExecResult(
   // Prefer the session workspace; never advertise the host process cwd (daemon
   // often starts in $HOME) as the path Cursor shows the model for glob/ls.
   const trimmedRoot = typeof workspaceRoot === "string" ? workspaceRoot.trim() : ""
-  // A posix process must not turn `C:/…` or `\\server\…` into `<cwd>/C:/…`.
-  const resultRoot = trimmedRoot
-    ? (isForeignAbsoluteToolPath(trimmedRoot) ? trimmedRoot : path.resolve(trimmedRoot))
-    : undefined
+  const resultRoot = trimmedRoot ? joinResolvedToolPath(trimmedRoot) : undefined
   switch (resultField) {
     case "read_result": {
       const parsedFile = parseOpenCode2FileRead(output, resultMetadata)
@@ -3336,10 +3329,7 @@ export function buildTypedExecResult(
       // `truncated` alone is not enough: it is set here, and models still assert
       // the partial content is the whole file. Cursor's own executor puts the
       // limit marker in the output text for the same reason, so append one.
-      const notices = [
-        readTruncationNotice(output, resultMetadata),
-        readLongLineTruncationNotice(output),
-      ].filter((notice): notice is string => !!notice)
+      const notices = readNotices(output, resultMetadata)
       return {
         success: {
           path: listing?.directory || readPath,
@@ -3410,11 +3400,12 @@ export function buildTypedExecResult(
       const remappedPath = str(resultMetadata?.path)
       if (error) return { error: { path: remappedPath ?? "", error } }
       return {
-        success: {
+        success: textWriteSuccess({
           path: remappedPath ?? extractPathTag(output) ?? "",
-          lines_created: countLines(output),
-          file_size: output.length,
-        },
+          workspaceRoot: trimmedRoot || undefined,
+          writtenBytes: resultMetadata?.writtenBytes,
+          writtenLines: resultMetadata?.writtenLines,
+        }),
       }
     }
     case "pi_write_result":
@@ -3588,10 +3579,7 @@ export function buildTypedExecResult(
       }
       // Carry the truncation notice as its own content item: the file content
       // item stays byte-exact, so it can still never be echoed into a write.
-      const notices = [
-        readTruncationNotice(output, resultMetadata),
-        readLongLineTruncationNotice(output),
-      ].filter((notice): notice is string => !!notice)
+      const notices = readNotices(output, resultMetadata)
       return {
         success: {
           content: [
@@ -3805,6 +3793,11 @@ function readTruncationSummary(
     capped: meta.outputCapped === true,
     ...(meta.totalLines !== undefined ? { totalLines: meta.totalLines } : {}),
   }
+}
+
+function readNotices(output: string, metadata?: Record<string, unknown>): string[] {
+  return [readTruncationNotice(output, metadata), readLongLineTruncationNotice(output)]
+    .filter((notice): notice is string => !!notice)
 }
 
 /**
@@ -4072,6 +4065,16 @@ export function buildRequestContextResult(
   })
 }
 
+/** Preserve parameter prose verbatim. Collapse only repeated, identical
+ * paragraphs and our own repeated example. A long identity follows the purpose. */
+function discoveryDescription(server: string, toolName: string, text: string): string {
+  const example = `CallDynamicTool ${JSON.stringify({ namespace: server, toolName, arguments: {} })}`
+  const paragraphs = text.trim().replaceAll(`${example}\n`, "").split(/\r?\n\s*\r?\n/)
+  const body = paragraphs.filter((p, index) => !index || p !== paragraphs[index - 1]).join("\n\n")
+  if (!body) return example
+  return example.length > 128 ? `${body}\n${example}` : `${example}\n${body}`
+}
+
 /**
  * Answer Cursor's exec #36 MCP-state probe from the session's live tool
  * descriptors: `toolsToDescriptors` output for the advertised catalog (after
@@ -4105,14 +4108,7 @@ export function buildMcpStateResult(
     }
     list.push({
       name: stringValue(tool.name) ?? `${server}-${toolName}`,
-      // GetDynamicTools exposes the inner schema without the outer call identity.
-      // Keep the exact identity in the definition, including truncated searches.
-      description: `CallDynamicTool identity: ${JSON.stringify({ namespace: server, toolName })}. `
-        + `Complete outer envelope: ${JSON.stringify({ namespace: server, toolName, arguments: {} })}. `
-        + "Replace arguments with this inputSchema's object; keep both identity fields outside it. "
-        + "Write namespace and toolName FIRST, then arguments containing this inputSchema's object. "
-        + "All three outer fields are required on every invocation.\n\n"
-        + (stringValue(tool.description) ?? ""),
+      description: discoveryDescription(server, toolName, stringValue(tool.description) ?? ""),
       input_schema: tool.input_schema,
       provider_identifier: server,
       tool_name: toolName,

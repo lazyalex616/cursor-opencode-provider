@@ -51,7 +51,7 @@ export function offlineDelayMs(attempt: number, random = Math.random()): number 
  */
 export async function waitOffline(wait: OfflineWait, failure: CursorProviderError, signal?: AbortSignal): Promise<void> {
   const now = testClock?.now ?? Date.now
-  const sleep = testClock?.sleep ?? defaultSleep
+  const sleep = testClock?.sleep ?? retrySleep
   const windowMs = testClock?.windowMs ?? OFFLINE_RETRY_WINDOW_MS
   // Each call follows one failed attempt. A wait that exhausts the window
   // never opens another Run, so it must not count that unmade attempt.
@@ -70,7 +70,7 @@ function offlineWindowError(failure: CursorProviderError, wait: OfflineWait, win
 }
 
 // Not unref'd: a turn waiting for the network must keep the process alive.
-function defaultSleep(delayMs: number, signal?: AbortSignal): Promise<void> {
+export function retrySleep(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new CursorLocalCancellationError("Cursor retry cancelled"))
   return new Promise((resolve, reject) => {
     const timer = setTimeout(finish, delayMs)

@@ -26,6 +26,7 @@
  * output. The host's one-token display minimum can also exceed the remainder.
  */
 import type { LanguageModelV3Usage } from "@ai-sdk/provider"
+import { processShared } from "./process-shared.js"
 import { costForPrompt, getCursorModelCost, hasCursorFastPricing, type OpenCodeModelCost } from "./pricing.js"
 import { buildLanguageModelV3UsageFromCounters, type CursorUsageCounters } from "./usage.js"
 
@@ -364,11 +365,7 @@ export class BillingLedger {
 // Plugin and SDK loaders can evaluate separate copies of this package in one
 // process. Share plain ledger data, rather than a class instance owned by one
 // module graph, so session balances survive those loader transitions.
-const BILLING_ENTRIES = Symbol.for("cursor-opencode-provider.billing-ledger.v4")
-const processState = globalThis as typeof globalThis & {
-  [BILLING_ENTRIES]?: Map<string, LedgerEntry>
-}
-const sharedEntries = processState[BILLING_ENTRIES] ??= new Map<string, LedgerEntry>()
+const sharedEntries = processShared("billing-ledger.v4", () => new Map<string, LedgerEntry>())
 export const billingLedger = new BillingLedger(sharedEntries)
 
 /** The catalog cost entry for this Run's model, if Cursor publishes one. */

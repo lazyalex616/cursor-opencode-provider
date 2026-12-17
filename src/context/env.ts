@@ -1,7 +1,7 @@
 import { statSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
-import { trace } from "../debug.js"
+import { errorMessage, trace } from "../debug.js"
 import { ensureOpencodeProjectDir } from "./paths.js"
 import { maintainRuntimeFiles, runtimeLayout } from "../runtime-files.js"
 
@@ -40,7 +40,7 @@ export function buildEnv(workspaceRoot: string): Record<string, unknown> {
     terminalsFolder = layout.terminals
     maintainRuntimeFiles(layout)
   } catch (error) {
-    trace(`runtime folders unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    trace(`runtime folders unavailable: ${errorMessage(error)}`)
   }
   const transcriptsFolder = agentTranscriptsFolder(cwd)
   // process_working_directory must match the workspace, not the host process

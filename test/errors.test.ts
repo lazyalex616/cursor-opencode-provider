@@ -343,6 +343,25 @@ describe("Cursor provider errors", () => {
     })))
   })
 
+  it("preserves the same diagnostics without inheriting a retry verdict", () => {
+    const details = {
+      statusCode: 503, grpcStatus: 14, rstCode: 2, code: "unavailable", cursorError: 41, retryAfterMs: 1500,
+    }
+    const cause = new CursorTransportError("Interrupted", {
+      ...details, transient: true, replaySafe: true, retryable: true, hostRetryable: true,
+    })
+    const allowed = hostRetryError(cause)
+    const suppressed = retrySuppressedError(cause, "after a tool call", 1, 3)
+    for (const error of [allowed, suppressed]) {
+      expect(error).toMatchObject({ ...details, transient: false, replaySafe: false })
+      expect(error.cause).toBe(cause)
+    }
+    expect(allowed.hostRetryable).toBe(true)
+    expect(allowed.retryable).toBeUndefined()
+    expect(suppressed.hostRetryable).toBeUndefined()
+    expect(suppressed.retryable).toBe(false)
+  })
+
   it("lets the host retry a turn that only showed output, as Cursor CLI resends the action", () => {
     const cause = new CursorTransportError("Cursor Run transport interrupted", {
       transient: true,

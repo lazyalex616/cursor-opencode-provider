@@ -20,8 +20,8 @@
  */
 
 import { randomUUID } from "node:crypto"
-import fs from "node:fs"
 import path from "node:path"
+import { processShared } from "./process-shared.js"
 
 export type PendingCursorImage = {
   id: string
@@ -34,6 +34,10 @@ export type PendingCursorImage = {
   /** OpenCode session that may commit this image. */
   sessionId?: string
   createdAt: number
+  /** Staging order in this process; an image's name is reserved only against images staged after it. */
+  order?: number
+  /** Nothing will read this save's receipt: its Run closed or Cursor withdrew the write. */
+  receiptReleased?: boolean
 }
 
 export type StageCursorImageInput = {
@@ -57,15 +61,79 @@ export const MAX_RETAINED_IMAGE_BYTES = 8 * MAX_STAGED_IMAGE_BYTES
 // Some hosts load the model and the image-save subpath in separate module
 // graphs. Keep the one-use handles in the process registry so both graphs see
 // the same staged bytes. The UUID handle remains the only tool input.
-const PENDING_IMAGES = Symbol.for("cursor-opencode-provider.pending-images")
-const SAVING_IMAGES = Symbol.for("cursor-opencode-provider.saving-images")
-const globals = globalThis as typeof globalThis & {
-  [PENDING_IMAGES]?: Map<string, PendingCursorImage>
-  [SAVING_IMAGES]?: Map<string, PendingCursorImage>
-}
-const pending = globals[PENDING_IMAGES] ??= new Map<string, PendingCursorImage>()
+const pending = processShared("pending-images", () => new Map<string, PendingCursorImage>())
 /** Claimed images whose save, permission wait included, has not finished; they keep their path. */
-const saving = globals[SAVING_IMAGES] ??= new Map<string, PendingCursorImage>()
+const saving = processShared("saving-images", () => new Map<string, PendingCursorImage>())
+const staged = processShared("image-staging-order.v1", () => ({ last: 0 }))
+
+/**
+ * What this provider's own saver wrote for a handle: the file it actually
+ * created and its size. Only `executeCursorImageSave` records one, so a host
+ * tool that merely shares the saver's name, or reports success in text, can
+ * never produce a success receipt.
+ */
+export type CursorImageSaveReceipt = {
+  id: string
+  path: string
+  bytes: number
+  sessionId?: string
+  savedAt: number
+}
+/** Receipts are read once, by the delivery of the save's result; stale ones go. */
+export const IMAGE_SAVE_RECEIPT_TTL_MS = STAGED_IMAGE_TTL_MS
+/**
+ * Unread receipts plus saves in progress. A save reserves its receipt's place
+ * when it is claimed, so an unread receipt is never pushed out to make room:
+ * a lost receipt would report a written file as not written.
+ */
+export const MAX_IMAGE_SAVE_RECEIPTS = 256
+const receipts = processShared("image-save-receipts", () => new Map<string, CursorImageSaveReceipt>())
+
+function dropStaleReceipts(now: number): void {
+  for (const [id, entry] of receipts) {
+    if (now - entry.savedAt > IMAGE_SAVE_RECEIPT_TTL_MS) receipts.delete(id)
+  }
+}
+
+export function recordCursorImageSaveReceipt(receipt: CursorImageSaveReceipt): void {
+  dropStaleReceipts(receipt.savedAt)
+  if (saving.get(receipt.id)?.receiptReleased) return
+  receipts.set(receipt.id, receipt)
+}
+
+/** The receipt for `id`, once, and only to the session that staged the image. */
+export function takeCursorImageSaveReceipt(
+  id: string,
+  sessionId: string | undefined,
+  now = Date.now(),
+): CursorImageSaveReceipt | undefined {
+  const receipt = receipts.get(id)
+  if (!receipt) return undefined
+  if (receipt.sessionId !== sessionId) return undefined
+  receipts.delete(id)
+  return now - receipt.savedAt > IMAGE_SAVE_RECEIPT_TTL_MS ? undefined : receipt
+}
+
+/**
+ * No one will read the receipt for `id`: the Run that would have closed, or
+ * Cursor withdrew the write. Frees its place now, or as soon as a save still
+ * running finishes. The image itself is not touched.
+ */
+export function releaseCursorImageSaveReceipt(id: string): void {
+  receipts.delete(id)
+  const image = saving.get(id) ?? pending.get(id)
+  if (image) image.receiptReleased = true
+}
+
+export class ImageSaveReceiptNoRoomError extends Error {
+  constructor() {
+    super(
+      `No room to record this save's result: ${MAX_IMAGE_SAVE_RECEIPTS} saves are running or waiting for their receipt `
+        + "to be read. Nothing was written; retry once they are delivered.",
+    )
+    this.name = "ImageSaveReceiptNoRoomError"
+  }
+}
 
 export class StagedImageTooLargeError extends Error {
   constructor(bytes: number) {
@@ -121,15 +189,22 @@ export function stageCursorImage(input: StageCursorImageInput, now = Date.now())
     data: input.data,
     sessionId: input.sessionId,
     createdAt: now,
+    order: ++staged.last,
   })
   return id
+}
+
+/** The staged image for `id` without claiming it, so a caller of the wrong session cannot burn the handle. */
+export function peekPendingCursorImage(id: string): Readonly<PendingCursorImage> | undefined {
+  return pending.get(id)
 }
 
 /**
  * Claim a staged image. Single use: a replayed or guessed id finds nothing, so
  * the commit tool cannot be driven twice or by a caller that never had a real
  * handle. The claimed image keeps its path reserved until
- * {@link finishCursorImageSave}.
+ * {@link finishCursorImageSave}, and its receipt's place is reserved with it;
+ * without such a place the image is dropped before anything is written.
  */
 export function takePendingCursorImage(
   id: string,
@@ -139,6 +214,8 @@ export function takePendingCursorImage(
   if (!image) return undefined
   pending.delete(id)
   if (now - image.createdAt > STAGED_IMAGE_TTL_MS) return undefined
+  dropStaleReceipts(now)
+  if (receipts.size + saving.size >= MAX_IMAGE_SAVE_RECEIPTS) throw new ImageSaveReceiptNoRoomError()
   saving.set(id, image)
   return image
 }
@@ -148,51 +225,41 @@ export function finishCursorImageSave(id: string): void {
   saving.delete(id)
 }
 
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && Buffer.from(a.buffer, a.byteOffset, a.length)
     .equals(Buffer.from(b.buffer, b.byteOffset, b.length))
 }
 
-/** Whether `target` is free for `data`: absent, or already holding those bytes. */
-function holdsOnlyBytes(target: string, data: Uint8Array): boolean {
+/**
+ * An image staged earlier, saved or not yet, reserves `target` for different
+ * bytes. Only earlier ones do: two images staged for one name would otherwise
+ * each step aside for the other and leave the name empty. An image without an
+ * order (staged by an older module copy) counts as earlier.
+ */
+export function reservedByOtherImage(target: string, data: Uint8Array, selfId: string): boolean {
+  const self = pending.get(selfId) ?? saving.get(selfId)
+  const selfOrder = self?.order ?? Number.POSITIVE_INFINITY
   for (const image of [...pending.values(), ...saving.values()]) {
-    if (image.path === target && !sameBytes(image.data, data)) return false
+    if (image.id === selfId || image.path !== target || sameBytes(image.data, data)) continue
+    if ((image.order ?? 0) < selfOrder) return true
   }
-  let stat: fs.Stats
-  try {
-    stat = fs.lstatSync(target)
-  } catch {
-    return true
-  }
-  // A link or directory is never overwritten through; the save refuses links.
-  if (!stat.isFile()) return false
-  if (stat.size !== data.length) return false
-  try {
-    return sameBytes(fs.readFileSync(target), data)
-  } catch {
-    return false
-  }
+  return false
 }
 
 /** Names tried beside a taken one before an image is refused rather than overwrite a file. */
-const MAX_DISTINCT_NAMES = 100
+export const MAX_DISTINCT_IMAGE_NAMES = 100
 
 /**
- * A Run's input images often share a file name (three different `cvs.png`).
- * Cursor writes each to `assets/<name>`, so the later ones would replace the
- * earlier. Keep an image whose name is taken by other bytes, on disk, staged or
- * being saved, beside it as `<name>-<hash12><ext>`, or `<name>-<hash12>-<n><ext>`
- * when that is taken too; the WriteResult reports that path.
+ * Images often share a file name (three different `cvs.png`, two generated
+ * `fox.png`). Attempt `n` of a name taken by other bytes is
+ * `<name>-<hash12><ext>`, then `<name>-<hash12>-<n><ext>`; the receipt reports
+ * whichever name the save actually created.
  */
-export function distinctInputImagePath(target: string, data: Uint8Array, hash: string): string {
-  if (holdsOnlyBytes(target, data)) return target
+export function distinctImageName(target: string, hash: string, attempt: number): string {
+  if (attempt <= 0) return target
   const extension = path.extname(target)
   const stem = `${target.slice(0, target.length - extension.length)}-${hash.slice(0, 12)}`
-  for (let n = 1; n <= MAX_DISTINCT_NAMES; n++) {
-    const candidate = `${stem}${n === 1 ? "" : `-${n}`}${extension}`
-    if (holdsOnlyBytes(candidate, data)) return candidate
-  }
-  throw new Error(`No free name for the image beside ${target}; nothing was overwritten.`)
+  return `${stem}${attempt === 1 ? "" : `-${attempt}`}${extension}`
 }
 
 /** Drop a staged image whose turn ended without committing it. */
@@ -204,8 +271,13 @@ export function discardPendingCursorImage(id: string): void {
 export function clearPendingCursorImages(): void {
   pending.clear()
   saving.clear()
+  receipts.clear()
 }
 
 export function pendingCursorImageCount(): number {
   return pending.size
+}
+
+export function imageSaveReceiptCount(): number {
+  return receipts.size
 }

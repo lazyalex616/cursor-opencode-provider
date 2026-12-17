@@ -473,6 +473,11 @@ export function isCacheFresh(cache: ModelCache, ttlMs = MODEL_CACHE_TTL_MS): boo
   return Date.now() - cache.fetchedAt < ttlMs
 }
 
+/** Empty caches still require discovery, even when recently written. */
+export function freshModelCache(cache: ModelCache | null): ModelCache | undefined {
+  return cache?.models.length && isCacheFresh(cache) ? cache : undefined
+}
+
 export function cacheFilePath(cacheDir: string): string {
   return path.join(cacheDir, MODEL_CACHE_FILE)
 }

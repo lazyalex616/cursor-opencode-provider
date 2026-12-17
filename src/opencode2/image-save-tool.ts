@@ -10,12 +10,7 @@ import type { PluginContext, ToolDraft, ToolExecutionContext } from "./types.js"
 const IMAGE_SAVE_INPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  properties: {
-    image_id: {
-      type: "string",
-      description: "Id of the pending Cursor-generated image to save",
-    },
-  },
+  properties: cursorImageSaveTool.args,
   required: ["image_id"],
 } as const
 
@@ -119,6 +114,7 @@ export function registerCursorImageSaveTool(draft: ToolDraft, ctx: PluginContext
         {
           worktree: directory,
           directory,
+          sessionID,
           ask,
         },
       ).catch(error => {

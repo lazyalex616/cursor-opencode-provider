@@ -5,8 +5,11 @@ import {
   mapCursorSubagentTypeToOpenCode,
   mcpRealToolName,
 } from "./tools.js"
-import { decodeStructEntriesToJson } from "./struct.js"
+import { decodeStructEntriesToJson, readAllFieldsStrict, submessageBytes } from "./struct.js"
 import { mapSwitchModeTarget } from "./switch-mode.js"
+import { asRecord } from "../values.js"
+import { deleteArgs } from "../shell-args.js"
+import { mapTodoStatus } from "./todo-status.js"
 
 /**
  * Cursor's interaction_update.tool_call_* carries a typed ToolCall oneof
@@ -30,14 +33,6 @@ export type BridgedOpenCodeToolCall = {
   args: Record<string, unknown>
   callId: string
   variant: string
-}
-
-const TODO_STATUS: Record<number, string> = {
-  0: "pending",
-  1: "pending",
-  2: "in_progress",
-  3: "completed",
-  4: "cancelled",
 }
 
 /**
@@ -103,10 +98,6 @@ export function isNativeDisplayToolCall(variant: string): boolean {
   return NATIVE_DISPLAY_VARIANTS.has(variant)
 }
 
-function asRecord(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
-}
-
 /** Server-side dynamic-call failures may complete without a started/exec frame. */
 export function displayMcpToolError(toolCall: Record<string, unknown> | undefined): string | undefined {
   const call = asRecord(toolCall?.mcp_tool_call)
@@ -134,16 +125,6 @@ function findToolVariant(toolCall: Record<string, unknown>): string | undefined 
     if (value && typeof value === "object") return key
   }
   return undefined
-}
-
-function mapTodoStatus(status: unknown): string {
-  if (typeof status === "string" && status.length > 0) {
-    const s = status.toLowerCase().replace(/^todo_status_/, "")
-    if (s === "unspecified") return "pending"
-    return s
-  }
-  if (typeof status === "number" && TODO_STATUS[status]) return TODO_STATUS[status]!
-  return "pending"
 }
 
 function mapTodos(raw: unknown): Array<Record<string, unknown>> {
@@ -337,6 +318,7 @@ export function parseDisplayToolCall(
   callId: string,
   toolCall: Record<string, unknown> | undefined,
   priorMirroredTodos?: ReadonlyArray<Record<string, unknown>>,
+  lookup?: (server: string, name: string) => string | undefined,
 ): DisplayToolCall | undefined {
   if (!toolCall || !callId) return undefined
   const variant = findToolVariant(toolCall)
@@ -347,7 +329,7 @@ export function parseDisplayToolCall(
   const args = unwrapArgs(payload)
 
   if (variant === "mcp_tool_call") {
-    const name = mcpRealToolName(args)
+    const name = mcpRealToolName(args, "opencode", lookup)
     let mcpArgs = asRecord(args.args) ?? {}
     if (Array.isArray(args.args)) {
       mcpArgs = decodeStructEntriesToJson(args.args as Uint8Array[])
@@ -532,7 +514,7 @@ export function parseDisplayToolCall(
       callId,
       variant,
       preferredToolName: "bash",
-      args: path ? { command: `rm -f -- ${shellQuote(path)}` } : { command: "true" },
+      args: deleteArgs(path),
     }
   }
 
@@ -543,10 +525,6 @@ export function parseDisplayToolCall(
     preferredToolName: preferred,
     args,
   }
-}
-
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`
 }
 
 /**
@@ -629,62 +607,25 @@ function openCodeSubagentType(raw: unknown): string | undefined {
   return undefined
 }
 
+export function advertisedToolName(d: Record<string, unknown>): string | undefined {
+  const name = typeof d.tool_name === "string" ? d.tool_name : undefined
+  const provider = typeof d.provider_identifier === "string" ? d.provider_identifier : "opencode"
+  if (!name) return
+  return provider && provider !== "opencode" ? `${provider}_${name}` : name
+}
+
 /** Advertised OpenCode tool ids from Cursor McpToolDefinition descriptors. */
 export function advertisedToolNamesFromDescriptors(
   descriptors: Array<Record<string, unknown>>,
 ): string[] {
-  const out: string[] = []
-  for (const d of descriptors) {
-    const toolName = typeof d.tool_name === "string" ? d.tool_name : undefined
-    const provider = typeof d.provider_identifier === "string" ? d.provider_identifier : "opencode"
-    if (!toolName) continue
-    if (provider && provider !== "opencode") out.push(`${provider}_${toolName}`)
-    else out.push(toolName)
-  }
-  return out
+  return descriptors.map(advertisedToolName).filter((name): name is string => !!name)
 }
 
 
 /** Walk a protobuf message and return top-level field numbers present. */
 export function listProtobufFieldNumbers(buf: Uint8Array): number[] {
   const fields: number[] = []
-  let i = 0
-  while (i < buf.length) {
-    let key = 0
-    let shift = 0
-    while (i < buf.length) {
-      const byte = buf[i++]!
-      key |= (byte & 0x7f) << shift
-      if ((byte & 0x80) === 0) break
-      shift += 7
-      if (shift > 35) return fields
-    }
-    const field = key >>> 3
-    const wire = key & 7
-    fields.push(field)
-    if (wire === 0) {
-      // varint
-      while (i < buf.length && (buf[i++]! & 0x80) !== 0) { /* consume */ }
-    } else if (wire === 1) {
-      i += 8
-    } else if (wire === 2) {
-      let len = 0
-      shift = 0
-      while (i < buf.length) {
-        const byte = buf[i++]!
-        len |= (byte & 0x7f) << shift
-        if ((byte & 0x80) === 0) break
-        shift += 7
-        if (shift > 35) return fields
-      }
-      i += len
-    } else if (wire === 5) {
-      i += 4
-    } else {
-      break
-    }
-    if (i > buf.length) break
-  }
+  readAllFieldsStrict(buf, fields)
   return fields
 }
 
@@ -699,45 +640,7 @@ export function extractProtobufSubmessage(
   let cur: Uint8Array | undefined = buf
   for (const want of path) {
     if (!cur) return undefined
-    let i = 0
-    let found: Uint8Array | undefined
-    while (i < cur.length) {
-      let key = 0
-      let shift = 0
-      while (i < cur.length) {
-        const byte = cur[i++]!
-        key |= (byte & 0x7f) << shift
-        if ((byte & 0x80) === 0) break
-        shift += 7
-        if (shift > 35) return undefined
-      }
-      const field = key >>> 3
-      const wire = key & 7
-      if (wire === 0) {
-        while (i < cur.length && (cur[i++]! & 0x80) !== 0) { /* consume */ }
-      } else if (wire === 1) {
-        i += 8
-      } else if (wire === 2) {
-        let len = 0
-        shift = 0
-        while (i < cur.length) {
-          const byte = cur[i++]!
-          len |= (byte & 0x7f) << shift
-          if ((byte & 0x80) === 0) break
-          shift += 7
-          if (shift > 35) return undefined
-        }
-        const slice = cur.subarray(i, i + len)
-        i += len
-        if (field === want) found = slice
-      } else if (wire === 5) {
-        i += 4
-      } else {
-        return undefined
-      }
-      if (i > cur.length) return undefined
-    }
-    cur = found
+    cur = submessageBytes(cur, want, "last")
   }
   return cur
 }

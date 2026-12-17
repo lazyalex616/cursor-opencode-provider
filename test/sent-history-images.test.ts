@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test"
 import {
+  MAX_RUN_IMAGE_ORIGINS,
   checkpointFingerprint,
   confirmHistoryImagesAtTurnEnd,
   forgetHeldHistoryImages,
@@ -105,6 +106,32 @@ describe("history images a checkpoint holds", () => {
     expect(held(C1)).toEqual(["a"])
     forgetHeldHistoryImages(SESSION)
     expect(held(C1)).toEqual([])
+  })
+
+  it("keeps where this turn's images came from after a checkpoint takes them, until the turn ends", () => {
+    const run = runHistoryImages()
+    noteHistoryImagesSent(run, ["a", "b"], 10, ["user-turn", "history"])
+    noteHistoryImagesSent(run, ["t"], 11, "tool-result")
+    noteHistoryImagesSent(run, ["u"], 12)
+    noteHistoryImageCheckpoint(run, SESSION, CONVERSATION, C1, 13)
+    expect(run.sent).toEqual([])
+    expect(run.checkpointed).toEqual(["a", "b", "t", "u"])
+    expect(run.origins).toEqual([
+      { hash: "a", source: "user-turn", afterArrival: 10 },
+      { hash: "b", source: "history", afterArrival: 10 },
+      { hash: "t", source: "tool-result", afterArrival: 11 },
+    ])
+    confirmHistoryImagesAtTurnEnd(run, SESSION, CONVERSATION, C1)
+    expect(run).toStrictEqual({ held: ["a", "b", "t", "u"], checkpointed: [], sent: [] })
+  })
+
+  it("keeps only the newest origins", () => {
+    const run = runHistoryImages()
+    const hashes = Array.from({ length: MAX_RUN_IMAGE_ORIGINS + 5 }, (_, index) => `o${index}`)
+    noteHistoryImagesSent(run, hashes, 1, "user-turn")
+    expect(run.origins).toHaveLength(MAX_RUN_IMAGE_ORIGINS)
+    expect(run.origins![0]!.hash).toBe("o5")
+    expect(run.origins!.at(-1)!.hash).toBe(`o${MAX_RUN_IMAGE_ORIGINS + 4}`)
   })
 
   it("keeps the newest 256 hashes", () => {

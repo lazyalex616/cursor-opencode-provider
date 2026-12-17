@@ -2,44 +2,19 @@
 
 Classic OpenCode and the 1.18 Effect/Promise **v2** plugin API. For OpenCode 2.x, see [opencode-2.md](./opencode-2.md). Shared catalog behavior (variants, 1M, Fast, images) lives in the [root README](../README.md#select-a-model).
 
-This guide follows the development checkout. Check [Unreleased](../CHANGELOG.md#unreleased)
-for fixes that require a rebuilt local install until the next release.
-
-## From npm
-
-OpenCode installs npm plugins with Bun at startup (cached under `~/.cache/opencode/node_modules/`):
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugin": ["cursor-opencode-provider"],
-  "provider": {
-    "cursor": {
-      "npm": "cursor-opencode-provider",
-      "name": "Cursor",
-      "models": {}
-    }
-  }
-}
-```
-
-Pin a version if you want: `"cursor-opencode-provider@0.10.0"`.
-
-You can also install it yourself first:
-
-```bash
-npm install cursor-opencode-provider
-# or: bun add cursor-opencode-provider
-```
-
-If the `cursor` provider block is omitted, the classic plugin auto-registers it on startup (as **Cursor Integration**) using this package's entry. Model entries come from the local cache, which is filled after auth and again on startup when the cache is empty but credentials remain.
+This guide covers the `refined` branch's [0.10.1 local build](../CHANGELOG.md).
 
 ## From a local clone
 
+This branch builds locally. OpenCode 1.x installs any
+package name in `plugin` or a provider `npm` from npm, so name only built
+files. Do not load it beside the upstream `cursor-opencode-provider`: both
+register provider `cursor`.
+
 ```bash
-git clone https://github.com/oakimov/cursor-opencode-provider.git
-cd cursor-opencode-provider
-bun install
+git clone --branch refined --single-branch https://github.com/lazyalex616/cursor-opencode-provider.git cursor-for-opencode
+cd cursor-for-opencode
+bun install --frozen-lockfile
 bun run build
 ```
 
@@ -47,16 +22,18 @@ Point classic OpenCode config at the built files with absolute `file://` URLs:
 
 ```json
 {
-  "plugin": ["file:///absolute/path/to/cursor-opencode-provider/dist/plugin.js"],
+  "plugin": ["file:///absolute/path/to/cursor-for-opencode/dist/plugin.js"],
   "provider": {
     "cursor": {
-      "npm": "file:///absolute/path/to/cursor-opencode-provider/dist/index.js",
+      "npm": "file:///absolute/path/to/cursor-for-opencode/dist/index.js",
       "name": "Cursor",
       "models": {}
     }
   }
 }
 ```
+
+If the `cursor` provider block is omitted, the classic plugin auto-registers it on startup (as **Cursor Integration**) using the `dist/index.js` beside it. Model entries come from the local cache, which is filled after auth and again on startup when the cache is empty but credentials remain.
 
 OpenCode does not install dependencies for a copied-out plugin file. Load the plugin from inside the clone so `protobufjs` resolves. Rebuild (`bun run build`) after every change; the host reads `dist/`, not `src/`.
 
@@ -66,19 +43,18 @@ For OpenCode builds that use the Effect/Promise **v2** plugin API (`plugins` fie
 
 ```json
 {
-  "plugins": ["file:///absolute/path/to/cursor-opencode-provider/dist/plugin-v2.js"]
+  "plugins": ["file:///absolute/path/to/cursor-for-opencode/dist/plugin-v2.js"]
 }
 ```
 
-Point it at a local clone, or at `node_modules/cursor-opencode-provider` where you ran
-`npm install cursor-opencode-provider`. A package subpath such as `cursor-opencode-provider/plugin/v2`
-does not work here: npm reads it as a local directory, and OpenCode 1.x skips the failed plugin without an error.
+Point it at the local clone. A package spec such as `cursor-for-opencode/plugin/v2`
+does not work here: it goes to npm, which holds no copy of this package, and OpenCode 1.x skips the failed plugin without an error.
 
 That entry registers the provider via `ctx.aisdk.sdk` / `ctx.aisdk.language`. Keep the classic `plugin` entry for auth **and** plugin tools (notably `cursor_image_save` / `custom_websearch`): the 1.18 `/v2/promise` API has no `tool` domain, so a v2-only load silently disables Cursor image generation.
 
-Do **not** load `cursor-opencode-provider/plugin/opencode2` under OpenCode 1.x. That entrypoint is OpenCode 2.x only.
+Do **not** load `dist/plugin-opencode2.js` (the `./plugin/opencode2` export) under OpenCode 1.x. That entrypoint is OpenCode 2.x only.
 
-OpenCode 1.18 prefers `package.json` `exports["./server"]` when resolving a package-dir plugin. That subpath is the OpenCode 2.x module, but it dual-exports `server: CursorPlugin`, so classic 1.x hooks still run. Keep using `"plugin": ["cursor-opencode-provider"]` — do not point 1.x config at `/plugin/opencode2` for its `setup()` API.
+OpenCode 1.18 prefers `package.json` `exports["./server"]` when resolving a package-dir plugin. That subpath is the OpenCode 2.x module, but it dual-exports `server: CursorPlugin`, so classic 1.x hooks still run. Keep the classic `dist/plugin.js` entry — do not point 1.x config at `dist/plugin-opencode2.js` for its `setup()` API.
 
 ## Authenticate
 
@@ -102,13 +78,15 @@ without a variant retains Cursor's declared default effort for that tier.
 Saved 500k variants on the base/Fast entries remain valid after upgrading;
 reselect the dedicated 500k entry to use its full host context budget.
 
-Image copies and generation use the classic plugin's permission-gated
-`cursor_image_save`; see [image staging limits](../README.md#saving-cursor-images).
+Images are available directly. Generated images, explicit saves and opted-in
+copies use the classic plugin's [permission-gated saver](../README.md#saving-cursor-images).
 
 ## Progress notes
 
 The classic plugin shows [progress notes](../README.md#progress-notes) as
 assistant text before the tool or question, even with thinking hidden.
+The terminal hides the empty timing span of a marked note. A transcript
+exported with thinking enabled or a shared page can still show its heading.
 
 ## Usage and cost
 
@@ -225,14 +203,11 @@ Use a smaller, unique replacement. Intentional whole-file writes retain
 their requested contents. See [shared patch behavior](../README.md#apply_patch--patch-on-gpt-models)
 and [1.x incident lessons](../tasks/lessons/opencode-1.md).
 
-Edit rows use Cursor's own result when an edit finishes without a host write,
-including errors after the authorized read. A row still waiting for its exec
-may close as deferred when another tool ends the step; a terminal Run closes it
-as unfinished, and a refused exec as failed with the refusal reason, including
-when other calls are pending or Cursor later reports a different completion.
-A binary write staged for the image save tool hands its row to that tool.
-Failure labels use the permitted catalog without reading target files.
-See [shared early-row behavior](../README.md#known-limitations).
+An edit prediction stays internal. Only a validated host call opens a tool row.
+Deferrals and handoffs add no extra row. An outcome without a write, including
+a refusal after an authorized read, is text. On a provider switch, the classic
+message transform projects old Cursor-hosted empty edit placeholders as text
+without changing the stored transcript or local executions.
 
 OpenCode 1.x leaves a step's tool calls to the AI SDK, which runs them
 concurrently. In a step that changes a file, calls the model wrote after the
@@ -296,7 +271,7 @@ if no exec or started tool lifecycle arrived; it closes without execution.
 Stateful activity stays a replay barrier; Cursor summarizing an oversized
 history inside the turn is not one. Like Cursor CLI, an active Run with no
 pending host work fails after 30 s without an inbound frame; heartbeats and
-partial inputs renew that deadline, while client heartbeats do not. The 120 s
+partial inputs renew that deadline, while client heartbeats do not. The 600 s
 transport read-idle watchdog remains a backstop. A drop immediately after
 completed tool results can rebuild from complete host history
 before new output; missing results or unrepresented activity remain final.
@@ -318,10 +293,9 @@ Question, mode-switch and plan replies use the same acknowledgement guard;
 display-only todo mirrors do not wait for a second completion. Saves of
 Cursor's input-image copies, which name no call and are never completed, do
 not wait either; Cursor gets their reply at once, and a Run it finishes while a
-save waits for approval is kept until the save is answered. The provider skips
-passive copies into the cache assets folder in the plan agent or under a session-wide
-edit deny. The model still receives the image. Explicit workspace saves use the
-host's native path permissions. A generated image's save waits for its
+save waits for approval is kept until the save is answered. [Passive cache copies](../README.md#saving-cursor-images)
+are opt-in. A skipped copy is answered without staging bytes. Explicit workspace
+saves wait for the host result even if the bytes match an attachment. A generated image's save waits for its
 GenerateImage completion. A resumed Run counts the images
 the interrupted Run sent. Terminal drains
 recognize matching completions too. Follow-ups retain
@@ -349,7 +323,7 @@ See [retry limits](../README.md#retry-limits) for classification and SDK options
 
 | Problem | What to try |
 |---------|-------------|
-| No Cursor models in the picker | Confirm Cursor auth (`opencode auth login` → **cursor**). Restart OpenCode — if auth is present and the cache is empty, models are fetched on startup. Confirm `provider.cursor.npm` is the package name (or a built `file://…/dist/index.js`). |
+| No Cursor models in the picker | Confirm Cursor auth (`opencode auth login` → **cursor**). Restart OpenCode — if auth is present and the cache is empty, models are fetched on startup. Confirm `provider.cursor.npm` points at the built `file://…/dist/index.js`. |
 | Empty or stale model list | Delete `<host-cache>/cursor-models.json` (default `~/.cache/opencode/`) and restart. Existing Cursor auth is enough to refill the cache. |
 | Image save / web search missing | You loaded v2 without the classic `plugin` entry. Keep both. |
 | `401` / "sign in to Cursor again" | A browser login renews itself through Cursor's `/oauth/token` and is saved back to `auth.json`; an API-key login re-exchanges its stored key. Run `opencode auth login` → **cursor** again when the error says the session was ended, the key was rejected, or the login was saved without its key (API-key logins made before the key was kept in `metadata.apiKey`). |

@@ -63,6 +63,8 @@ export type PersistedConversation = {
   provisionalBaseline?: boolean
   /** JSON pending Cursor-managed background-shell completion watches (#150). */
   shellCompletions?: string
+  /** JSON attachment copies not saved: path digests and content hashes only (`src/echo-guard.ts`). */
+  echoGuards?: string
 }
 
 /** Small per-session facts kept for the process; full snapshots stay on disk. */
@@ -224,8 +226,8 @@ function cloneConversation(value: PersistedConversation): PersistedConversation 
  * lost_request_json=15, sent_image_hashes=16 (repeated), sent_images_checkpoint_sha256=17,
  * occupancy_checkpoint=18 (token-details-only checkpoint, never Run state),
  * session_edits_deny_sent=19, plan_operations_json=20, occupancy_guard_json=21,
- * run_host_note=22, provisional_baseline=23 (bool), shell_completions_json=24.
- * The next field is 25.
+ * run_host_note=22, provisional_baseline=23 (bool), shell_completions_json=24,
+ * echo_guards_json=25. The next field is 26.
  * Blob: id=1, data=2. Tool: name=1, description=2,
  * input_schema_json=3, source_name=4.
  *
@@ -362,6 +364,7 @@ function encodeCacheFile(value: PersistedConversation): {
   if (value.runHostNote) writer.uint32(fieldTag(22, 2)).string(value.runHostNote)
   if (value.provisionalBaseline) writer.uint32(fieldTag(23, 0)).bool(true)
   if (value.shellCompletions) writer.uint32(fieldTag(24, 2)).string(value.shellCompletions)
+  if (value.echoGuards) writer.uint32(fieldTag(25, 2)).string(value.echoGuards)
   return { protobufBytes: writer.finish(), requestContextBytes: requestContext.length }
 }
 
@@ -391,6 +394,7 @@ function decodeProtobuf(data: Uint8Array): PersistedConversation {
   let runHostNote: string | undefined
   let provisionalBaseline = false
   let shellCompletions: string | undefined
+  let echoGuards: string | undefined
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
     const wireType = tag & 7
@@ -491,6 +495,10 @@ function decodeProtobuf(data: Uint8Array): PersistedConversation {
         if (wireType !== 2) throw new Error("invalid shell completions")
         shellCompletions = reader.string()
         break
+      case 25:
+        if (wireType !== 2) throw new Error("invalid echo guards")
+        echoGuards = reader.string()
+        break
       default:
         reader.skipType(wireType)
     }
@@ -527,6 +535,7 @@ function decodeProtobuf(data: Uint8Array): PersistedConversation {
     ...(runHostNote ? { runHostNote } : {}),
     ...(provisionalBaseline ? { provisionalBaseline: true } : {}),
     ...(shellCompletions ? { shellCompletions } : {}),
+    ...(echoGuards ? { echoGuards } : {}),
   }
 }
 

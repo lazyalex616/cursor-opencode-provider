@@ -3,7 +3,7 @@ import { onCopyStateReplaced } from "../src/protocol/conversation-state.js"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test"
 import fs from "node:fs"
 import http2 from "node:http2"
-import net from "node:net"
+import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -11,6 +11,7 @@ import { APICallError, type LanguageModelV3, type LanguageModelV3CallOptions, ty
 import { createCursor } from "../src/index.js"
 import { CursorAuthError, CursorRetryExhaustedError, CursorServerError, CursorTransportError } from "../src/errors.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
+import { clientFrames } from "./client-frames.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { cacheHttp2SessionForTests, closeCachedHttp2SessionsForTests, frameArrival, lastFrameArrival } from "../src/transport/connect.js"
 import { setHostCacheDirOverride } from "../src/context/paths.js"
@@ -26,7 +27,6 @@ import { seedText } from "./seed-text.js"
 import { setMinSummaryCharsForTests } from "../src/compaction-run.js"
 
 const ORIGIN = "https://agentn.run-error-test.cursor.sh"
-const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
 // ErrorDetails{error:13, details{title, detail, is_retryable:false, analytics}, is_expected:true}, as Cursor sent it.
 const POLICY_BLOCK = "CA0SlgEKHFJlcXVlc3QgYmxvY2tlZCBieSBBbnRocm9waWMSXVdlIGFyZSB1bmFibGUgdG8gY29tcGxldGUgdGhpcyByZXF1ZXN0IGJlY2F1c2UgaXQgd2FzIGJsb2NrZWQgdW5kZXIgQW50aHJvcGljJ3MgVXNhZ2UgUG9saWN5LiAAUhUKE2N5YmVyX3BvbGljeV9yZXZpZXcYAQ"
 // ErrorDetails{error:ERROR_UNAUTHORIZED, details{title:"Unauthorized request.", detail:"The provider refused to serve
@@ -52,22 +52,15 @@ function frame(payload: Uint8Array, flags = 0): Buffer {
 beforeAll(async () => {
   // Compaction fixtures use short placeholder summaries.
   setMinSummaryCharsForTests(1)
-  for (const key of PROXY_KEYS) {
-    savedProxy[key] = process.env[key]
-    delete process.env[key]
-  }
+  suspendProxy(savedProxy)
   server = http2.createServer()
   server.on("stream", (stream) => {
     stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
     stream.on("error", () => {})
-    let pending = Buffer.alloc(0)
+    const receive = clientFrames()
     stream.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk])
-      while (pending.length >= 5) {
-        const length = pending.readUInt32BE(1)
-        if (pending.length < 5 + length) break
-        const message = decodeMessage<Record<string, unknown>>("AgentClientMessage", decodeFramePayload({ flags: pending[0]!, payload: pending.subarray(5, 5 + length) }))
-        pending = pending.subarray(5 + length)
+      for (const envelope of receive(chunk)) {
+        const message = decodeMessage<Record<string, unknown>>("AgentClientMessage", decodeFramePayload(envelope))
         if (scripted) { scripted(stream, message); continue }
         if (!message.run_request) continue
         runs++
@@ -81,27 +74,14 @@ beforeAll(async () => {
       }
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address() as net.AddressInfo
-  client = http2.connect(`http://127.0.0.1:${address.port}`)
-  await new Promise<void>((resolve, reject) => {
-    client.once("connect", () => resolve())
-    client.once("error", reject)
-  })
+  await listenLoopback(server)
+  client = connectLoopback(server)
+  await waitForConnect(client)
 })
 
 afterAll(async () => {
   setMinSummaryCharsForTests()
-  closeCachedHttp2SessionsForTests()
-  client?.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  for (const key of PROXY_KEYS) {
-    if (savedProxy[key] === undefined) delete process.env[key]
-    else process.env[key] = savedProxy[key]
-  }
+  await closeLoopback(server, client, closeCachedHttp2SessionsForTests, savedProxy)
 })
 
 afterEach(() => {
@@ -421,6 +401,7 @@ describe("checkpoint eligibility across host results", () => {
     "malformed-completion", "repeated-completion-id",
     "inline-catalog", "spilled-catalog", "unfinished-catalog", "unacknowledged-checkpoint",
     "terminal-poll", "terminal-poll-after-result",
+    "search-abort", "search-abort-extra", "search-abort-unrelated", "search-abort-missing-history",
     "missing-read", "missing-read-after-result", "refused-read", "new-file-edit",
     "soft-denied-background", "soft-denied-background-after-result", "soft-denied-fetch",
     "await-sleep", "await-timed-out", "await-named-poll", "await-finished", "await-woken", "await-short-sleep",
@@ -437,6 +418,7 @@ describe("checkpoint eligibility across host results", () => {
         || scenario === "unannounced-completion" || scenario === "oversized"
         || scenario === "malformed-completion" || scenario === "repeated-completion-id"
       const shellVariant = scenario === "announced-shell" ? "shell_args" : "shell_stream_args"
+      const search = scenario.startsWith("search-abort")
       const newFileEdit = scenario === "new-file-edit"
       const fileReads = newFileEdit || scenario === "missing-read" || scenario === "missing-read-after-result"
       const softDenied: number[] = []
@@ -492,17 +474,26 @@ describe("checkpoint eligibility across host results", () => {
               } } },
             } } } })
           }
-          started("first", "echo first")
-          send({ exec_server_message: { id: 1, [shellVariant]: { command: "echo first", tool_call_id: "first" } } })
+          if (search) {
+            send({ exec_server_message: { id: 1, grep_args: { pattern: "marker", path: root, tool_call_id: "first" } } })
+          } else {
+            started("first", "echo first")
+            send({ exec_server_message: { id: 1, [shellVariant]: { command: "echo first", tool_call_id: "first" } } })
+          }
         } else if (message.exec_client_message) {
           const id = (message.exec_client_message as { id: number }).id
           const reply = message.exec_client_message as { force_background_shell_result?: unknown; fetch_result?: unknown }
           if (reply.force_background_shell_result || reply.fetch_result) softDenied.push(id)
           // A result is complete with its exit; a large stdout arrives first.
           const hostReply = message.exec_client_message as { shell_stream?: { exit?: unknown }; shell_result?: unknown; write_result?: unknown }
-          if ((!hostReply.shell_stream?.exit && !hostReply.shell_result && !hostReply.write_result) || delivered.includes(id)) return
+          if ((!hostReply.shell_stream?.exit && !hostReply.shell_result && !hostReply.write_result
+            && !(search && "grep_result" in hostReply)) || delivered.includes(id)) return
           delivered.push(id)
           if (id === 1) {
+            // Independent server layout observed in #286: #5 → abort #1 → uint32 id #1.
+            if (search) stream.write(frame(scenario === "search-abort-extra"
+              ? Uint8Array.of(0x2a, 6, 0x0a, 4, 8, 1, 16, 1)
+              : Uint8Array.of(0x2a, 4, 0x0a, 2, 8, scenario === "search-abort-unrelated" ? 9 : 1)))
             completed("first", "echo first")
             // AwaitShell: Cursor polls the terminal record of a background shell; the provider answers each read.
             if (scenario === "terminal-poll") {
@@ -617,6 +608,7 @@ describe("checkpoint eligibility across host results", () => {
         const options = { prompt, headers: { "x-opencode-session-id": `ses_result_history_${scenario}` },
           tools: [
             { type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } },
+            ...(search ? [{ type: "function" as const, name: "grep", inputSchema: { type: "object", properties: { pattern: { type: "string" } } } }] : []),
             // Without an advertised `read` the provider refuses the read instead of answering it.
             ...(fileReads ? [{ type: "function" as const, name: "read", inputSchema: { type: "object",
               properties: { filePath: { type: "string" } }, required: ["filePath"] } }] : []),
@@ -643,8 +635,9 @@ describe("checkpoint eligibility across host results", () => {
           prompt.push({ role: "assistant", content: [{ type: "tool-call", toolCallId: call.toolCallId, toolName: call.toolName, input: JSON.parse(call.input) }] })
           prompt.push({ role: "tool", content: [{ type: "tool-result", toolCallId: call.toolCallId, toolName: call.toolName, output: { type: "text", value: output } }] })
         }
-        if (scenario === "missing-history") prompt.splice(1, 2)
+        if (scenario === "missing-history" || scenario === "search-abort-missing-history") prompt.splice(1, 2)
         if (scenario === "complete" || scenario === "announced" || scenario === "announced-shell" || scenario === "inline-catalog"
+          || scenario === "search-abort"
           || scenario === "unacknowledged-checkpoint" || scenario === "terminal-poll"
           || scenario === "missing-read" || scenario === "new-file-edit" || scenario === "soft-denied-background"
           // A wait that timed out, or a sleep that ran its whole length, told the model nothing history lacks.

@@ -23,6 +23,31 @@ const wire = (field: string, output: string, error?: string) => buildExecClientM
   .map(bytes => decodeMessageSparse<any>("AgentClientMessage", bytes))
 
 describe("classic interruption projection", () => {
+  test("projects old hosted edit notices only when switching away and preserves real edits", () => {
+    const row = {
+      type: "tool", tool: "apply_patch", callID: "cursor-early_00000000-0000-4000-8000-000000000001_01decaf00123",
+      id: "part", sessionID: "s", messageID: "m", metadata: { providerExecuted: true },
+      state: { input: {}, status: "error", error: "Edit declined" },
+    }
+    const real = { ...row, metadata: {}, state: { ...row.state, input: { patchText: "real" } } }
+    const original = { info: { role: "assistant", providerID: "cursor" }, parts: [row, real] }
+    const user = (providerID: string) => ({ info: { role: "user", model: { providerID } }, parts: [] })
+    expect(normalizeClassicInterruptedResults([original, user("anthropic")])[0].parts)
+      .toEqual([{ type: "text", id: "part", sessionID: "s", messageID: "m", text: "Edit declined" }, real])
+    expect(normalizeClassicInterruptedResults([original, user("anthropic"), user("cursor")])[0]).toEqual(original)
+    expect(normalizeClassicInterruptedResults([original])[0]).toEqual(original)
+    const local = { ...row, executed: false }
+    expect(normalizeClassicInterruptedResults([{ ...original, parts: [local] }, user("anthropic")])[0].parts).toEqual([local])
+    expect(original.parts[0]).toBe(row)
+  })
+
+  test("keeps an interrupted foreign call failed on the first switch to Cursor", () => {
+    const history = native({ status: "error", error: "Stopped", metadata: { interrupted: true, output: "partial" } }, "foreign")
+    const incoming = { info: { role: "user", model: { providerID: "cursor" } }, parts: [] }
+    const state = normalizeClassicInterruptedResults([...history, incoming])[0].parts[0].state
+    expect(state).toMatchObject({ status: "error", error: "Stopped\n\npartial", metadata: { interrupted: false } })
+  })
+
   test("converts a cancelled completed shell to an SDK error without mutating stored state", () => {
     const messages = native({ status: "completed", output: abortedOutput, title: "command", input: { command: "sleep 30" }, metadata: { exit: null }, time: { start: 0, end: 1 } })
     const state = normalizeClassicInterruptedResults(messages)[0].parts[0].state

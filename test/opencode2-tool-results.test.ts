@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { extractTrailingToolResults, extractPromptHistory, hasApprovedUncorrelatedPlanStageResult } from "../src/language-model.js"
-import { nativeToolFailure, nativeToolRefusal, preserveNativeToolResults, toolResultFailure, TOOL_RESULT_STATUS_KEY } from "../src/opencode2/tool-results.js"
+import { nativeToolFailure, nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, toolResultFailure, TOOL_RESULT_STATUS_KEY } from "../src/opencode2/tool-results.js"
 import { buildExecClientMessages, buildTypedExecResult } from "../src/protocol/tools.js"
 import { CURSOR_PLAN_STAGE_TOOL } from "../src/protocol/create-plan.js"
 import { decodeMessageSparse, encodeMessage } from "../src/protocol/messages.js"
@@ -23,7 +23,50 @@ const wire = (field: string, error = "failed", refusal?: "permission_denied" | "
     resultMetadata: { path: "source.txt", command: "echo example", working_directory: "/workspace" }, workspaceRoot: "/workspace" })
     .map(bytes => decodeMessageSparse<any>("AgentClientMessage", bytes))
 
+describe("foreign-provider replay of Cursor edit notices", () => {
+  const legacyID = "cursor-early_00000000-0000-4000-8000-000000000001_01decaf00123"
+  const call = { type: "tool-call", id: legacyID, name: "patch", input: {}, providerExecuted: true }
+  const reply = { type: "tool-result", id: legacyID, name: "patch", result: { type: "error", value: errorValue }, providerExecuted: true }
+
+  test("keeps failure and completion notices in place and leaves real calls and stored history intact", () => {
+    const before = { type: "text", text: "Before" }
+    const real = { ...call, id: "local", input: { patchText: "change" }, providerExecuted: false }
+    const other = { ...reply, id: "other", name: "web_search" }
+    const next = { ...call, name: "write", id: legacyID.replace("0123", "4567") }
+    const success = { ...reply, name: "write", id: next.id, result: { type: "text", value: "Deferred" } }
+    const history = [{ role: "assistant", content: [before, call, reply, real, next, success, other] }]
+    const original = structuredClone(history)
+    expect(projectLegacyEditNotices(history)).toEqual([{ role: "assistant", content: [
+      before, { type: "text", text: "\n[Cursor patch notice] Permission denied: edit\n" }, real,
+      { type: "text", text: "\n[Cursor write notice] Deferred\n" }, other,
+    ] }])
+    expect(history).toEqual(original)
+  })
+
+  test("never rewrites a local, unrelated, unpaired or mismatched record", () => {
+    for (const content of [
+      [call], [call, { ...reply, id: "other" }], [call, { ...reply, name: "edit" }],
+      [{ ...call, providerExecuted: false }, reply], [call, { ...reply, providerExecuted: false }],
+      [{ ...call, executed: false }, reply], [call, { ...reply, executed: false }],
+      [{ ...call, input: { patchText: "real change" } }, reply],
+      [{ ...call, name: "web_search" }, { ...reply, name: "web_search" }],
+      [{ ...call, id: "cursor-early_not_mine" }, { ...reply, id: "cursor-early_not_mine" }],
+      [call, { type: "text", text: "gap" }, reply],
+    ]) {
+      const history = [{ role: "assistant", content }]
+      expect(projectLegacyEditNotices(history)).toBe(history)
+    }
+  })
+})
+
 describe("native OpenCode result status", () => {
+  test("carries a hosted abort through SDK lowering without changing the original", () => {
+    const input = native("error", { error: { type: "aborted", message: "Stopped" } })
+    const hosted = { ...input[0], role: "assistant" }
+    const stamped = preserveNativeToolResults([hosted])
+    expect(toolResultFailure(stamped[0].content[0].providerMetadata, id)).toMatchObject({ type: "aborted", text: "Stopped" })
+    expect(toolResultFailure(input[0]!.content[0]!.providerMetadata, id)).toBeUndefined()
+  })
   test("preserves error status, namespaces, caller identity and partial text without mutating native history", () => {
     const input = native("error", { ...errorValue, content: [{ type: "text", text: "partial output" }, { type: "file", uri: "file:///ignored" }] })
     const stamped = preserveNativeToolResults(input, new Map([[id, "permission_denied"]]))

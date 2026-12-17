@@ -14,6 +14,8 @@
  * fetch lives in `usage-fetch.ts`.
  */
 
+import { asRecord as record } from "./values.js"
+
 export const USAGE_SNAPSHOT_VERSION = 1
 
 export type UsageLaneId = "total" | "cursor" | "thirdParty"
@@ -71,6 +73,8 @@ export interface CursorUsageSnapshot {
   /** When the lanes reset (epoch ms), when known. */
   readonly resetsAt?: number
   readonly lanes: readonly UsageLane[]
+  /** Explicit service evidence only. Missing limits alone never imply unlimited usage. */
+  readonly unlimited?: boolean
   readonly extra?: UsageExtra
   readonly plan?: UsagePlan
   /** Cursor's own usage line, shown only when Cursor enables its display. */
@@ -95,10 +99,6 @@ export const USAGE_SPEND_DAYS = 7
 const ON_PACE_BAND = 2
 
 type Json = Record<string, unknown>
-
-function record(value: unknown): Json | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined
-}
 
 /** A field under its Connect JSON name or its proto name. */
 function field(source: Json | undefined, camel: string, snake: string): unknown {
@@ -263,6 +263,7 @@ export function normalizeCursorUsage(
     ...(windowStart === undefined ? {} : { windowStart }),
     ...(resetsAt === undefined ? {} : { resetsAt }),
     lanes: lanes(planUsage),
+    ...(field(usage, "isUnlimited", "is_unlimited") === true ? { unlimited: true } : {}),
     ...(extraEntry ? { extra: extraEntry } : {}),
     ...(planEntry ? { plan: planEntry } : {}),
     ...(message ? { message } : {}),
@@ -356,14 +357,15 @@ function isoMs(value: unknown): number | undefined {
  * billing cycle, which the RPC can report empty for such an account.
  */
 export function applyUsageSummary(snapshot: CursorUsageSnapshot, summary: Json): CursorUsageSnapshot {
-  const lanes = snapshot.lanes.length > 0 ? snapshot.lanes : summaryLanes(summary)
+  const unlimited = snapshot.unlimited === true || (!snapshot.lanes.length && summary.isUnlimited === true)
+  const lanes = snapshot.lanes.length > 0 || unlimited ? snapshot.lanes : summaryLanes(summary)
   const extraEntry = snapshot.extra ?? summaryExtra(summary)
   const start = isoMs(summary.billingCycleStart)
   const end = isoMs(summary.billingCycleEnd)
   const cycle = snapshot.period === "monthly" && start !== undefined && end !== undefined && end > start
     ? { windowStart: start, resetsAt: end }
     : {}
-  return { ...snapshot, ...cycle, lanes, ...(extraEntry ? { extra: extraEntry } : {}) }
+  return { ...snapshot, ...cycle, lanes, ...(unlimited ? { unlimited: true } : {}), ...(extraEntry ? { extra: extraEntry } : {}) }
 }
 
 /** The local calendar day of `at`, as `YYYY-MM-DD`. */

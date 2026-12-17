@@ -145,6 +145,14 @@ Run on stock OpenCode 1.x and stock OpenCode 2.x after the plan-approval checks 
 8. Fail both session lookups. Text-only answers and read-only work must remain usable; CreatePlan and an implementing SwitchMode must fail closed and end the owning Run. A read-only mode or plan entry remains available. Repeat while a review is pending: a returned Yes must not approve execution using unknown rules. Restore the lookup and verify a later user turn reads the current rules again.
 9. Include quotes and an echoed copy of the review question in typed feedback. Preserve the whole answer without approving its prefix. Malformed or conflicting single-choice JSON answers must fail closed. If a result batch contains No followed by another review approval, No must keep the owning Run's execution gate closed.
 
+## Tool and history boundaries
+
+1. Switch to Cursor on a text-only turn after a tool returned an image and the user attached another. Check both payloads, zero automatic save calls or files, and no repeat on the next turn with a covering checkpoint. Explicitly attach the same image again and verify delivery.
+2. Check generated images, concurrent generations and an explicit workspace target with matching input bytes. A declined write must not be reported as saved. An opted-in cache copy still requires authorization.
+3. Verify a real edit has one executable call. A refused edit without a host write has one notice and no hosted tool result. Switch providers with existing display records, keep adjacent local calls and check that stored history is unchanged.
+4. Interrupt after a delivered search and a late cancellation for the same id. Rebuild only from complete results. Early, unknown or mixed notifications and incomplete history must not enable recovery.
+5. Check the invocation example and the actual tool purpose in short search previews. Confirm normal direct and Code Mode execution and no private image-save tool on other providers' OpenCode 2 requests.
+
 ## Refusal and native permission matrix
 
 Run on both native majors; do not infer permission from catalog membership.

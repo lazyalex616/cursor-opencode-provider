@@ -1,4 +1,4 @@
-# cursor-opencode-provider
+# cursor-for-opencode
 
 OpenCode plugin and AI SDK `LanguageModelV3` provider for Cursor's Connect-RPC
 agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
@@ -112,7 +112,7 @@ The executable publish surface is `dist/`; rebuild before testing a local
 | Pricing, billing, shared plain data | `src/pricing.ts`, `src/pricing-data.ts`, `src/billing.ts`, `src/process-shared.ts` |
 | HTTP/2, proxy, ordered writes | `src/transport/`, `src/stream-write.ts` |
 | Planning, image staging/save | `src/host-agent-mode.ts`, `src/host-plan-file.ts`, `src/image-staging.ts`, `src/image-save.ts` |
-| Plan usage limits (2.x): fetch, shared cache, text, RPC, TUI and desktop display | `src/usage-limits.ts`, `src/usage-fetch.ts`, `src/usage-cache.ts`, `src/usage-format.ts`, `src/usage-feed.ts`, `src/opencode2/usage.ts`, `src/opencode2/usage-rpc.ts`, `src/tui/`, `src/gui/` |
+| Plan usage limits (2.x): fetch, shared cache, text, RPC and TUI | `src/usage-limits.ts`, `src/usage-fetch.ts`, `src/usage-cache.ts`, `src/usage-format.ts`, `src/usage-feed.ts`, `src/opencode2/usage.ts`, `src/opencode2/usage-rpc.ts`, `src/tui/` |
 
 Package exports are defined in `package.json`. Root exports `createCursor` and
 classic `CursorPlugin`; `CursorPluginV2` stays off the root. Auxiliary APIs stay
@@ -124,9 +124,8 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
 - **1.x:** classic `/plugin` owns auth/tools. `/plugin/v2` uses
   `@opencode-ai/plugin/v2/promise`, `ctx.aisdk.sdk` and `ctx.aisdk.language`;
   load it alongside classic because it has no tool domain.
-- **2.x:** load only `src/plugin-opencode2.ts`. Config names the npm package without
-  a subpath and the host resolves `./server`; `/plugin/opencode2` is for direct
-  imports, and the host cannot install it as a spec. Export plain `{ id, setup }`, use
+- **2.x:** load the local build's `./server` or a wrapper for `dist/plugin-opencode2.js`.
+  Keep `./plugin/opencode2` for direct imports. Export plain `{ id, setup }`, use
   local structural types, and import neither host plugin SDK. Inventory is
   in-memory through `ctx.provider.transform`, not written to config. Compile
   usages against `test/opencode2-host-contract.ts` and
@@ -442,12 +441,12 @@ An empty RPC billing cycle is no cycle. One account-keyed snapshot (hash of the 
 `sub`, no token on disk) is shared by every session, Location and process: atomic newer-only writes, one leased fetcher,
 shared failure backoff, watched files re-read periodically. Refresh only while a
 client watches. The `./tui` entry imports only host-provided `@opentui/solid`
-and `solid-js`, the RPC definition and transport-free modules. The desktop
-`./gui-experimental` entry is one CommonJS file `bun build` bundles from those
-modules, requiring only the app's `solid-js`; it names the app's registries by
-id and exports a plain definition, never the host SDK.
+and `solid-js`, the RPC definition and transport-free modules.
 
 ## HARD STOP — release / version bump / tag gate (non-optional)
+
+Keep `refined` source-only. Do not publish to npm. The following upstream
+release procedure is for upstream maintainers only.
 
 **Do not edit the package version, create/push a `v*` tag, or publish until all
 steps 1–5 below succeed in this turn.** CI or a previous run cannot replace them.
