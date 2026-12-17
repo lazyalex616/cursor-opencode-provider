@@ -1,15 +1,136 @@
 # cursor-for-opencode
 
-> **`0.10.1` is the `refined` branch's own version.** This fork builds on
-> [oakimov/cursor-opencode-provider at `46b9ed15`](https://github.com/oakimov/cursor-opencode-provider/tree/46b9ed15e5ad940ae1978d76f951652e3ed84e18)
-> by Oleksiy Akimov under the [MIT license](LICENSE). Build it from source;
-> this branch does not publish to npm. See the [changelog](CHANGELOG.md).
+> **`refined`** is an enhancement branch of
+> [oakimov/cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider/tree/46b9ed15e5ad940ae1978d76f951652e3ed84e18)
+> by Oleksiy Akimov, under the [MIT license](LICENSE). `0.10.1` is this branch's own
+> version. Build it from source; this branch does not publish to npm. See the [changelog](CHANGELOG.md).
 
 Use [Cursor](https://cursor.com) subscription models from [OpenCode](https://opencode.ai) by speaking Cursor's Connect-RPC agent protocol.
 
 AI SDK `LanguageModelV3` provider plus an OpenCode plugin for auth and model discovery. Runs encode/decode Cursor's protobuf agent protocol over HTTP/2 — not a generic chat-completions API.
 
-See [Known limitations](#known-limitations) and the host guides below.
+## What `refined` changes
+
+Compared with upstream `main` at [`46b9ed15`](https://github.com/oakimov/cursor-opencode-provider/tree/46b9ed15e5ad940ae1978d76f951652e3ed84e18),
+which already includes fixes that are not in the npm `0.10.0` release. The provider id
+`cursor`, plugin id `cursor.provider`, model ids, credentials and existing sessions are
+unchanged. Model quality and speed come from Cursor and are not affected.
+
+### Highlights
+
+| Area | Upstream | `refined` |
+|---|---|---|
+| **Thinking display** | Unmarked thinking before text can become a visible reply; long thinking can be timed as a few milliseconds | Only `narration: true` is shown as text; other thinking stays folded and is timed from its first delta |
+| **Other providers** | Loading the plugin moves MCP tools out of Code Mode for every provider; Cursor-only request options can reach other providers | OpenCode keeps control of tool placement; Cursor options and the image save tool stay on Cursor requests |
+| **Generated images** | Two images saved under one name: the second overwrites the first | The second moves to `<name>-<hash12>`, asks permission again, and Cursor is told the real path |
+| **Switching models** | Without a Cursor checkpoint, another model's tool results can be missing from the rebuilt history | Completed results, errors and interruptions are kept in order as history |
+| **Tool permissions** | The tool catalog is fixed with the conversation | Every request uses its current tools and permissions; revoked tools are refused |
+| **Cancel and reconnect** | Late output from a withdrawn tool can be treated as completed | Withdrawn calls stay withdrawn; replay happens only when history accounts for every effect |
+
+The first three are also proposed upstream in
+[#288](https://github.com/oakimov/cursor-opencode-provider/pull/288),
+[#285](https://github.com/oakimov/cursor-opencode-provider/pull/285) and
+[#289](https://github.com/oakimov/cursor-opencode-provider/pull/289). The diagrams below are illustrations, not screenshots.
+
+#### Thinking stays thinking
+
+<img src="assets/refined/reasoning-display.png" width="720" alt="Upstream shows a long thinking block timed at 2 ms as the reply; refined folds it into one reasoning row timed at 41 seconds above a short answer">
+
+In one replayed tool step, 5,386 characters of reasoning appeared above a 102-character
+message. `refined` shows the 102-character message and keeps the reasoning folded.
+
+#### Cursor no longer changes other providers
+
+<img src="assets/refined/provider-isolation.png" width="720" alt="Upstream pushes extra MCP tool definitions and Cursor-only options into a Copilot request; refined keeps them inside Cursor and Code Mode">
+
+In one measured setup, loading upstream added 32 MCP tool definitions (about 8.7k tokens
+by the host's estimate) to Copilot requests. Cursor-only flags could also make another
+provider reject a request, for example `opencodeCompaction: Extra inputs are not permitted`.
+
+#### Same-named images are both kept
+
+<img src="assets/refined/same-name-images.png" width="720" alt="Two images saved as assets/fox.png: upstream keeps only the second; refined keeps fox.png and fox-hash.png">
+
+A save never overwrites. Success is reported only from this provider's own save receipt,
+and bytes that are not a PNG, JPEG, GIF or WebP image are refused.
+
+#### History survives a model switch
+
+<img src="assets/refined/model-switch-history.png" width="720" alt="After switching from Copilot to Cursor, upstream can lose the read and test results; refined carries them in order">
+
+Private reasoning and signatures from other models are left out. The current request stays separate from history.
+
+<details>
+<summary><b>All changes compared with upstream</b></summary>
+
+#### Display
+
+| Behavior | Upstream | `refined` |
+|---|---|---|
+| Thinking timer | Can start late and show a few milliseconds | Starts at the first nonempty delta and ends at the next boundary |
+| Progress notes | Inferred from the thinking style | Only an explicit `narration: true` marker; missing, false or malformed markers stay reasoning |
+| Ordinary assistant text | Shown | Shown, independent of the marker |
+| Tool-free titles and summaries | — | Never promote thinking |
+
+#### Multiple providers
+
+| Behavior | Upstream | `refined` |
+|---|---|---|
+| MCP tool placement | Plugin moves MCP tools into the shared AI SDK catalog | OpenCode decides; Cursor finds nested tools through Code Mode `execute` |
+| Cursor request flags and tool metadata | Can be added to other providers' requests | Added to Cursor requests only |
+| `cursor_image_save` | Advertised to every model | Removed from other providers' tool lists |
+| Old Cursor edit notices in history | — | Projected as text for other providers |
+
+#### Tools and permissions
+
+| Behavior | Upstream | `refined` |
+|---|---|---|
+| Tool definitions | Taken from the frozen conversation prefix | The prefix keeps continuity; each request, including continuations, supplies live definitions |
+| Revoked or retired tools | Older state can still resolve them | Refused; a revoked bare name never maps to another tool |
+| MCP servers with similar names | Shorter prefixes can match | The longest exact server prefix wins |
+| Empty or disabled catalog | — | Returns no tools |
+
+#### Images and file writes
+
+| Behavior | Upstream | `refined` |
+|---|---|---|
+| Pasting or reading an image | Can be copied into the cache `assets/` folder | Stays in the conversation; opt in with `copyInputImages: true` |
+| Same-name saves | Overwrite | New name, permission asked again, real path reported |
+| Save success | Can follow a tool's text reply | Requires this provider's receipt for that image and session |
+| Write kind (`WriteArgs.part_of_another_tool_call`) | Not read | Read from the raw field; unknown or conflicting values are refused |
+| Non-image binary writes | Can be staged as an image | Refused |
+| Text write size reported to Cursor | Length of the host's message | Real file size |
+| Reading a copy that was not saved | Can return an older file with that name | Returns the attachment while held, otherwise fails |
+
+#### History, cancellation and recovery
+
+| Behavior | Upstream | `refined` |
+|---|---|---|
+| Other models' tool results on the first switch | Can be missing | Kept in order, including errors and interruptions |
+| Withdrawn tool calls | Late output can count as completed | Stay withdrawn; late output excluded |
+| Late search replies after Stop | — | Ignored only for one strictly matched cancellation after full delivery |
+| Reconnect after a failed Run | Replays from history | Replays only when the prompt accounts for every effect, otherwise stops |
+| Reading the response stream | Several readers | One owner per Run keeps arrival order |
+
+#### Packaging
+
+| Behavior | Upstream | `refined` |
+|---|---|---|
+| Install | npm `cursor-opencode-provider` | Build `cursor-for-opencode` from this branch; npm publishing is disabled |
+| AI SDK entry | Can fall back to npm | Always this build's own `dist/index.js` |
+| Desktop app widget | `./gui-experimental` | Removed; the TUI sidebar, footer and `cursor.usage` RPC remain |
+| TUI usage summary | Per lane | Total remaining allowance or the tightest lane; details on toggle |
+
+#### Upstream fixes included
+
+Merged on upstream `main` after the npm `0.10.0` release:
+[#269](https://github.com/oakimov/cursor-opencode-provider/issues/269) background shell notices,
+[#271](https://github.com/oakimov/cursor-opencode-provider/issues/271) hidden Windows child processes,
+[#272](https://github.com/oakimov/cursor-opencode-provider/issues/272) Enterprise and team allowances,
+[#274](https://github.com/oakimov/cursor-opencode-provider/pull/274) plan-mode image copies,
+[#281](https://github.com/oakimov/cursor-opencode-provider/pull/281) CRLF and BOM edits.
+
+</details>
 
 ## Coding-agent compatibility
 
