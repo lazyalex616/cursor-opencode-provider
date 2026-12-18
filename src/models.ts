@@ -469,9 +469,13 @@ function positiveNumber(value: unknown): number | undefined {
 
 // ── Cache helpers ──
 
+/** Clock corrections smaller than this keep a cache fresh; larger future dates mean a skewed write. */
+const MODEL_CACHE_MAX_FUTURE_SKEW_MS = 5 * 60_000
+
 export function isCacheFresh(cache: ModelCache, ttlMs = MODEL_CACHE_TTL_MS): boolean {
   if (cache.schemaVersion !== MODEL_CACHE_SCHEMA_VERSION) return false
-  return Date.now() - cache.fetchedAt < ttlMs
+  const age = Date.now() - cache.fetchedAt
+  return age >= -MODEL_CACHE_MAX_FUTURE_SKEW_MS && age < ttlMs
 }
 
 /** Empty caches still require discovery, even when recently written. */

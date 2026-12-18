@@ -23,13 +23,15 @@ if (process.env.CURSOR_ISOLATE_SANDBOX === "1") {
     return wrapped
   }
 
+  // node:fs is a mutable CommonJS object at runtime; its typings are not.
+  const mutableFs = fs as unknown as Record<string, unknown>
   for (const name of [
     "mkdtempSync", "mkdirSync", "openSync", "writeFileSync", "readFileSync",
     "rmSync", "rmdirSync", "statSync", "lstatSync", "realpathSync", "accessSync",
     "chmodSync", "unlinkSync", "readdirSync", "existsSync", "appendFileSync",
   ] as const) {
-    const original = fs[name]
-    if (typeof original === "function") fs[name] = wrapFirst(original) as typeof original
+    const original = mutableFs[name]
+    if (typeof original === "function") mutableFs[name] = wrapFirst(original as (...args: any[]) => unknown)
   }
 
 }

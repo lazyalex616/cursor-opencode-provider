@@ -1077,6 +1077,26 @@ describe("prepareCursorShellCreate correlation", () => {
     expect(resolveCursorShellPath()).toBeTruthy()
   })
 
+  it("settles a queued create that is released before its turn and still hands the lane on", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")
+    Object.defineProperty(process, "platform", { value: "linux" })
+    try {
+      const order: string[] = []
+      await armCursorShellCreate("cursor_gate_a", hookCall("echo same"))
+      const b = armCursorShellCreate("cursor_gate_b", hookCall("echo same"))
+        .then(() => order.push("b ran"), () => order.push("b cancelled"))
+      const c = armCursorShellCreate("cursor_gate_c", hookCall("echo same")).then(() => order.push("c ran"))
+      disarmCursorShellCreate("cursor_gate_b")
+      await b
+      disarmCursorShellCreate("cursor_gate_a")
+      await c
+      expect(order).toEqual(["b cancelled", "c ran"])
+      disarmCursorShellCreate("cursor_gate_c")
+    } finally {
+      Object.defineProperty(process, "platform", platform!)
+    }
+  })
+
   it("releases a create when the pending call no longer has a wrapper", async () => {
     const id = "cursor_wrap_gone"
     registerCursorShellCall(id, { background_shell_spawn: true, command: "echo x", working_directory: "/tmp" })

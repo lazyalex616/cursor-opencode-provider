@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import { buildOpenCodeInteractionGuidance, extractTools } from "../src/language-model.js"
 import { decodeMessage } from "../src/protocol/messages.js"
 import { decodeValueToJson, encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
@@ -11,9 +12,9 @@ import {
   toolsToMcpDescriptors,
 } from "../src/protocol/tools.js"
 
-const codeSchema = { type: "object", properties: { code: { type: "string" } }, required: ["code"] } as const
-const execute = { type: "function", name: "execute", inputSchema: codeSchema } as const
-const direct = { type: "function", name: "my_docs_lookup", inputSchema: { type: "object" } } as const
+const codeSchema: LanguageModelV3FunctionTool["inputSchema"] = { type: "object", properties: { code: { type: "string" } }, required: ["code"] }
+const execute: LanguageModelV3FunctionTool = { type: "function", name: "execute", inputSchema: codeSchema }
+const direct: LanguageModelV3FunctionTool = { type: "function", name: "my_docs_lookup", inputSchema: { type: "object" } }
 const servers = ["my.docs", "nested", "denied"]
 
 type Definition = { provider_identifier: string; tool_name: string; input_schema: Uint8Array }

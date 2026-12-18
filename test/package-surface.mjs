@@ -16,7 +16,10 @@ const upstream = "cursor-opencode-provider"
 
 assert.equal(manifest.name, "opencode-grokbuild-provider")
 assert.equal(manifest.private, undefined)
-assert.equal(manifest.version, "0.11.0")
+// The release version is whatever the changelog's newest release heading says.
+assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
+const released = readFileSync(path.join(root, "CHANGELOG.md"), "utf8").match(/^## \[(\d[^\]]*)\]/m)?.[1]
+assert.equal(manifest.version, released, "package.json version must match the newest CHANGELOG release heading")
 assert.deepEqual(Object.keys(manifest.exports).sort(), [
   ".", "./plugin/opencode2", "./server", "./errors",
   "./models", "./pricing", "./auth", "./image-save", "./tui", "./rpc",

@@ -112,12 +112,8 @@ component_management:
     - component_id: plugins
       name: Plugins
       paths:
-        - src/plugin.ts
-        - src/plugin-v2.ts
         - src/plugin-core.ts
         - src/plugin-opencode2.ts
-        - src/classic-tools.ts
-        - src/classic-tool-results.ts
         - src/host-agent-mode.ts
         - src/host-event-bridge.ts
         - src/host-plan-file.ts
@@ -137,7 +133,6 @@ component_management:
         - src/image-save-tool.ts
         - src/image-staging.ts
         - src/web-tools.ts
-        - src/web-search-tool.ts
 
 comment:
   # Show project + patch + per-area breakdown (recipe: show project coverage).
@@ -235,12 +230,8 @@ coverage:
         flags:
           - unit
         paths:
-          - src/plugin.ts
-          - src/plugin-v2.ts
           - src/plugin-core.ts
           - src/plugin-opencode2.ts
-          - src/classic-tools.ts
-          - src/classic-tool-results.ts
           - src/host-agent-mode.ts
           - src/host-event-bridge.ts
           - src/host-plan-file.ts

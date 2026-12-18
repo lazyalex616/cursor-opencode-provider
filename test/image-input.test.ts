@@ -47,6 +47,27 @@ describe("tool-result images", () => {
     expect(result.omittedCount).toBe(1)
   })
 
+  it("releases the unread body when an image URL is refused or declared too large", async () => {
+    const realFetch = globalThis.fetch
+    let cancelled = 0
+    const body = () => new ReadableStream({ cancel() { cancelled++ } })
+    try {
+      for (const response of [
+        () => new Response(body(), { status: 404 }),
+        () => new Response(body(), { status: 200, headers: { "content-type": "image/png", "content-length": String(64 * 1024 * 1024) } }),
+      ]) {
+        globalThis.fetch = (async () => response()) as unknown as typeof fetch
+        const result = await extractCursorToolResultImages([
+          { type: "file", mediaType: "image/png", data: new URL("https://example.test/a.png") },
+        ])
+        expect(result.images).toHaveLength(0)
+      }
+      expect(cancelled).toBe(2)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
   it("honors cancellation even for inline tool media", async () => {
     const controller = new AbortController()
     controller.abort()

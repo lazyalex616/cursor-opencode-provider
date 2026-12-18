@@ -47,7 +47,6 @@ import {
 } from "../src/shell-completion.js"
 import { recordNativeShellExit, registerNativeBackgroundedShell, resetNativeShellViews } from "../src/shell-native.js"
 import { unverifiedWriteReason } from "../src/write-dispatch.js"
-import { withTempHostCache } from "./host-cache.js"
 
 type Prompt = LanguageModelV3CallOptions["prompt"]
 type ClientMessage = Record<string, any>

@@ -4,6 +4,7 @@ import { symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { isProjectConfigDisabled, loadMergedConfig } from "../src/context/rules.js"
+import { collectPlugins } from "../src/context/plugins.js"
 import { buildRequestContext, resetWorkspaceFactsForTests } from "../src/context/build.js"
 import * as gitDiscovery from "../src/context/git.js"
 import { buildEnv, workspaceRootFromRequestContext } from "../src/context/env.js"
@@ -272,5 +273,24 @@ describe("loadMergedConfig OPENCODE_DISABLE_PROJECT_CONFIG", () => {
     const config = await loadMergedConfig(workspace)
     expect(config.mcp?.docs).toEqual({ type: "remote", url: "https://example.test/docs/*literal*/" })
     expect(config.plugin).toContain("fixture/*literal*/")
+  })
+
+  it("keys OpenCode 2 mcp.servers by server id and reads object plugin entries by package", async () => {
+    process.env.OPENCODE_DISABLE_PROJECT_CONFIG = "0"
+    const workspace = path.join(root, "nested")
+    await mkdir(workspace, { recursive: true })
+    await writeFile(path.join(workspace, "opencode.jsonc"), `{
+      "mcp": { "servers": { "github": { "type": "local", "codemode": false } } },
+      "plugins": [{ "package": "opencode-grokbuild-provider", "options": { "nativeMedia": false } }, "opencode-grokbuild-provider"],
+    }`)
+    const first = await loadMergedConfig(workspace)
+    expect(Object.keys(first.mcp ?? {})).toContain("github")
+    expect(first.mcp?.servers).toBeUndefined()
+    expect(first.plugins).toContain("opencode-grokbuild-provider")
+    expect(first.plugins?.some((spec) => typeof spec !== "string")).toBe(false)
+    const ids = async () => (await collectPlugins(workspace, await loadMergedConfig(workspace))).map((plugin) => plugin.id)
+    expect(await ids()).toEqual(await ids())
+    expect((await ids()).filter((id) => id === "opencode-grokbuild-provider")).toHaveLength(1)
+    expect((await ids()).some((id) => id.includes("[object Object]"))).toBe(false)
   })
 })

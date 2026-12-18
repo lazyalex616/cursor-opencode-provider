@@ -36,6 +36,7 @@ import {
 import {
   flushHostAgentModeSwitch,
   handOverHostAgentModeSwitch,
+  hostAgentModeSwitchKind,
   isHostPlanEntryPending,
   queueHostAgentModeSwitch,
   resetHostAgentModeSwitchForTests,
@@ -45,7 +46,7 @@ import { createManagedTerminal } from "../src/terminal-runner.js"
 import { listenForHostSteers, matchEarlySteers, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
 import { nativeShellView, registerNativeBackgroundedShell, resetNativeShellViews } from "../src/shell-native.js"
 import { toolResultFailure } from "../src/opencode2/tool-results.js"
-import { discardPendingCursorImage, stageCursorImage } from "../src/image-staging.js"
+import { discardPendingCursorImage, imageSaveReceiptCount, releaseCursorImageSaveReceipt, stageCursorImage } from "../src/image-staging.js"
 import { hostPlansDir, opencode2PlanDir, setHostCacheDirOverride, setNativePlansDir } from "../src/context/paths.js"
 import { hostSkillFiles, resetHostSkillFilesForTests } from "../src/context/skills.js"
 import { readCache, writeCache } from "../src/models.js"
@@ -994,6 +995,29 @@ describe("opencode2 setup", () => {
     setNativePlansDir(undefined)
   })
 
+  test("a setup that fails part-way releases what it registered, and a retry installs once", async () => {
+    const host = fakeContext()
+    const transform = host.ctx.provider.transform
+    let failures = 2
+    host.ctx.provider.transform = async (callback: (editor: any) => void) => {
+      if (failures-- > 0) throw new Error("provider transform refused")
+      return transform(callback)
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = host.registered.length
+      const disposedBefore = host.disposed.length
+      await expect(plugin.setup(host.ctx)).rejects.toThrow("provider transform refused")
+      const added = host.registered.slice(before)
+      expect(added).toContain("integration.transform")
+      expect(host.disposed.slice(disposedBefore).sort()).toEqual([...added].sort())
+      expect(hostAgentModeSwitchKind()).toBeUndefined()
+    }
+    const cleanup = await setupPlugin(host.ctx)
+    expect(hostAgentModeSwitchKind()).toBe("resumes")
+    await cleanup()
+    expect(hostAgentModeSwitchKind()).toBeUndefined()
+  })
+
   afterEach(async () => {
     const pending = setupCleanups.splice(0)
     for (const cleanup of pending.reverse()) await cleanup()
@@ -1352,10 +1376,12 @@ describe("opencode2 setup", () => {
     sessionLocations.set("ses_img", workspace)
     const permissions: PermissionAssertInput[] = []
     ctx.permission = { assert: async (input: PermissionAssertInput) => { permissions.push(input) } }
+    const receipts = imageSaveReceiptCount()
+    let image_id = ""
     try {
       const target = join(projectDir, "assets", "dot.png")
       const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
-      const image_id = stageCursorImage({ path: target, projectDir, mime: "image/png", data: png })
+      image_id = stageCursorImage({ path: target, projectDir, mime: "image/png", data: png })
       const context = { sessionID: "ses_img", agent: "build", messageID: "msg_img", id: "cursor_img" }
       const result = await registered!.execute({ image_id }, context)
       expect(result.output.bytes).toBe(png.length)
@@ -1367,6 +1393,9 @@ describe("opencode2 setup", () => {
       })
       expect(permissions[1]!.resources[0]).not.toContain("../")
     } finally {
+      // No Run delivers this save's result here, so release its receipt.
+      if (image_id) releaseCursorImageSaveReceipt(image_id)
+      expect(imageSaveReceiptCount()).toBe(receipts)
       rmSync(workspace, { recursive: true, force: true })
       rmSync(projectDir, { recursive: true, force: true })
     }
@@ -1437,10 +1466,42 @@ describe("opencode2 setup", () => {
       expect(readFileSync(target)).toEqual(Buffer.from(png))
       expect(result.output.path).toContain("asked.png")
     } finally {
+      releaseCursorImageSaveReceipt(image_id)
       rmSync(workspace, { recursive: true, force: true })
       rmSync(projectDir, { recursive: true, force: true })
     }
   })
+
+  test.each(["before the call", "while permission is pending"] as const)(
+    "cursor_image_save writes nothing when the tool is cancelled %s", async when => {
+      const { ctx, transforms, sessionLocations } = fakeContext()
+      await setupPlugin(ctx)
+      let execute!: (input: { image_id: string }, context: {
+        sessionID: string; agent: string; messageID: string; id: string; signal: AbortSignal
+      }) => Promise<unknown>
+      transforms.get("tool")!({ add: (tool: { name: string; execute: typeof execute }) => { if (tool.name === "cursor_image_save") execute = tool.execute } })
+      const workspace = mkdtempSync(join(tmpdir(), "oc2-img-stop-"))
+      sessionLocations.set("ses_img_stop", workspace)
+      const controller = new AbortController()
+      ctx.permission = { assert: async () => { if (when === "while permission is pending") controller.abort() } }
+      const target = join(workspace, "assets", "stopped.png")
+      const image_id = stageCursorImage({ path: target, projectDir: workspace, mime: "image/png",
+        data: Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10) })
+      const receipts = imageSaveReceiptCount()
+      if (when === "before the call") controller.abort()
+      try {
+        await expect(execute({ image_id }, {
+          sessionID: "ses_img_stop", agent: "build", messageID: "msg_stop", id: "cursor_stop", signal: controller.signal,
+        })).rejects.toThrow()
+        expect(existsSync(target)).toBe(false)
+        expect(imageSaveReceiptCount()).toBe(receipts)
+      } finally {
+        discardPendingCursorImage(image_id)
+        releaseCursorImageSaveReceipt(image_id)
+        rmSync(workspace, { recursive: true, force: true })
+      }
+    },
+  )
 
   test("cursor_image_save retains a staging failure instead of treating it as permission denial", async () => {
     const { ctx, transforms, sessionLocations } = fakeContext()
@@ -1923,11 +1984,37 @@ describe("opencode2 setup", () => {
             expect(inventory.models.size).toBe(0)
           }
           failing = false
+          // A cold failure backs off briefly; past that, any activity retries.
+          setSystemTime(new Date(Date.now() + 6_000))
           await bus.publish({ type: "session.updated", data: { sessionID: "retry" } })
           await until(() => inventory.models.has("cursor/ready-model"))
-        } finally { warning.mockRestore() }
+        } finally { warning.mockRestore(); setSystemTime() }
       })
     }
+
+    test("a failing cold discovery backs off instead of retrying on every unrelated event", async () => {
+      const bus = fakeEventBus()
+      const { ctx, hooks } = connectedContext()
+      ctx.event.subscribe = bus.subscribe
+      let attempts = 0
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (!String(input).endsWith("/AvailableModels")) return Response.json({})
+        attempts++
+        return Response.json({ error: "unavailable" }, { status: 503 })
+      }) as typeof fetch
+      const warning = spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        await setupPlugin(ctx)
+        const afterSetup = attempts
+        expect(afterSetup).toBeGreaterThan(0)
+        for (let i = 0; i < 5; i++) {
+          await hooks.get("session.context")!({ sessionID: `other-${i}`, model: { providerID: "anthropic", id: "x" }, messages: [], agent: "build", system: [] })
+          await bus.publish({ type: "session.updated", data: { sessionID: `other-${i}` } })
+        }
+        await Bun.sleep(20)
+        expect(attempts).toBe(afterSetup)
+      } finally { warning.mockRestore() }
+    })
 
     test("credential changes during discovery never publish the previous account", async () => {
       const first = deferred()

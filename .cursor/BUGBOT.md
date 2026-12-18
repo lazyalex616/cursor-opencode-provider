@@ -23,7 +23,7 @@ Flag these. The Greptile id is the rule id.
 
 `device-identity` (`src/**`, `test/**`). Do not change device-id or client-identity derivation.
 
-`entrypoints` (`src/index.ts`, `src/plugin.ts`, `src/plugin-v2.ts`, `src/plugin-opencode2.ts`, `package.json`). `CursorPluginV2` must not be exported from the package root. The 1.18 plugin loads only through `./plugin/v2`. OpenCode 2.x loads only `src/plugin-opencode2.ts`, through `./server` for an npm install (package name without a subpath) or `./plugin/opencode2` for direct imports.
+`entrypoints` (`src/index.ts`, `src/plugin-opencode2.ts`, `package.json`). The package supports OpenCode 2 only; `./plugin` and `./plugin/v2` stay removed from the export map. OpenCode 2.x loads only `src/plugin-opencode2.ts`, through `./server` for an npm install (package name without a subpath) or `./plugin/opencode2` for direct imports. The package root exports the SDK factory, never a host plugin.
 
 `provider-boundary` (`src/**`, `test/**`, `package.json`; the review rubric also applies this to the lockfile and published `dist/`). Provider source, tests, package metadata, and published output must not import a compatibility package, detect another host, or alias another provider. Unknown advertised tool names may pass through. Recognizing another host's tool, schema, or result is a blocker.
 

@@ -272,12 +272,16 @@ def parse_stdout(stdout: Path):
 
 def compaction_tokens(db: Path, host_major: str, session_marker: str):
     """Last compaction row only. Assistant usage is a different call."""
-    if host_major != "2" or not db.is_file():
+    # A database that cannot be opened or queried is not an empty history:
+    # report it separately (no row contents in either status).
+    if host_major != "2":
         return None, "no-compaction-row", None
+    if not db.is_file():
+        return None, "db-unavailable", None
     try:
         connection = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
-        return None, "no-compaction-row", None
+        return None, "db-unavailable", None
     try:
         try:
             session, previous = json.loads(session_marker)
@@ -287,8 +291,8 @@ def compaction_tokens(db: Path, host_major: str, session_marker: str):
                    order by seq desc limit 1""",
                 (session, previous, previous),
             ).fetchone()
-        except sqlite3.Error:
-            return None, "no-compaction-row", None
+        except sqlite3.DatabaseError:
+            return None, "db-unreadable", None
     finally:
         connection.close()
     if row is None:

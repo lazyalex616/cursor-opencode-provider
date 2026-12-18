@@ -39,6 +39,22 @@ export function resetConversationBindingsForTests(): void {
   remintedBySession.clear()
 }
 
+/**
+ * The host deleted this session: no later turn can resume its conversation, so
+ * its in-memory checkpoint and blobs go with the binding.
+ */
+export function forgetConversationSession(sessionKey: string): void {
+  if (!sessionKey) return
+  const ids = new Set([activeBySession.get(sessionKey), remintedBySession.get(sessionKey), sessionIdToUuid(sessionKey)])
+  activeBySession.delete(sessionKey)
+  remintedBySession.delete(sessionKey)
+  for (const id of ids) {
+    if (!id) continue
+    clearCheckpoint(id)
+    clearConversationBlobs(id)
+  }
+}
+
 export function hasConversationBinding(sessionKey: string): boolean {
   return activeBySession.has(sessionKey) || remintedBySession.has(sessionKey)
 }

@@ -1,11 +1,11 @@
 ---
 name: release
-description: Release cursor-opencode-provider from main (version bump, changelog finalize, tag, npm publish verification). Use whenever the user asks to release, ship, publish, bump the version, cut a v* tag, or push a release of this package — even if they only say "release" or "publish to npm". Work on main only; never open a PR.
+description: Release opencode-grokbuild-provider from the Opencode-GrokBuild-Provider branch of lazyalex616/cursor-opencode-provider (version bump, changelog finalize, PDF readers, tag, GitHub Release, npm publish verification). Use whenever the user asks to release, ship, publish, bump the version, cut a v* tag, or push a release of this package — even if they only say "release" or "publish to npm". Release only with the maintainer's approval.
 ---
 
-# Release cursor-opencode-provider
+# Release opencode-grokbuild-provider
 
-Release from `main` only. Never open a PR. Never print secrets. Never edit policy docs (`AGENTS.md`, `CONTRIBUTING.md`, `docs/review-rules.md`, `.greptile/`).
+Release from the fork branch `Opencode-GrokBuild-Provider` (remote `fork` = `lazyalex616/cursor-opencode-provider`) only, and only with the maintainer's approval. Never push to the upstream repository. Never print secrets. Never edit policy docs (`AGENTS.md`, `CONTRIBUTING.md`, `docs/review-rules.md`, `.greptile/`).
 
 The release is two commits, in order. Do not fold them into one.
 
@@ -16,8 +16,8 @@ On any failed gate, stop and report. Do not fix product code in this skill excep
 
 ## 1. Preconditions
 
-1. Check out the latest `origin/main` (fetch, fast-forward or reset only if the working tree is clean and the user is already on main).
-2. Look up CI for that commit. If a run is in progress, wait until it finishes. Stop and report if the finished run is not green.
+1. Fetch `fork` and check out the latest `fork/Opencode-GrokBuild-Provider` (fast-forward only, with a clean working tree).
+2. Look up the CI workflow run for that commit (`gh run list --repo lazyalex616/cursor-opencode-provider --branch Opencode-GrokBuild-Provider`). If a run is in progress, wait until it finishes. Stop and report if the finished run is not green.
 3. Stop and report if `CHANGELOG.md` `[Unreleased]` is empty (no user-facing entries to ship).
 
 ## 2. Gated checks
@@ -30,25 +30,21 @@ bun run generate:pricing && bun run check:pricing
 bun run generate:images
 bun run typecheck
 bun test
-bun run test:node-http2
 bun run build
-bash scripts/live-test.sh
 ```
 
 `generate:images` needs a Cursor credential. It probes each model Cursor lists once, when that model has no recorded result. It does not retest a recorded model unless `--model <id>` or `--all` is requested, and it does not drop ids the account does not list unless `--prune` is requested. A failed or unclear probe changes nothing: an untested model is tried again next time, and a retested one keeps its previous result. Rerun until exit 0.
 
-Pricing: map any new Cursor display name in `scripts/generate-cursor-pricing.ts`, add the wire id to `test/fixtures/cursor-pricing-models.txt`, and update the offline snapshot under `test/fixtures/pricing-offline/` so the saved inputs regenerate `src/pricing-data.ts` byte for byte:
+Pricing: map any new display name in `scripts/generate-cursor-pricing.ts`, add the wire id to `test/fixtures/cursor-pricing-models.txt`, and update the offline snapshot under `test/fixtures/pricing-offline/` so the saved inputs regenerate `src/pricing-data.ts` byte for byte:
 
 - pricing bullet in `pricing.md`
 - context stub in `context.md`
 - model page in `pages/<slug>.html`, where `<slug>` is the wire id with dots replaced by hyphens
 - `notes.html` when a note changes a long-context threshold
 
-Regenerate until `bun run generate:pricing` exits 0 and the offline pricing tests pass. Commit this mapping with commit 1, before the version bump (`publish.yml` requires the mapping on main before the version commit).
+Run the full test suite on both Windows and Linux. Report any test the environment cannot run (for example isolation tests that need unprivileged user namespaces) separately from failures.
 
-Live test: `bash scripts/live-test.sh` runs the pong smoke test against the built plugin with the latest OpenCode 2.x. `--narration` is the only flag; do not pass `--live` (this script ignores it; `--live` belongs to `scripts/isolated-check.sh`). Require `PLUGIN_INIT_COUNT=1`, a passing `LIVE_TEST`, and per-call token stats by category plus a total.
-
-Push commit 1 to `main` and wait until CI on that commit is green before commit 2. If CI fails, fix with another pre-release commit and wait again. Do not bump the version until that CI is green.
+Push commit 1 to `Opencode-GrokBuild-Provider` (or merge it through a fork PR) and wait until CI on that commit is green before commit 2.
 
 ## 3. Decide the bump
 
@@ -60,33 +56,35 @@ From commits and `[Unreleased]` entries since the last `v*` tag:
 | **patch** | Only fixes, pricing/model-data updates, docs, tests, or internal changes |
 | **major / breaking** | Never bump. Stop and report that a manual major release is needed |
 
-Re-check this after commit 1. A pricing-only addition is a patch; an Unreleased feature still makes the bump minor.
-
 ## 4. Version-bump commit
 
 1. Set `"version"` in `package.json` to `X.Y.Z`.
-2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (UTC date) and insert a fresh empty `## [Unreleased]` above it.
-3. Commit as `release: vX.Y.Z` and push to `main`. This commit contains only the version and the changelog heading.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (UTC date) and insert a fresh empty `## [Unreleased]` above it. `test/package-surface.mjs` requires the newest release heading to equal the package version.
+3. Commit as `release: vX.Y.Z` and push to `Opencode-GrokBuild-Provider`. Wait for CI on that commit to finish green.
 
-Do not tag yet. Do not include mapping, fixture, test, or skill fixes in this commit.
+## 5. PDF readers
 
-## 5. Wait for CI on the version commit
+The TypeScript build does not produce the native PDF readers. Before publishing, `dist/pdf-reader/` must hold both:
 
-Wait until every CI job on that pushed commit has finished green. If any job fails, stop without tagging and report.
+- `win32-x64/cursor-pdf-reader.exe`, built with `node scripts/build-pdf.mjs` on Windows
+- `linux-x64/cursor-pdf-reader`, the static musl build made on ITSC-Ubuntu
 
-## 6. Tag and Publish
+plus `LICENSE-grok-build` and `THIRD_PARTY.md`. `prepublishOnly` runs `test/release-artifacts.mjs`, which refuses a package missing either reader. Confirm `npm pack --dry-run` lists both binaries.
 
-1. Tag `vX.Y.Z` on that exact commit and push the tag.
-2. Wait for the Publish workflow run for the tag to finish green.
+## 6. Tag, GitHub Release and npm
+
+1. Tag `vX.Y.Z` on the version commit and push the tag to `fork`.
+2. Create the GitHub Release `vX.Y.Z` on `lazyalex616/cursor-opencode-provider` with English notes from the changelog section.
+3. Run `npm publish` from the release checkout (there is no publish workflow).
 
 ## 7. Verify on npm
 
 Confirm:
 
-- `npm view cursor-opencode-provider version` equals `X.Y.Z`
-- `npm view cursor-opencode-provider dist-tags.latest` equals `X.Y.Z`
-- provenance attestation is present
+- `npm view opencode-grokbuild-provider version` equals `X.Y.Z`
+- `npm view opencode-grokbuild-provider dist-tags.latest` equals `X.Y.Z`
+- a clean `npm install opencode-grokbuild-provider@X.Y.Z` contains both PDF readers
 
 ## Report
 
-Briefly report: version and why patch or minor, check results, both commit SHAs, tag, Publish run URL, and npm verification.
+Briefly report: version and why patch or minor, check results, both commit SHAs, tag, GitHub Release URL, and npm verification.

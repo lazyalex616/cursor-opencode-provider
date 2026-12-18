@@ -13,7 +13,7 @@ import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForCo
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { APICallError, type LanguageModelV3CallOptions, type LanguageModelV3Prompt, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import { APICallError, type LanguageModelV3CallOptions, type LanguageModelV3FunctionTool, type LanguageModelV3Prompt, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { billingLedger } from "../src/billing.js"
 import { CursorLocalCancellationError } from "../src/errors.js"
 import { createCursor, type CursorRetryOptions } from "../src/index.js"
@@ -209,7 +209,7 @@ afterEach(async () => {
 const checkpoint = (n: number) => Uint8Array.from([0x2a, 5, 8, 42, 16, 0x80, n])
 const user = (text: string): LanguageModelV3Prompt[number] => ({ role: "user", content: [{ type: "text", text }] })
 const assistant = (text: string): LanguageModelV3Prompt[number] => ({ role: "assistant", content: [{ type: "text", text }] })
-const tools = [{ type: "function" as const, name: "bash", description: "Run a shell command", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
+const tools: LanguageModelV3FunctionTool[] = [{ type: "function", name: "bash", description: "Run a shell command", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
 const SESSION = "ses_native_compaction"
 
 function model(retry?: CursorRetryOptions) {
@@ -738,7 +738,7 @@ describe("native compaction", () => {
   })
 
   it.each([true, false])("applies the held turn's edit rule to a staged plan a compaction delivers (edits denied: %p)", async (denied) => {
-    const stageTools = [...tools, { type: "function" as const, name: "cursor_plan_stage", description: "Stage the plan", inputSchema: { type: "object", properties: {} } }]
+    const stageTools: LanguageModelV3FunctionTool[] = [...tools, { type: "function", name: "cursor_plan_stage", description: "Stage the plan", inputSchema: { type: "object", properties: {} } }]
     script = (run, message) => {
       if (runs.indexOf(run) === 0) {
         if (message.run_request) {
@@ -1681,7 +1681,7 @@ describe("compaction when the checkpoint is missing host history", () => {
         run.end()
       }
     }
-    const todoTool = { type: "function" as const, name: "todowrite", inputSchema: { type: "object", properties: { todos: { type: "array" } } } }
+    const todoTool: LanguageModelV3FunctionTool = { type: "function", name: "todowrite", inputSchema: { type: "object", properties: { todos: { type: "array" } } } }
     const first = await read({ prompt: [user("Run make")], tools: [...tools, todoTool] })
     const calls = first.flatMap((part) => part.type === "tool-call" ? [part] : [])
     expect(calls).toHaveLength(last === "only a bridged todowrite" ? 1 : 2)

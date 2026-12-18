@@ -374,6 +374,26 @@ describe("pollForTokens", () => {
     )
     expect(result.accessToken).toBe("example-access-token")
   }, 10000)
+
+  it("stops at the overall budget even while a poll request is still pending", async () => {
+    using server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) })
+    const started = performance.now()
+    await expect(
+      pollForTokens("u", "v", `http://localhost:${server.port}`, undefined, 150, 1_500),
+    ).rejects.toThrow(AuthTimeoutError)
+    expect(performance.now() - started).toBeLessThan(4_000)
+  }, 10000)
+
+  it("cancels during the wait without sending another request", async () => {
+    let requests = 0
+    using server = Bun.serve({ port: 0, fetch() { requests++; return new Response("Not found", { status: 404 }) } })
+    const ctrl = new AbortController()
+    const poll = pollForTokens("u", "v", `http://localhost:${server.port}`, ctrl.signal)
+    setTimeout(() => ctrl.abort(), 50)
+    await expect(poll).rejects.toThrow("Poll cancelled")
+    await Bun.sleep(1_200)
+    expect(requests).toBe(0)
+  }, 10000)
 })
 
 // ── Checksum round-trip ──

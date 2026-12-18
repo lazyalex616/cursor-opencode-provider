@@ -333,6 +333,70 @@ describe("cursor.usage RPC", () => {
     await service.dispose()
   })
 
+  it("a lookup that resolves the previous login after a switch does not reclaim the watch", async () => {
+    const h = harness()
+    const first = h.token!
+    const second = jwt("auth0|user-b")
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const token = new Headers(init?.headers).get("authorization")
+      const includedSpend = token === `Bearer ${first}` ? 500 : 900
+      return Response.json(String(input).endsWith("/GetPlanInfo")
+        ? { planInfo: { planName: "Pro" } }
+        : { ...usage, planUsage: { includedSpend, limit: 1000 } })
+    }) as typeof fetch
+    let releaseLookup!: () => void
+    const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve })
+    let holdLookup = false
+    const resolve = h.ctx.integration.connection.resolve
+    ;(h.ctx.integration.connection as { resolve: typeof resolve }).resolve = async (...args) => {
+      if (holdLookup) {
+        holdLookup = false
+        const stale = { type: "key", key: first }
+        await lookupGate
+        return stale as Awaited<ReturnType<typeof resolve>>
+      }
+      return resolve(...args)
+    }
+    let now = 1_900_000_000_000
+    const service = (await registerCursorUsage(h.ctx, { cacheRoot: await root(), now: () => now }))!
+    const used = (state: UsageState | undefined) => state?.snapshot?.lanes.find((lane) => lane.id === "total")?.usedPercent
+    const get = () => h.handlers().get({}, { signal: new AbortController().signal }) as Promise<UsageState>
+    expect(used(await get())).toBe(50)
+
+    now += 31_000
+    holdLookup = true
+    const slow = get()
+    await settle()
+    h.token = second
+    const switched = h.emitted.length
+    service.credentialChanged()
+    await settle()
+    expect(used(h.emitted.at(-1))).toBe(90)
+    releaseLookup()
+    expect(used(await slow)).toBe(90)
+    await settle()
+    expect(h.emitted.slice(switched).map(used).filter((value) => value !== 90)).toEqual([])
+    await service.dispose()
+  })
+
+  it("stops watching once no client has read for a whole consumer window", async () => {
+    serveDashboard()
+    const h = harness()
+    const cacheRoot = await root()
+    const file = path.join(cacheRoot, USAGE_CACHE_DIR, `${usageAccountKey(h.token!).key}.json`)
+    let now = Date.now()
+    const service = (await registerCursorUsage(h.ctx, { cacheRoot, now: () => now }))!
+    const snapshot = (await h.handlers().get({}, { signal: new AbortController().signal }) as UsageState).snapshot!
+    now += 11 * 60_000
+    // A login change while nobody watches also drops the old account's watch.
+    service.credentialChanged()
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, JSON.stringify({ version: 1, updatedAt: now, snapshot: { ...snapshot, fetchedAt: now } }))
+    await new Promise((resolve) => setTimeout(resolve, 2_500))
+    expect(h.emitted).toHaveLength(0)
+    await service.dispose()
+  }, 15_000)
+
   it("reads nothing more for a read that ends after disposal", async () => {
     const h = harness()
     let release!: () => void

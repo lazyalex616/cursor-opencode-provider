@@ -96,9 +96,15 @@ function cursorImageBudget(value: number): number {
   return Math.min(MAX_CURSOR_IMAGE_INPUT_BYTES, Math.max(0, Math.floor(value)))
 }
 
+/** Release an unread response body; the primary rejection stays the error the caller sees. */
+async function discardBody(response: Response): Promise<void> {
+  try { await response.body?.cancel() } catch { /* the original failure is what matters */ }
+}
+
 async function readResponseBytes(response: Response, remaining: number): Promise<Uint8Array> {
   const declaredLength = Number(response.headers.get("content-length"))
   if (Number.isFinite(declaredLength) && declaredLength > remaining) {
+    await discardBody(response)
     assertImageSize(declaredLength, remaining)
   }
   if (!response.body) {
@@ -162,6 +168,7 @@ async function resolveImageData(
 
   const response = await fetch(value, { signal })
   if (!response.ok) {
+    await discardBody(response)
     return unsupported(
       "image URL input",
       `Cursor provider could not fetch image URL (HTTP ${response.status})`,

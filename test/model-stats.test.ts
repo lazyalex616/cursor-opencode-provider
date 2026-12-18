@@ -348,6 +348,16 @@ con.commit()`,
     record(stale, empty, sessionUsage(db, 2))
     expect(readRecords(stale)[0]).toMatchObject({ usage: "missing", session_usage: "no-compaction-row" })
 
+    // A missing database and one without the table are failures, not an empty history.
+    const absent = path.join(dir, "absent.jsonl")
+    record(absent, empty, sessionUsage(path.join(dir, "missing.db")))
+    expect(readRecords(absent)[0]).toMatchObject({ usage: "missing", session_usage: "db-unavailable" })
+    const schemaless = path.join(dir, "schemaless.db")
+    fs.writeFileSync(schemaless, "")
+    const noSchema = path.join(dir, "no-schema.jsonl")
+    record(noSchema, empty, sessionUsage(schemaless))
+    expect(readRecords(noSchema)[0]).toMatchObject({ usage: "missing", session_usage: "db-unreadable" })
+
     const bare = path.join(dir, "bare.db")
     const bareCreated = spawnSync(
       "python3",

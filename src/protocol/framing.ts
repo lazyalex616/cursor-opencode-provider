@@ -37,6 +37,67 @@ export function decodeFramePayload(frame: Frame): Uint8Array {
   return frame.flags & FLAG_GZIP ? gunzipSync(frame.payload) : frame.payload
 }
 
+/**
+ * Assembles Connect frames from transport chunks. Chunks are queued as they
+ * arrive; a frame's bytes are copied once, when the whole frame is present,
+ * so a large message split into many chunks costs linear copying.
+ */
+export class FrameAssembler {
+  private chunks: Uint8Array[] = []
+  private head = 0
+  private buffered = 0
+  private need: { flags: number; length: number } | undefined
+
+  /** Frames completed by this chunk, in arrival order. */
+  push(chunk: Uint8Array): Frame[] {
+    if (chunk.length) {
+      this.chunks.push(chunk)
+      this.buffered += chunk.length
+    }
+    const frames: Frame[] = []
+    while (true) {
+      if (!this.need) {
+        if (this.buffered < 5) break
+        const header = this.take(5)
+        const length = ((header[1] << 24) | (header[2] << 16) | (header[3] << 8) | header[4]) >>> 0
+        this.need = { flags: header[0], length }
+      }
+      if (this.buffered < this.need.length) break
+      frames.push({ flags: this.need.flags, payload: this.take(this.need.length) })
+      this.need = undefined
+    }
+    return frames
+  }
+
+  /** Bytes received but not yet part of a complete frame. */
+  get pendingBytes(): number {
+    return this.buffered + (this.need ? 5 : 0)
+  }
+
+  private take(length: number): Uint8Array {
+    const first = this.chunks[0]
+    if (first && first.length - this.head >= length) {
+      const out = first.subarray(this.head, this.head + length)
+      this.head += length
+      this.buffered -= length
+      if (this.head === first.length) { this.chunks.shift(); this.head = 0 }
+      return out
+    }
+    const out = new Uint8Array(length)
+    let offset = 0
+    while (offset < length) {
+      const chunk = this.chunks[0]!
+      const count = Math.min(length - offset, chunk.length - this.head)
+      out.set(chunk.subarray(this.head, this.head + count), offset)
+      offset += count
+      this.head += count
+      if (this.head === chunk.length) { this.chunks.shift(); this.head = 0 }
+    }
+    this.buffered -= length
+    return out
+  }
+}
+
 export function* streamFrames(buffer: Uint8Array): Generator<Frame, void, void> {
   let offset = 0
   while (offset + 5 <= buffer.length) {
@@ -51,59 +112,4 @@ export function* streamFrames(buffer: Uint8Array): Generator<Frame, void, void> 
     yield { flags, payload: buffer.subarray(start, start + len) }
     offset = start + len
   }
-}
-
-export async function* asyncStreamFrames(
-  stream: ReadableStream<Uint8Array>,
-): AsyncGenerator<Frame, void, void> {
-  const reader = stream.getReader()
-  const chunks: Uint8Array[] = []
-  let pendingLength = 0
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done && chunks.length === 0) return
-      if (value) {
-        chunks.push(value)
-        pendingLength += value.length
-      }
-
-      // Try to parse frames from accumulated data
-      const merged = mergeChunks(chunks)
-      const frames = Array.from(streamFrames(merged))
-      const consumed = frames.reduce((sum, f) => sum + 5 + f.payload.length, 0)
-
-      if (frames.length > 0) {
-        for (const frame of frames) {
-          yield frame
-        }
-        // Keep any trailing bytes for next iteration
-        const remaining = merged.subarray(consumed)
-        chunks.length = 0
-        if (remaining.length > 0) {
-          chunks.push(remaining)
-          pendingLength = remaining.length
-        } else {
-          pendingLength = 0
-        }
-      }
-
-      if (done) return
-    }
-  } finally {
-    reader.releaseLock()
-  }
-}
-
-function mergeChunks(chunks: Uint8Array[]): Uint8Array {
-  if (chunks.length === 1) return chunks[0]
-  const total = chunks.reduce((s, c) => s + c.length, 0)
-  const merged = new Uint8Array(total)
-  let offset = 0
-  for (const c of chunks) {
-    merged.set(c, offset)
-    offset += c.length
-  }
-  return merged
 }

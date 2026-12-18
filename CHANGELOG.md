@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A conversation snapshot larger than the restore limit is no longer written over the last restorable one; the next restart keeps the earlier checkpoint instead of discarding both.
+- A video or PDF the provider rejected locally (wrong container, URL instead of inline bytes, unsupported format) no longer blocks the next text-only message.
+- Cancelling `cursor_image_save` before or during its permission prompt writes nothing and leaves no save receipt.
+- OpenCode 2 `mcp.servers` entries keep their server namespace for direct MCP tools, and `{ package, options }` plugin entries no longer add a growing `[object Object]` line to the request context.
+- A shell call released while waiting behind an identical command settles instead of hanging, and the next call still gets its turn.
+- Duplicate todo IDs in the optional todo fallback each get a free suffix, so no task is dropped.
+- The usage sidebar no longer shows the previous account after a login switch, no longer moves backwards when an older poll answers after a push, and stops watching usage files once no client has read for ten minutes.
+- Recent spend is kept when Cursor reports exactly 50,000 usage events, and an exact multiple of the page size needs no extra request.
+- Browser sign-in stops after five minutes in total, including stalled requests, and cancelling it sends no further request.
+- A plugin setup that fails part-way releases what it registered, so a retry does not stack duplicate callbacks or mode switches.
+- A failing model discovery before any catalog loaded backs off instead of retrying on every unrelated event.
+- A model cache dated in the future (after a clock correction) is refreshed instead of staying fresh.
+- Image URLs that are refused or declared too large release their response body.
+- Large inbound messages split into many network chunks are assembled with one copy instead of re-copying the partial frame on every chunk.
+- Retry bookkeeping hashes attachment bytes instead of serializing them byte by byte into JSON.
+- Deleting a session releases its conversation's in-memory checkpoint and blobs.
+- The published type declarations compile in a strict consumer without `skipLibCheck`.
+
+### Changed
+
+- Publishing checks the package version against the newest changelog release and refuses a package without both PDF readers.
+
 ## [0.11.0] - 2026-12-18
 
 ### Breaking Changes

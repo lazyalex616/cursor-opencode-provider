@@ -266,6 +266,29 @@ describe("Cursor usage TUI plugin", () => {
     expect(text(next.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("剩余 75.00%")
   })
 
+  it("keeps a pushed update when an older refresh answers or fails after it", async () => {
+    const pending: { resolve: (value: UsageState) => void; reject: (error: unknown) => void }[] = []
+    let answers = 0
+    const h = host({ get: () => ++answers === 1 ? Promise.resolve(state) : new Promise((resolve, reject) => { pending.push({ resolve, reject }) }) })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    const footer = () => text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))
+    const at = (usedPercent: number): UsageState => ({ snapshot: { ...state.snapshot!, lanes: [{ id: "total", label: "Total", usedPercent }] } })
+    h.command("cursor.usage.refresh").run()
+    await settle()
+    h.changed(at(60))
+    pending.shift()!.resolve(at(40))
+    await settle()
+    expect(footer()).toBe("剩余 40.00%")
+    h.command("cursor.usage.refresh").run()
+    await settle()
+    h.changed(at(80))
+    pending.shift()!.reject({ type: "Internal", message: "late failure" })
+    await settle()
+    expect(footer()).toBe("剩余 20.00%")
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).not.toContain("Last update failed")
+  })
+
   it("shows a failed refresh with the RPC failure's message", async () => {
     let answers = 0
     const h = host({ get: () => ++answers === 1 ? Promise.resolve(state) : Promise.reject({ type: "Internal", message: "server gone" }) })

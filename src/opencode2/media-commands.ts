@@ -5,7 +5,7 @@ import { sessionRulesDenyEdits } from "../protocol/session-edits.js"
 import { cursorModeRole } from "../protocol/cursor-mode.js"
 import { getActiveCursorMode } from "../protocol/switch-mode.js"
 import { asRecord } from "../values.js"
-import { GENERATION_OPTION, nativeAccess, userBatchStart, type NativeMediaOptions } from "../native-media.js"
+import { GENERATION_OPTION, MEDIA_REJECTION_PREFIX, nativeAccess, rejectMedia, userBatchStart, type NativeMediaOptions } from "../native-media.js"
 import { hostTailNote } from "../prompt-history.js"
 import type { PluginContext, SessionContext } from "./types.js"
 
@@ -48,15 +48,16 @@ export async function registerMediaCommands(ctx: PluginContext, media: NativeMed
 // prompt. An earlier rejected video can otherwise block every later message,
 // or be uploaded unintentionally after the user switches to a capable model.
 // Drop only failed media requests with a proven boundary before a newer user,
-// and only when this provider rejected the attachment locally. Any other
-// failure (network, rate limit, cancel) keeps the user's request in history.
+// and only when this provider rejected the attachment locally (every such
+// rejection carries MEDIA_REJECTION_PREFIX). Any other failure (network, rate
+// limit, cancel) keeps the user's request in history.
 const LOCAL_MEDIA_REJECTION = /(?:Cursor|Grok Build) (?:attachment|requires inline attachment bytes)|native inline video|Native PDF input|native generation|native attachment/i
 
 function localMediaRejection(item: Record<string, unknown> | undefined): boolean {
   const error = asRecord(item?.error)
   const text = [item?.error, error?.message, error?.name, asRecord(error?.data)?.message, item?.message]
     .filter((value): value is string => typeof value === "string").join("\n")
-  return LOCAL_MEDIA_REJECTION.test(text)
+  return text.includes(MEDIA_REJECTION_PREFIX.trim()) || LOCAL_MEDIA_REJECTION.test(text)
 }
 
 export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"]) {
@@ -115,8 +116,8 @@ export function scopeMediaRequest(event: SessionContext, options: NativeMediaOpt
   if (kind && (!wireId || event.agent === "plan" || event.agent === "ask")) {
     throw new Error("Native generation requires an available Grok Build model and a writable agent.")
   }
-  if (video && !access.video) throw new Error("This Grok Build model cannot receive native inline video. Select an enabled Gemini model explicitly.")
-  if (pdf && !access.pdf) throw new Error("Native PDF input is unavailable on the selected Grok Build model.")
+  if (video && !access.video) rejectMedia("This Grok Build model cannot receive native inline video. Select an enabled Gemini model explicitly.")
+  if (pdf && !access.pdf) rejectMedia("Native PDF input is unavailable on the selected Grok Build model.")
   if (kind === "video" && !access.generatedVideo) throw new Error("Native video generation is disabled.")
   const selected = Object.entries(event.tools).filter(([name, t]) => name === "read" ||
     (kind && options.imagePaths && isCursorImagePathTool(name, t.description)) ||

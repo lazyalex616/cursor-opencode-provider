@@ -880,6 +880,14 @@ describe("isCacheFresh", () => {
     expect(isCacheFresh(cache, 10000)).toBe(true)
     expect(isCacheFresh(cache, 1000)).toBe(false)
   })
+
+  it("treats a cache dated well in the future as stale, but tolerates small clock skew", () => {
+    const at = (offset: number) => ({ models: [], fetchedAt: Date.now() + offset, schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+    expect(isCacheFresh(at(365 * 86400_000))).toBe(false)
+    expect(isCacheFresh(at(60 * 60_000))).toBe(false)
+    expect(isCacheFresh(at(60_000))).toBe(true)
+    expect(isCacheFresh(at(0))).toBe(true)
+  })
 })
 
 describe("cacheFilePath", () => {

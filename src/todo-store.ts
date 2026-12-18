@@ -61,7 +61,8 @@ export function normalizeSessionTodos(value: unknown): SessionTodo[] {
     const todo = normalizeSessionTodo(item, out.length)
     if (!todo) continue
     let id = todo.id
-    if (seen.has(id)) id = `${id}-${out.length + 1}`
+    // A duplicate gets the first free suffix, so no two rows share an ID.
+    for (let suffix = out.length + 1; seen.has(id); suffix++) id = `${todo.id}-${suffix}`
     seen.add(id)
     out.push(id === todo.id ? todo : { ...todo, id })
   }

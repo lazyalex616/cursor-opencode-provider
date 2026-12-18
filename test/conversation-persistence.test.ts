@@ -6,10 +6,12 @@ import { gunzipSync, gzipSync } from "node:zlib"
 import {
   conversationCacheDirectoryPath,
   conversationCacheFilePath,
+  ConversationSnapshotTooLargeError,
   getPersistedConversation,
   loadPersistedConversation,
   persistConversation,
   resetConversationPersistenceForTests,
+  setConversationCacheLimitForTests,
   waitForConversationMaintenanceForTests,
 } from "../src/protocol/conversation-persistence.js"
 import {
@@ -18,6 +20,7 @@ import {
 } from "../src/protocol/conversation-state.js"
 import {
   bindConversationId,
+  forgetConversationSession,
   MAX_ACTIVE_CONVERSATION_BINDINGS,
   resetConversationBindingsForTests,
   restoreConversationBinding,
@@ -723,6 +726,51 @@ describe("conversation restart persistence", () => {
     if (process.platform !== "win32") {
       expect((await stat(filePath)).mode & 0o777).toBe(0o600)
       expect((await stat(conversationCacheDirectoryPath(root))).mode & 0o777).toBe(0o700)
+    }
+  })
+
+  it("a deleted session releases its conversation's checkpoint and blobs, including a reminted one", () => {
+    const sessionKey = "ses_deleted"
+    const original = bindConversationId(sessionKey).conversationId
+    const reminted = bindConversationId(sessionKey, { reset: true }).conversationId
+    const blobId = new Uint8Array(32).fill(9)
+    for (const id of [original, reminted]) {
+      setCheckpoint(id, Uint8Array.of(1, 2, 3))
+      setConversationBlob(id, blobId, Uint8Array.of(4))
+    }
+    const other = bindConversationId("ses_kept").conversationId
+    setCheckpoint(other, Uint8Array.of(5))
+    forgetConversationSession(sessionKey)
+    for (const id of [original, reminted]) {
+      expect(getCheckpoint(id)).toBeUndefined()
+      expect(getConversationBlob(id, blobId)).toBeUndefined()
+    }
+    expect(getCheckpoint(other)).toBeDefined()
+    expect(bindConversationId(sessionKey).conversationId).toBe(original)
+  })
+
+  it("refuses to publish a snapshot the reader would discard and keeps the restorable one", async () => {
+    const root = await cacheRoot()
+    const sessionKey = "ses_oversized"
+    const blob = (id: number, bytes: number) => ({ id: id.toString(16).padStart(64, "0"), data: new Uint8Array(bytes).fill(id) })
+    const save = (conversationId: string, blobs: ReturnType<typeof blob>[]) => persistConversation(root, {
+      sessionKey, conversationId, blobs, requestContext: { rules_info_complete: true },
+    })
+    setConversationCacheLimitForTests(64 * 1024)
+    try {
+      await save("small-conversation", [blob(1, 1024)])
+      // Incompressible content, so the compressed file also crosses the limit.
+      const noise = new Uint8Array(96 * 1024).map((_, index) => (index * 2654435761) >>> 24)
+      await expect(save("large-conversation", [{ id: "2".padStart(64, "0"), data: noise }]))
+        .rejects.toBeInstanceOf(ConversationSnapshotTooLargeError)
+      expect((await getPersistedConversation(root, sessionKey))?.conversationId).toBe("small-conversation")
+      clearMemory()
+      setConversationCacheLimitForTests(64 * 1024)
+      const reopened = await loadPersistedConversation(root, sessionKey)
+      expect(reopened.status).toBe("restored")
+      expect(reopened.value?.conversationId).toBe("small-conversation")
+    } finally {
+      setConversationCacheLimitForTests()
     }
   })
 })

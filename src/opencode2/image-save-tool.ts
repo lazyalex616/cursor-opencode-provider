@@ -103,7 +103,7 @@ function registerSaver(draft: ToolDraft, ctx: PluginContext, mode: "image" | "ar
       if (mode !== "image" && (context.agent === "plan" || context.agent === "ask")) {
         throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} This agent cannot save native artifacts.`)
       }
-      const signal = mode !== "image" ? context.signal : undefined
+      const signal = context.signal
       const directory = await workspaceForSession(ctx, sessionID)
       const assertPermission = ctx.permission?.assert
       const fallbackAsk = toolAsk(context)
