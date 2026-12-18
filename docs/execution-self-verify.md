@@ -1,6 +1,6 @@
 # Shell, error, cancellation, and runtime-file self-verification
 
-Run native OpenCode 1 and native OpenCode 2 separately. A pass on one does not establish the other. Additional OCP consumers are separate compatibility runs. This reusable procedure originated with PR #51; it tests the loaded revision, not an assumed historical build. The native-shell redesign remains a separate task in [tasks/todo.md](../tasks/todo.md). File-tool and early-steer checks are in [host acceptance](host-compat-acceptance.md).
+Run native OpenCode 2. Additional OCP consumers are separate compatibility runs. This reusable procedure originated with PR #51; it tests the loaded revision, not an assumed historical build. The native-shell redesign remains a separate task in [tasks/todo.md](../tasks/todo.md). File-tool and early-steer checks are in [host acceptance](host-compat-acceptance.md).
 
 ## Operator setup — do not paste this section as an agent task
 
@@ -241,13 +241,13 @@ Write a Markdown report outside the scratch payload directory, with:
 3. Separate behavioral and exact-wire verdicts. Missing decoded-frame evidence cannot negate a demonstrated behavioral pass, but prevents a full protocol pass.
 4. A complete unexpected-failure inventory, separate from expected injected failures. Include corrected retries and dynamic invocation mistakes. State the first divergent event and smallest reproduction; do not speculate about its cause.
 5. Resource/side-effect inventory: canary hashes, duplicate-execution counters, test-owned surviving processes, reserved records/indexes/jobs, and remaining evidence. Keep pending jobs distinct from completed terminal records intentionally retained for reading.
-6. Overall verdict: **passed** only when all required cases for the claimed scope passed and no unexpected error occurred. Any demonstrated unexpected failure makes the exercised scope **failed**, even when other cases are blocked; report missing coverage separately as **incomplete/blocked**. An allow-lane pass is not the complete matrix. Native OpenCode 1 and 2 must each be scored; optional OCP runs cannot replace either. Never conclude that all similar bugs are eradicated from this finite matrix.
+6. Overall verdict: **passed** only when all required cases for the claimed scope passed and no unexpected error occurred. Any demonstrated unexpected failure makes the exercised scope **failed**, even when other cases are blocked; report missing coverage separately as **incomplete/blocked**. An allow-lane pass is not the complete matrix. Native OpenCode 2 must be scored; optional OCP runs cannot replace it. Never conclude that all similar bugs are eradicated from this finite matrix.
 
 Retain logs, transcripts, report, and failed fixtures for review. Clean only verified test-owned payloads/processes after the operator accepts the report; do not delete evidence automatically. This intentionally differs from the general guide's final scratch cleanup.
 
 ## Source map for the targeted assertions
 
-- Classic interruption projection and stdout lookalikes: `normalizeClassicInterruptedResults` (`src/classic-tool-results.ts`), `captureCursorShellResult` (`src/shell-timeout.ts`); upstream [classic SDK conversion](https://github.com/anomalyco/opencode/blob/v1.18.31/packages/opencode/src/session/message-v2.ts#L325-L346) and [shell cancellation](https://github.com/anomalyco/opencode/blob/v1.18.31/packages/opencode/src/tool/shell.ts#L542-L589).
+- Stdout lookalikes: `captureCursorShellResult` (`src/shell-timeout.ts`); upstream [shell cancellation](https://github.com/anomalyco/opencode/blob/v1.18.31/packages/opencode/src/tool/shell.ts#L542-L589).
 - Native error provenance and empty messages: `nativeToolFailure`, `nativeToolRefusal`, `preserveNativeToolResults`, `toolResultFailure` (`src/opencode2/tool-results.ts`); upstream [OpenCode 2 result lowering](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/aisdk.ts#L609-L729).
 - Fast spawn and immediate unstarted cleanup: `createManagedTerminal`, `releaseUnstartedTerminal` (`src/terminal-runner.ts`).
 - Reserved file ownership, partial reads, and storage-failure notices: `metadataTarget`, `readMetadata`, `terminalStorageFailed`, `runtimeExecMessages` (`src/runtime-files.ts`).

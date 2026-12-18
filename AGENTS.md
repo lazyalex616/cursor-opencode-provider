@@ -1,17 +1,16 @@
-# cursor-for-opencode
+# opencode-grokbuild-provider
 
-OpenCode plugin and AI SDK `LanguageModelV3` provider for Cursor's Connect-RPC
-agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
+OpenCode 2 plugin and AI SDK `LanguageModelV3` provider for Grok Build (formerly
+Cursor) through Cursor's Connect-RPC agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
 
 ## Working conventions
 
 - Read the target and its callers before editing. Use independent wire evidence
   for protocol changes; distinguish fixture results from live host validation.
-- Keep fixes targeted and preserve prompt-cache continuity. Consider both OpenCode
-  majors unless the behavior belongs to one entrypoint. Do not commit unless asked.
-- Support only the latest OpenCode 1.x and 2.x releases. Add no code, tests or
-  backlog scope for earlier ones; when a host contract changes, replace the old
-  form instead of accepting both.
+- Keep fixes targeted and preserve prompt-cache continuity. Do not commit unless asked.
+- Support only the latest OpenCode 2.x release. OpenCode 1.x is not supported;
+  add no code, tests or backlog scope for it or for earlier 2.x releases. When a
+  host contract changes, replace the old form instead of accepting both.
 - Before changing behavior, read the [lessons index](tasks/lessons.md), the general
   lessons, and the relevant host lessons. Merge incident lessons by cause; keep
   current requirements here and dated validation in private run reports.
@@ -53,7 +52,7 @@ agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
 
 ## Non-negotiable provider / compatibility-layer boundary
 
-This provider knows only OpenCode 1.x and 2.x. Compatibility layers adapt it;
+This provider knows only OpenCode 2.x. Compatibility layers adapt it;
 this package never imports, detects, or depends on them.
 
 - `src/`, provider tests, package metadata, lockfile and published `dist/` must not
@@ -102,8 +101,8 @@ The executable publish surface is `dist/`; rebuild before testing a local
 
 | Owner | Source |
 |-------|--------|
-| Public factory + classic plugin | `src/index.ts`, `src/plugin.ts` |
-| Separate host plugin APIs | `src/plugin-v2.ts`, `src/plugin-opencode2.ts`, `src/opencode2/` |
+| Public factory + root plugin export | `src/index.ts` |
+| OpenCode 2 plugin | `src/plugin-opencode2.ts`, `src/opencode2/` |
 | Run lifecycle, continuations, recovery | `src/language-model.ts`, `src/session.ts`, `src/activity.ts` |
 | Context, native paths, frozen epochs | `src/context/`, `src/context/epoch.ts` |
 | Wire schemas, tools, persistence | `src/protocol/` |
@@ -114,17 +113,14 @@ The executable publish surface is `dist/`; rebuild before testing a local
 | Planning, image staging/save | `src/host-agent-mode.ts`, `src/host-plan-file.ts`, `src/image-staging.ts`, `src/image-save.ts` |
 | Plan usage limits (2.x): fetch, shared cache, text, RPC and TUI | `src/usage-limits.ts`, `src/usage-fetch.ts`, `src/usage-cache.ts`, `src/usage-format.ts`, `src/usage-feed.ts`, `src/opencode2/usage.ts`, `src/opencode2/usage-rpc.ts`, `src/tui/` |
 
-Package exports are defined in `package.json`. Root exports `createCursor` and
-classic `CursorPlugin`; `CursorPluginV2` stays off the root. Auxiliary APIs stay
-on their subpaths. `/server` resolves the 2.x module and also exports classic
-`server: CursorPlugin` for the 1.18 loader.
+Package exports are defined in `package.json`. The root exports `createCursor`
+(the AI SDK factory) and, as default, the same `{ id, setup }` plugin as
+`./server` and `./plugin/opencode2`. Auxiliary APIs stay on their subpaths. There
+is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
+`@opencode-ai/plugin` dependency.
 
-The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
-
-- **1.x:** classic `/plugin` owns auth/tools. `/plugin/v2` uses
-  `@opencode-ai/plugin/v2/promise`, `ctx.aisdk.sdk` and `ctx.aisdk.language`;
-  load it alongside classic because it has no tool domain.
-- **2.x:** load the local build's `./server` or a wrapper for `dist/plugin-opencode2.js`.
+- **2.x:** load the package (npm `opencode-grokbuild-provider` or a local build) through
+  `./server`, or a wrapper for `dist/plugin-opencode2.js`.
   Keep `./plugin/opencode2` for direct imports. Export plain `{ id, setup }`, use
   local structural types, and import neither host plugin SDK. Inventory is
   in-memory through `ctx.provider.transform`, not written to config. Compile
@@ -135,8 +131,7 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   them. MCP placement changes tool options, preserves explicit server opt-ins,
   and never rewrites server config or delays startup. Web search uses the native
   permission-gated backend; the public 2.x `ToolContext` cannot request approval.
-- Keep host hook/permission order intact: 1.x `shell.env` follows permission;
-  2.x `shell.create.before` preserves the command and shell basename through an
+- Keep host hook/permission order intact: `shell.create.before` preserves the command and shell basename through an
   executable adapter. The adapter wraps only `[-o|+o NAME]... -c <command>` and
   passes the payload shell and those options as wrapper arguments, never
   through the environment. The supervisor runs outside the launcher's process
@@ -175,7 +170,7 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   continuation delivery and the active pump use their current call's signal.
   Detach temporary listeners after upload so an ordinary tool-step abort keeps
   the held Run alive. Replacement callbacks must not capture the first signal.
-  An abort of the pumping step with nothing owed (OpenCode 1.x Stop aborts
+  An abort of the pumping step with nothing owed (a host Stop that aborts
   before the stream is cancelled) sends `cancel_action` like any Stop; only a
   write still waiting for drain resets the Run at once.
 - Local cancellation resets buffered streams with `NGHTTP2_CANCEL`; `destroy()`
@@ -194,12 +189,12 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   sockets the unref-idle model deliberately drops.
 - Decode Cursor's error title/detail and retry verdict like Cursor CLI: required
   actions, final error codes, `isRetryable: false` and bare `permission_denied`
-  end the turn. Final and auth failures reach both hosts as `APICallError` with
-  `x-should-retry: false`, a status below 500 and a message without OpenCode 1.x
+  end the turn. Final and auth failures reach the host as `APICallError` with
+  `x-should-retry: false`, a status below 500 and a message without host
   retry triggers (`src/errors.ts`); the Connect code stays on `cause`. A content
   refusal sent as `unauthenticated` is a 400 and never renews the token. A
   `hostRetryable` failure is the exception: an `APICallError` with
-  `isRetryable: true`, `x-should-retry: true` and no status, so both hosts retry.
+  `isRetryable: true`, `x-should-retry: true` and no status, so the host retries.
 
 ## Context, identity and persistence
 
@@ -370,7 +365,7 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
 ## Tools, planning and images
 
 - Remap from the current permitted catalog, preserving native tools when
-  available: 1.x `apply_patch`, 2.x `patch`, `task`/`subagent`, and `shell`/`bash`.
+  available: `patch`, `task`/`subagent`, and `shell`.
   2.x `execute` is JavaScript. Refuse lossy patches before mutation, including
   2.x CRLF. Keep the correlated Task display title over a prompt fragment.
   Answer a Task's correlated attachment reads with placeholder bytes, never the
@@ -398,8 +393,7 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
 - SwitchMode never spawns a subagent. Apply native primary-agent switches only
   after the owning Run is terminal; lifecycle turns soft-ack without mutating
   mode. A compaction that ends the owning Run applies that turn's permission
-  rules and hands its switch over: 2.x selects at once, 1.x after the turn it
-  continues. Same-mode switches auto-approve. Entering plan needs no execution gate.
+  rules and hands its switch over: 2.x selects at once. Same-mode switches auto-approve. Entering plan needs no execution gate.
 - Advertise image input only where `src/image-input-data.ts` records that the
   model's Run read the probe image; anything else is text-only. Never use
   Cursor's `supports_images` or a hardcoded model id. Send Cursor every image
@@ -408,7 +402,7 @@ The **1.18 v2** API and **OpenCode 2.x** are source-incompatible:
   preview only. Gate GenerateImage approval on advertised `cursor_image_save`.
   Stage bytes behind a single-use opaque `cursor_image_save` id,
   never a model-supplied path/content writer. Recheck symlink-aware containment.
-  Classic asks `external_directory` then `edit`; 2.x asserts those actions and
+  2.x asserts `external_directory` then `edit` and
   actual resources through public `ctx.permission.assert`, failing closed when
   no permission API exists. Catalog membership is not execution authorization. Refusal is `permission_denied`.
   Do not return save-tool attachments or change the default project-assets
@@ -423,8 +417,8 @@ counters separately. Keep displayed occupancy separate from retry checkpoints.
 
 `src/billing.ts` estimates tool steps and reconciles aggregate catalog-priced
 cost at turn end. Book only delivered finishes; bound cache counters and retain
-unsettled balances. 1.x supports `copilot.totalNanoAiu`; 2.x prices tokens, so
-both projections must agree without host detection. Do not invent per-call tier
+unsettled balances. Usage still carries the 1.x-era `copilot.totalNanoAiu` beside
+the tokens 2.x prices, so both projections must agree without host detection. Do not invent per-call tier
 attribution or bill unpriced Auto. Use the [log runbook](docs/cache-log-runbook.md)
 for cache, token and billing claims.
 
@@ -445,8 +439,9 @@ and `solid-js`, the RPC definition and transport-free modules.
 
 ## HARD STOP — release / version bump / tag gate (non-optional)
 
-Keep `refined` source-only. Do not publish to npm. The following upstream
-release procedure is for upstream maintainers only.
+Publish to npm only as `opencode-grokbuild-provider`, from the
+`Opencode-GrokBuild-Provider` branch, with the maintainer's approval. Every
+release follows the procedure below.
 
 **Do not edit the package version, create/push a `v*` tag, or publish until all
 steps 1–5 below succeed in this turn.** CI or a previous run cannot replace them.
@@ -482,5 +477,5 @@ released sections immutable. Pure docs/test/CI changes need no entry unless
 operator or integrator behavior changes. Normalize formatting at release time.
 
 Documentation ownership and environment/setup references:
-[docs index](docs/README.md), [README](README.md), [1.x guide](docs/opencode-1.md),
+[docs index](docs/README.md), [README](README.md),
 [2.x guide](docs/opencode-2.md), [lessons index](tasks/lessons.md).

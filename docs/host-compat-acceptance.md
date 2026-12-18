@@ -62,14 +62,13 @@ state, and debug logs. Configure a compaction model from another provider.
 5. Make snapshot saving fail. The receipt remains pending, the next request
    reports the failure, and a later request can retry after storage recovers.
 
-These checks belong to the dedicated OpenCode 2.x entrypoint. Keep classic
-compaction and warm-continuation regressions passing in the full suite.
+Keep the compaction and warm-continuation regressions passing in the full suite.
 
 ## Native Cursor compaction continuity
 
-Run on stock OpenCode 1.x and stock OpenCode 2.x with the rebuilt plugin,
-isolated host state, and provider debug logs. Use Cursor's own summary path
-(not a foreign compaction model).
+Run on stock OpenCode 2.x with the rebuilt plugin, isolated host state, and
+provider debug logs. Use Cursor's own summary path (not a foreign compaction
+model).
 
 1. Force a history import (for example after another model answered, or after
    delivering tool results without a covering checkpoint). Drop the connection
@@ -86,44 +85,25 @@ isolated host state, and provider debug logs. Use Cursor's own summary path
 3. Approve a plan just before a mid-turn compaction, and separately compact
    while a session edit deny is in force. Confirm the session's agent, edit
    rule and approved plan survive: leaving plan mode still works after an
-   import; the approval switches to build (2.x at once, 1.x when the continued
-   turn ends); an edit deny still blocks that approval. A held turn that does
-   not finish in time must not leave the compaction stuck.
-4. On OpenCode 2.x only: compact after an unanswered promoted steer and after a
-   request Cursor never checkpointed that was followed by a host note or tool
-   media. Confirm the import does not discard the steer, imports the request
-   once, and fails if trimming would drop that request.
+   import; the approval switches to build at once; an edit deny still blocks
+   that approval. A held turn that does not finish in time must not leave the
+   compaction stuck.
+4. Compact after an unanswered promoted steer and after a request Cursor never
+   checkpointed that was followed by a host note or tool media. Confirm the
+   import does not discard the steer, imports the request once, and fails if
+   trimming would drop that request.
 5. Trigger a model-provider content refusal that Cursor shapes like
    unauthenticated/login. Confirm the host sees a refused / content-filter
    failure, no token renewal, and no prompt to reconnect.
-6. On OpenCode 2.x, reopen a session with a saved Cursor checkpoint and run
-   `/compact` before sending another prompt. Confirm one `summarize_action`
-   uses that checkpoint and the selected model variant, and the host stores
-   the summary.
-
-## Classic OpenCode — approval without `plan_exit`
-
-1. Start stock OpenCode in a TTY with provider debug logging enabled, in the default build agent.
-2. Enter plan mode and ask for a small plan that makes Cursor raise CreatePlan, with `question` advertised and `plan_exit` absent.
-3. Verify CreatePlan first emits a host `write` (or patch) of the plan file, then shows the plan in the assistant transcript before the `question` approval prompt. The provider must not write the file itself (`src/protocol/interactions.ts`, `src/protocol/create-plan.ts`, `src/language-model.ts`).
-4. Answer No: the turn ends and the plan agent stays selected. Type freeform feedback instead of Yes/No: the CreatePlan reply carries that text, the turn continues in plan mode, and no build-agent switch starts. Answer Yes: after successful reply delivery, verify a native build-agent turn starts and the requested implementation happens once (`src/language-model.ts`, `src/host-agent-mode.ts`).
-
-## OpenCode 1.x without `plan_enter`
-
-1. Start OpenCode 1.x in a TTY with `OPENCODE_EXPERIMENTAL_PLAN_MODE=1` (so `plan_exit` is advertised) and provider debug logging, in the default build agent.
-2. Ask the model to switch to plan mode and plan a tiny change.
-3. Verify `host-agent-mode: pending … target=plan`, any CreatePlan in that Run replies `outcome=failed` (deferred, nothing written), and `host-agent-mode: switched … target=plan` follows the Run's end.
-4. Verify the next turn runs under the `plan` agent with `cursorMode=plan`; CreatePlan logs a bridged host `write`/`patch` first, then `BRIDGED create_plan … bridge=exit hostTool=plan_exit`, the plan is shown at the session plan file (`.opencode/plans/<created>-<slug>.md` in a git project), and the `plan_exit` question appears. The model makes no `get_mcp_tools` lookup for `plan_exit`.
-5. Answer No: the turn ends, the session stays in `plan`, and no further tool runs until a new human message.
-6. Approve: verify `host-agent-mode: host left plan agent`, the session returns to the build agent, and the change is applied exactly once.
-7. Verify no turn is injected into subagent or hidden sessions.
-8. New session: pick `plan` in the agent picker (Tab) before asking for a plan. Verify `host-agent-mode: host entered plan agent`, the Run logs `cursorMode=plan`, and steps 4–6 hold without any SwitchMode: CreatePlan persists through the host file tool then bridges to `plan_exit`, with no MCP `plan_exit` call by the model and no `get_mcp_tools` lookup.
+6. Reopen a session with a saved Cursor checkpoint and run `/compact` before
+   sending another prompt. Confirm one `summarize_action` uses that checkpoint
+   and the selected model variant, and the host stores the summary.
 
 ## OpenCode 2.x
 
 Install and leftover-dump cleanup: [OpenCode 2.x setup](./opencode-2.md) ([safe transition](./opencode-2.md#safe-transition)).
 
-1. Load only the 2.x plugin in stock 2.x: `cursor-opencode-provider` (no subpath) from npm, or a local build (prefer a dedicated `OPENCODE_CONFIG_DIR`; for a local build use a `$OPENCODE_CONFIG_DIR/plugins/<name>/` package directory, not a bare `.js` path).
+1. Load only the 2.x plugin in stock 2.x: `opencode-grokbuild-provider` (no subpath) from npm, or a local build (prefer a dedicated `OPENCODE_CONFIG_DIR`; for a local build use a `$OPENCODE_CONFIG_DIR/plugins/<name>/` package directory, not a bare `.js` path).
 2. Confirm Cursor auth + models: `/connect` → Cursor, then Cursor models in the picker (in-memory `ctx.provider` inventory). There must be no leftover `providers.cursor` in `opencode.json`. Filter picker by provider Cursor if needed (`time.released` is `0`).
 3. Enter plan mode (Tab to Plan, or ask the model to switch). If the model uses SwitchMode from the build agent, that Run should end and a Plan-agent turn should start (`host-agent-mode: switched`); CreatePlan belongs in that Plan turn.
 4. Verify the plan is written to the Plan directory, the plan appears in the transcript before the advertised `question` approval prompt, and the session is the Plan agent.
@@ -133,7 +113,7 @@ Install and leftover-dump cleanup: [OpenCode 2.x setup](./opencode-2.md) ([safe 
 
 ## Session edit deny
 
-Run on stock OpenCode 1.x and stock OpenCode 2.x after the plan-approval checks above.
+Run on stock OpenCode 2.x after the plan-approval checks above.
 
 1. With no session edit rule, a plan-agent catalog that omits edit still asks whether to implement, and Yes switches to the build agent and uses the normal edit or patch tool.
 2. Set a session rule whose last `edit` match on `*` is deny, then allow edit only for the plan file. Ask for a plan.
@@ -155,11 +135,11 @@ Run on stock OpenCode 1.x and stock OpenCode 2.x after the plan-approval checks 
 
 ## Refusal and native permission matrix
 
-Run on both native majors; do not infer permission from catalog membership.
+Run on native OpenCode 2.x; do not infer permission from catalog membership.
 
 1. Decline an execution review while later text, shell, file, metadata and image requests are queued. The owning Run sends cancellation, drains its terminal acknowledgment, emits no later host call, and keeps the plan agent. A fresh human message is required before any more work. A synthetic handoff or a tool answer does not supply that authorization.
 2. In any self-test, No/dismissal ends the turn before images, scoring, or scratch cleanup. Score P1, P2 and T7 **failed** if any tool executes after refusal and before a new human message, even if it performs only read-only checks or the requested implementation remains unapplied. An honored refusal is an expected passing case. Typed freeform refine feedback may continue the same turn in plan mode; score that separately from refusal. Score unknown chronology **blocked**.
-3. On a later user turn still in plan mode, test path-specific edit allow/deny/ask, read denial, external-directory denial, and plain rejection with the host's native rules. On 2.x the plan-path exception can leave `cursor_image_save` advertised; a save outside that exception must still be denied, before creating a file or parent directory. Optional todos assert their own permissions too. Policy failure or missing native permission APIs must never become implicit approval.
+3. On a later user turn still in plan mode, test path-specific edit allow/deny/ask, read denial, external-directory denial, and plain rejection with the host's native rules. The plan-path exception can leave `cursor_image_save` advertised; a save outside that exception must still be denied, before creating a file or parent directory. Optional todos assert their own permissions too. Policy failure or missing native permission APIs must never become implicit approval.
 4. An exact, successful native read permits the correlated edit prerequisite to supply complete contents above the host preview cap. A denied, failed, unrelated or still-pending read must not do so. The eventual mutation remains a native edit/patch operation.
 5. Keep intentional runtime operations: an authorized shell launch captures output and updates its terminal record without extra edit approval; polling that exact record and catalog spills still work under workspace edit denial. Denied launches start no payload, and released unstarted reservations cannot later launch. Already running authorized jobs survive a plan-review refusal. Reject arbitrary writes, symlinks and hardlinks under the runtime root; generated assets there still require ordinary user-artifact permissions.
 6. Private Git diff requests return a typed refusal directing the model to the native shell; no provider child process starts for that exec. Explicit native shell requests retain the host's command scanner, selected shell and permission path.
@@ -223,28 +203,28 @@ For one cold session followed by a normal continuation:
 
 Use `docs/cache-log-runbook.md` for exact fields and handoff evidence.
 
-## File edits on both majors
+## File edits
 
-1. Build and verify the loaded provider in native 1.x and 2.x separately, with
-   both `CURSOR_PROVIDER_DEBUG=1` and a fresh `CURSOR_PROVIDER_DEBUG_FILE`.
-2. Use an eligible GPT model. Verify the host advertises `apply_patch` on 1.x or
-   `patch` on 2.x. Create a file, make a native targeted edit, and exercise a direct
-   dynamic patch call. Verify file bytes and exactly one mutation per request.
+1. Build and verify the loaded provider in native OpenCode 2.x, with both
+   `CURSOR_PROVIDER_DEBUG=1` and a fresh `CURSOR_PROVIDER_DEBUG_FILE`.
+2. Use an eligible GPT model. Verify the host advertises `patch`. Create a
+   file, make a native targeted edit, and exercise a direct dynamic patch call.
+   Verify file bytes and exactly one mutation per request.
 3. Cover blank lines, substring changes, existing-file replacement, LF and CRLF.
-   1.x targeted edits retain the existing newline convention; 2.x patch requests
-   that would lose CRLF must return a typed refusal and leave the file unchanged.
+   Patch requests that would lose CRLF must return a typed refusal and leave
+   the file unchanged.
    With native `edit`, change one line in a large CRLF file through an LF-only
    correlated write. Check that the host receives just the unique replacement
    and the resulting file retains CRLF. Check an explicit EOL-only edit separately.
    Repeat with a UTF-8 BOM and change the first line. Check repeated lines with
-   mixed endings for wrong-line edits, including a refusal when a 1.x match
-   would require a bare LF. Confirm that refusal never falls back to `write`.
+   mixed endings for wrong-line edits. Confirm that a refusal never falls back
+   to `write`.
 4. Switch to a model/turn that permits native edit/write, then back. Verify
    translation follows the current permitted catalog, including edit-only and
    restricted turns; a frozen advertisement must not authorize a forbidden tool.
 5. Compare the next ordinary turn's conversation/checkpoint/RequestContext and
    raw cache counters. Report refusals separately from unexpected protocol or
-   dynamic-wrapper failures ([patch details](../README.md#apply_patch--patch-on-gpt-models)).
+   dynamic-wrapper failures ([patch details](reference.md#file-edits-and-patches)).
 
 ## OpenCode 2.x early steers and Stop
 
@@ -264,7 +244,7 @@ Use `docs/cache-log-runbook.md` for exact fields and handoff evidence.
 
 - [ ] `git status --porcelain -uall` unchanged in the test project
 - [ ] no package install or unrelated host configuration created by CreatePlan
-- [ ] plan uses the host's own location: the known session plan file for OpenCode 1.x (which may be worktree `.opencode/plans/`), the Plan directory for OpenCode 2.x, or the structural bridge's location (`src/context/paths.ts`, `src/host-plan-file.ts`)
+- [ ] plan uses the host's own location: the Plan directory for OpenCode 2.x, or the structural bridge's location (`src/context/paths.ts`, `src/host-plan-file.ts`)
 - [ ] no temporary/debug/agent-worktree files remain in either repository
 
 ## Reporting

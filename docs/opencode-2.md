@@ -1,12 +1,12 @@
 # OpenCode 2.x
 
-Load the built `cursor-for-opencode` directory once ([Install](#install)). Its `./server` export resolves to `dist/plugin-opencode2.js`. The classic `plugin` entry and `plugin/v2` target OpenCode 1.x APIs.
+This provider supports OpenCode 2.x only. Install the npm package `opencode-grokbuild-provider` or load a built local checkout once ([Install](#install)). Its `./server` export and its package root both resolve to the same `{ id, setup }` plugin in `dist/plugin-opencode2.js`. OpenCode 1.x is not supported.
 
-For OpenCode 1.x, see [opencode-1.md](./opencode-1.md). Shared catalog behavior (variants, 1M, Fast, images) lives in the [root README](../README.md#select-a-model).
+Shared catalog behavior (variants, 1M, Fast, images) is in the [reference](reference.md#select-a-model).
 
 If you previously ran this plugin against **OpenCode next** (`ctx.catalog`) or against a build that **wrote Cursor models into `opencode.json`**, start at [Safe transition](#safe-transition).
 
-This guide covers the `refined` branch's [0.10.1 local build](../CHANGELOG.md).
+This guide covers [0.11.0](../CHANGELOG.md) on the `Opencode-GrokBuild-Provider` branch.
 
 ## How models register (current)
 
@@ -41,7 +41,7 @@ host activity and the startup retry window can recover. The host may still
 report `Model unavailable` when discovery actually fails: its public plugin API
 has no hook to replace that routing error before a model exists. Results from
 superseded credentials, expired attempts or disposed setups cannot publish a
-new inventory. See [startup acceptance checks](host-compat-acceptance.md#opencode-2-model-startup).
+new inventory. See [startup acceptance checks](host-compat-acceptance.md#opencode-2x-model-startup).
 
 You do **not** need a hand-written `providers` entry, and there is no `enabled` flag.
 
@@ -133,32 +133,37 @@ if Cursor cannot load its saved checkpoint, the rebuilt request carries them.
 If saving that
 requirement fails, the next Cursor request reports the error and retries saving
 on a later request. No extra configuration is needed. See the
-[compaction acceptance checks](host-compat-acceptance.md#opencode-2-foreign-compaction).
+[compaction acceptance checks](host-compat-acceptance.md#opencode-2x-foreign-compaction).
 
 If a full conversation save fails, the provider invalidates the older snapshot
 and its quarantine copies without allocating a directory or inode. After a
 restart, the next turn builds from host history until a successful save lands.
 A returning Location that cannot read the latest snapshot also drops its own
-older checkpoint. See [conversation persistence](../README.md#known-limitations).
+older checkpoint. See [conversation persistence](reference.md#known-limitations).
 
 ## Network interruptions
 
 Name-resolution and routing outages wait inside the provider under the
-[shared retry limits](../README.md#retry-limits). Native Stop cancels the wait
+[shared retry limits](reference.md#retry-limits). Native Stop cancels the wait
 even before a Run opens or while its replacement cannot connect. Another
 session's Stop does not cancel this turn.
 
 ## Install
 
-Build a [local clone](#from-a-local-clone). In `opencode.json(c)`, add the absolute checkout directory to `plugins`. This loads `./server` and `./tui`. On Windows use forward slashes, for example `C:/projects/cursor-for-opencode`.
+In `opencode.json(c)`, add the npm package to `plugins`. This loads `./server` and `./tui`:
 
 ```json
-{ "plugins": ["/absolute/path/to/cursor-for-opencode"] }
+{ "plugins": ["opencode-grokbuild-provider"] }
+```
+
+To run a [local clone](#from-a-local-clone) instead, add the absolute checkout directory. On Windows use forward slashes, for example `C:/projects/opencode-grokbuild-provider`.
+
+```json
+{ "plugins": ["/absolute/path/to/opencode-grokbuild-provider"] }
 ```
 
 Use the [wrapper](#config-isolation) only if you need separate control over the TUI. Choose one installation method.
-Never put `cursor-for-opencode`, with or without a version or subpath, in `plugins`:
-OpenCode 2.x hands a package spec to npm and would install whatever npm holds under that name.
+Never add a subpath spec such as `opencode-grokbuild-provider/server` to `plugins`: npm reads it as a GitHub shorthand.
 
 The upstream `cursor-opencode-provider` uses the same plugin id, `cursor.provider`, and
 provider id `cursor`. OpenCode 2.x activates only the first plugin with an id, so load one
@@ -166,7 +171,7 @@ of the two packages, not both.
 
 ## Config isolation
 
-`opencode2` defaults to the same `~/.config/opencode` as OpenCode 1.x unless you set `OPENCODE_CONFIG_DIR`. Prefer a dedicated directory so 1.x `plugin` / `provider` entries and 2.x `plugins/` do not share one file:
+If the same `~/.config/opencode` once held OpenCode 1.x `plugin` / `provider` entries, set `OPENCODE_CONFIG_DIR` to a dedicated directory so they do not mix with 2.x `plugins/`:
 
 ```bash
 export OPENCODE_CONFIG_DIR=~/.config/opencode2
@@ -180,10 +185,10 @@ cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/package.json" <<'EOF'
 { "name": "cursor-local", "type": "module", "main": "./index.js" }
 EOF
 cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/index.js" <<EOF
-export { default } from "/absolute/path/to/cursor-for-opencode/dist/plugin-opencode2.js"
+export { default } from "/absolute/path/to/opencode-grokbuild-provider/dist/plugin-opencode2.js"
 EOF
 cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/tui.js" <<EOF
-export { default } from "/absolute/path/to/cursor-for-opencode/dist/tui/index.js"
+export { default } from "/absolute/path/to/opencode-grokbuild-provider/dist/tui/index.js"
 EOF
 ```
 
@@ -191,14 +196,14 @@ EOF
 
 ## Authenticate
 
-Inside `opencode2`, run `/connect`, choose **Cursor**, then browser login or an API key. `CURSOR_API_KEY` is also picked up automatically.
+Inside `opencode2`, run `/connect`, choose **Grok Build**, then browser login or an API key. `CURSOR_API_KEY` is also picked up automatically.
 
 After auth, Cursor models appear in the picker from the in-memory inventory. The `<host-cache>/cursor-models.json` cache is still used as the discovery source; it is not copied into config.
 
 The 500k max tier appears as `grok-4.7-500k` (and `grok-4.7-500k-fast`),
 with its own context limit and variant list. These entries still send
 `grok-4.7` to Cursor and retain the tier's declared default effort;
-see [shared model selection](../README.md#select-a-model).
+see [shared model selection](reference.md#select-a-model).
 Saved 500k variants on the original base/Fast entries remain available after
 upgrading. Select the dedicated 500k entry for its full host context budget.
 
@@ -238,20 +243,20 @@ that hook also require the display label.
 The plugin supplies its own Cursor SDK even when the host's generic package loader already created one. Each new Run resolves the active integration credential and applies on-demand renewal; a token captured by the generic loader or its options cannot bypass that resolver.
 
 Input images are available directly. Generated images, explicit saves and
-opted-in copies use [native image permissions](../README.md#saving-cursor-images).
+opted-in copies use [native image permissions](reference.md#saving-images).
 The host retains the save tool for Cursor's binary writes. It is omitted from
 Cursor's dynamic catalog and from other providers' per-request definitions.
 
 ## From a local clone
 
 ```bash
-git clone --branch refined --single-branch https://github.com/lazyalex616/cursor-opencode-provider.git /absolute/path/to/cursor-for-opencode
-cd /absolute/path/to/cursor-for-opencode
+git clone --branch Opencode-GrokBuild-Provider --single-branch https://github.com/lazyalex616/cursor-opencode-provider.git /absolute/path/to/opencode-grokbuild-provider
+cd /absolute/path/to/opencode-grokbuild-provider
 bun install --frozen-lockfile
 bun run build
 ```
 
-When the plugin's `sdk` hook leaves model creation to OpenCode, the host uses the AI SDK `package` from the provider catalog. A build publishes its own entry, `aisdk:file:///absolute/path/to/cursor-for-opencode/dist/index.js`. After resolving symlinks, the plugin catalog and `dist/index.js` must belong to the same package directory, whose `package.json` must name `cursor-for-opencode` and directly declare `dist/index.js` as its root ESM entry; the directory's own name does not matter. Source runs and unverified layouts publish `…/cursor-for-opencode-unverified-entry.js`, a file no build writes, so the host's fallback fails instead of installing a package from npm.
+When the plugin's `sdk` hook leaves model creation to OpenCode, the host uses the AI SDK `package` from the provider catalog. A build publishes its own entry, `aisdk:file:///absolute/path/to/opencode-grokbuild-provider/dist/index.js`. After resolving symlinks, the plugin catalog and `dist/index.js` must belong to the same package directory, whose `package.json` must name `opencode-grokbuild-provider` and directly declare `dist/index.js` as its root ESM entry; the directory's own name does not matter. Source runs and unverified layouts publish `…/opencode-grokbuild-provider-unverified-entry.js`, a file no build writes, so the host's fallback fails instead of installing a package from npm.
 
 ```bash
 export OPENCODE_CONFIG_DIR=~/.config/opencode2
@@ -280,7 +285,7 @@ opencode2 api provider.list
 
 ## Progress notes
 
-[Progress notes](../README.md#progress-notes) appear as assistant text in the
+[Progress notes](reference.md#progress-notes) appear as assistant text in the
 timeline. Hiding reasoning leaves these notes visible.
 The terminal omits the empty timing span of a marked note. For reasoning,
 the displayed duration runs from the first nonempty delta to the block's end.
@@ -293,7 +298,7 @@ accepted checkpoint occupancy. Unexplained isolated jumps can retain the prior
 measurement with `checkpoint-held-spike` metadata; see the [confirmation policy](checkpoint-occupancy.md).
 Estimates and the one-token display minimum can
 exceed measured output, and output at its catalog rate can raise the minimum
-settlement cost. See [accounting limits](../README.md#known-limitations) and
+settlement cost. See [accounting limits](reference.md#known-limitations) and
 the [billing diagnostics](cache-log-runbook.md#3-validate-the-totals-sent-to-opencode).
 
 ## Usage limits
@@ -333,7 +338,63 @@ OpenCode 2.x's long-lived daemon often starts from `$HOME` (or another spawn cwd
 2. Session mark from session hooks → `ctx.session.get()` (`info.location.directory`) — fallback within the same module copy only
 3. Static `createSdk({ workspaceRoot })` / process cwd as last resort
 
-The plugin also forces OpenCode 2.x's `path` / `shell` tool dialect when advertised schemas are opaque, so bridged file tools do not fall back to OpenCode 1.x `filePath` / `bash` under a multi-project daemon.
+The plugin also forces OpenCode 2.x's `path` / `shell` tool dialect when advertised schemas are opaque, so bridged file tools do not fall back to the legacy `filePath` / `bash` names under a multi-project daemon.
+
+## Native media
+
+Native media is on by default. Without a `nativeMedia` plugin option the provider uses these settings:
+
+```json
+{
+  "nativeMedia": {
+    "pdfModels": ["gpt-6.3-astra*", "gemini-*"],
+    "pdfPages": true,
+    "imagePaths": true,
+    "videoModels": ["gemini-*"],
+    "generatedVideo": true,
+    "restrictAttachmentTools": false
+  },
+  "mediaCommands": true
+}
+```
+
+To change one setting, pass an object with just that field in the plugin entry's `options`; the other fields keep their defaults. For example `{ "nativeMedia": { "imagePaths": false } }` keeps PDF, video and generation on and removes `cursor_image_path`. Turn everything off with `{ "nativeMedia": false }`, which also removes the media tools and both commands. `{ "mediaCommands": false }` removes only `/cursor-imagine` and `/cursor-imagine-video`.
+
+Model lists hold upstream wire IDs. An entry may end in `*` to match every ID with that prefix, so `gemini-*` also covers Gemini versions released later; an entry without `*` must match exactly. Video input stays limited to `gemini-` IDs even if another entry matches. An empty list (`"pdfModels": []`) turns that input off.
+
+The settings apply only to the `cursor` provider; other providers' requests keep their tools and attachments. Fast and context-tier choices resolve to their upstream ID before matching. The provider publishes only models it discovers and never changes the selected model. Account-specific results still need a live check.
+
+### PDF documents and pages
+
+The original PDF travels as `SelectedContext.selected_documents`. Cursor may request a copy under the provider's `uploads/` folder for subsequent reads. A native `ReadFile` can request the original bytes via `ReadSuccess.data`. The remote agent can then return just the text layer. Text-only reads cannot expose scans or figures.
+
+`pdfPages` enables the [Grok Build Rust page reader](../00_Native-PDF/README.md) when the binary for the running platform is present at `dist/pdf-reader/<platform>-<arch>/cursor-pdf-reader` (`.exe` on Windows), for example `dist/pdf-reader/win32-x64/`. A local clone builds it with `bun run build:pdf`, separately from `bun run build`, on the same operating system and architecture as the OpenCode service. A missing binary leaves the original-file transport available and keeps the extra schema fields out of the tool catalog.
+
+The provider guides the model to try Cursor's native reader first and ask for visual pages when needed. The model chooses the call order. In the `opencode` namespace, `read` accepts two additional PDF parameters:
+
+- `pages`: one-based page or range, e.g. `2`, `1-3`, `8-` or `1,4`. Selections are sorted and deduplicated. Required for documents longer than 10 pages. At most 20 pages per request.
+- `format`: `image` (default, 150 DPI JPEG, quality 85) or `text` (selected text layers with page headers).
+
+OpenCode's original read tool handles the actual path and permissions. Only its successful, attributable PDF result can enter the worker. The provider verifies a managed upload against its save receipt and content digest. The worker has a 60-second deadline. It receives only bytes on stdin and returns the selected pages on stdout. The provider sends individual MCP image parts and a page count to Cursor. No page files, OCR service or Python runtime are required. The original file and requested pages can both reach the selected provider and count towards context usage.
+
+### Images and video
+
+- At most 16 original PDFs and five MP4 or WebM files per request. Video has a combined 15 MiB limit. PDFs, video and images share 20 MiB. The checks validate the PDF prefix and video container structure. They do not decode the file. Host and remote limits can be smaller.
+- `imagePaths` makes `cursor_image_path` available for a writable Cursor session with user images. It takes only `index`, counted from 1 within the latest user message with images preceding the tool call. It checks the owning session. A regular unchanged local file can be reused after read authorization. Pasted images and changed or missing sources use the original submitted bytes under `assets/input-<digest>.<ext>` with external-directory and edit permission checks where applicable. Another request for the same bytes can reuse the same file. A declined read or write is final. Keep `copyInputImages` off for this mode.
+- Inline videos use `SelectedContext.selected_videos` on enabled `gemini-` IDs. In OpenCode 2.6.3 generic `ai-sdk` video parts are filtered out. The Cursor hook keeps the bytes in JSON-safe request options, with a temporary slot for each file. The SDK checks the selected model and restores the files in order before calculating retry identity. The slot is absent from the Cursor prompt. The raw video stays in the provider request; it never becomes a sequence of images or a transcript.
+- Files are selected from the current user batch. Title and compaction helpers skip the additional transport. A rejected upload separated from a later message by a failed session step stays in the visible history and is excluded from the next request. Pending messages in the same batch stay together.
+- A Gemini checkpoint can contain a video reference even on a later text-only question. On a fresh turn for a model without inline video, the plugin detects that reference and seeds the same conversation from OpenCode history once. This can cost more input tokens. Previous written descriptions remain available, and the model is told that it cannot inspect the original recording. The next compatible checkpoint resumes normally. To inspect the recording again after this change, select a supported model and reattach it. This policy leaves a held tool step and an in-flight recovery alone.
+- `restrictAttachmentTools` narrows the host catalog for PDF and video attachment turns to native reads and the applicable private saver, including during tool continuations. Use it to evaluate native handling in an isolated location. It also removes ordinary coding tools from those turns. Other coding turns keep their normal host tools.
+
+### Generation and saving
+
+With native media enabled, the plugin registers `/cursor-imagine <prompt>` and, when `generatedVideo` is true, `/cursor-imagine-video <prompt>`. Each queues a Cursor turn in a writable session. It asks for the directly listed tool or discovery through `GetDynamicTools` in the `cursor` namespace and invocation through `CallDynamicTool`. These commands limit host tools to reads, the applicable private savers and on-demand reference paths. There is no new inference endpoint or automatic substitute. The account can be charged for the model turn or generation even if a local save is declined.
+
+`GenerateImage` uses its existing approval and binary image save path. `GenerateVideo` display events describe activity. A local MP4 requires an ordinary binary write into `assets/` matching a unique pending generation and filename. A remote upload remains remote. The provider skips its signed URL. A command which lacks a confirmed local receipt emits a notice.
+
+The private `cursor_artifact_save` takes one opaque handle for a document or generated video. It checks the owning session, resolved cache directory, `external_directory` where applicable, `edit`, cancellation and collisions. A PDF upload must match the submitted bytes and filename. An occupied document path with different content fails; generated video may get a distinct name. The shared staging budget is 50 MiB per file and 400 MiB overall. Successful receipts refer to the actual file. Display payloads never authorize writes.
+
+The [wire fixtures](../test/fixtures/grok-build-media.vendor.json) are derived from Grok Build agent host 2.0.21. The CLI's local video service has a feature gate. Only a live remote Run can establish service availability, media interpretation and generation results for a specific account.
 
 ## MCP tools
 
@@ -341,7 +402,7 @@ OpenCode 2.x routes MCP servers through Code Mode unless their config sets `code
 
 OpenCode owns placement. This plugin leaves the shared registry and server configuration unchanged. The direct catalog can contain both `execute` and individually exposed tools. Only `execute` can resolve its nested catalog.
 
-**Cursor layer (OpenCode 1.x and 2.x):** Cursor discovers direct definitions through GetDynamicTools and invokes them with CallDynamicTool. The MCP-state reply (exec #36) and execution use the current request's permitted tools, exact namespaces, aliases and schemas. Cached names keep their prefix order but grant no access. A continuation can add, replace or withdraw tools without rebuilding the conversation.
+**Cursor layer:** Cursor discovers direct definitions through GetDynamicTools and invokes them with CallDynamicTool. The MCP-state reply (exec #36) and execution use the current request's permitted tools, exact namespaces, aliases and schemas. Cached names keep their prefix order but grant no access. A continuation can add, replace or withdraw tools without rebuilding the conversation.
 
 No extra configuration is needed. Declare MCP servers in `opencode.json` as usual:
 
@@ -363,7 +424,7 @@ A prompt sent before those servers finish connecting will not see their tools. O
 
 ## Feature parity vs the classic plugin
 
-| Classic plugin (OpenCode 1.x) | OpenCode 2.x plugin |
+| Former classic plugin (OpenCode 1.x, removed in 0.11.0) | OpenCode 2.x plugin |
 |---|---|
 | `config` hook registers provider + models | `ctx.provider.transform` + `editor.add` + `reload()` |
 | `auth` hook (OAuth + API key) | `ctx.integration.transform` + `/connect` |
@@ -373,12 +434,12 @@ A prompt sent before those servers finish connecting will not see their tools. O
 | Post-approval `shell.env` injects soft-bg / spawn wrappers (1.x has no background jobs) | Soft-background and background-spawn use the host `shell` tool (`timeout` without `background`, or `background: true`). `ctx.shell.hook("create.before")` installs a same-basename adapter for Cursor deadlines the host would otherwise clear. The command stays unchanged for the host's permission scan; the payload uses the selected shell and `-o`/`+o` options before `-c`. A soft-background call with a hard deadline keeps that deadline inside the host-owned process group. Never open shells through HTTP `ShellApi` from the plugin. |
 | `chat.params` flags compaction turns and names the current agent | `session.hook("context")` / `"compaction"` sets `options.opencodeCompaction`, `options.opencodeHostAgent`, and the session marker |
 | `plan_enter` / `plan_exit` | OpenCode 2.x's primary `plan` / `build` agents are selected through `session.switchAgent`. Cursor mode entry is applied after its Run reaches a safe terminal boundary. CreatePlan persists the plan through an advertised host `write` or `patch` into the Plan directory, shows it, and asks through `question` whether to switch to `build` and start implementing; Yes ends the plan Run before selecting `build` and continuing. No or dismissal ends the current turn, keeps `plan`, and requires a new user message before further work. Typed freeform feedback continues the same turn in plan mode with that text as the CreatePlan reply. |
-| Host `todowrite` builtin | OpenCode 2.x dropped host todo tools. Plugin-owned `todowrite`/`todoread` stay **off** unless `CURSOR_OPENCODE2_TODOS=1` (or `true`). When enabled they register as **direct** catalog tools (`codemode: false` + `output` schema, in-memory per session) unless `editor.get`/`list` already owns those names. With the flag unset, no provider todo tools are registered. Cursor TodoWrite/TodoRead mirror into them only when they are advertised. OpenCode 1.x still uses the host builtin and is not gated. |
+| Host `todowrite` builtin | OpenCode 2.x dropped host todo tools. Plugin-owned `todowrite`/`todoread` stay **off** unless `CURSOR_OPENCODE2_TODOS=1` (or `true`). When enabled they register as **direct** catalog tools (`codemode: false` + `output` schema, in-memory per session) unless `editor.get`/`list` already owns those names. With the flag unset, no provider todo tools are registered. Cursor TodoWrite/TodoRead mirror into them only when they are advertised. |
 | Host `task` tool | Native Cursor Task remaps onto advertised `task`, or onto OpenCode 2.x `subagent` (`agent` / `sessionID` / `background`) when `task` is absent |
 | — | `credential.switched` clears the token cache and reloads models |
 | — | `editor.add({ sourceConnection })` binds inventory to the active Cursor connection |
 | — | `ctx.websearch.transform` publishes Exa results as `{url,title,content,time}` for OpenCode 2.x's native permission-gated `websearch` tool |
-| Package root / `plugin` | OpenCode 2.x `Host.resolve` loads `exports["./server"]` → this entry (`{ id, setup }`). The same module dual-exports `server: CursorPlugin` so OpenCode 1.18 still gets the classic plugin. |
+| Package root / `plugin` | OpenCode 2.x `Host.resolve` loads `exports["./server"]` → this entry (`{ id, setup }`); the package root default-exports the same plugin. The 1.x `./plugin` and `./plugin/v2` entries are removed. |
 
 Only validated host calls open edit rows. Deferrals and handoffs add no extra
 row. An outcome without a write, including a refusal after an authorized read,
@@ -423,8 +484,7 @@ final or Stop). OpenCode starts a turn for each notice. When every notice of tha
 turn was already reported, the provider ends the turn without a request to Cursor.
 A shell that a signal ended during, or within 10 seconds after, the session's own
 `kill`, `pkill`, `killall` or `fuser` command gets no reply either; its notice goes to Cursor
-with your next message. Classic 1.x still uses the supervisor watcher for managed
-records because it has no background jobs.
+with your next message.
 
 Shell output keeps path-like text, whitespace and successful timeout-shaped
 text unchanged. Internal wrapper markers are removed without trimming command
@@ -432,8 +492,7 @@ output, and failed shell streams retain partial output alongside their error.
 A host shell failure reaches Cursor once as stderr in streamed and unary
 results; distinct command output remains on stdout.
 
-The shell integration follows each host's execution order. OpenCode 1.18.31
-[checks permissions before `shell.env`](https://github.com/anomalyco/opencode/blob/v1.18.31/packages/opencode/src/tool/shell.ts#L599-L637).
+The shell integration follows the host's execution order.
 OpenCode 2.5.1 [runs `create.before` before its permission callback and then spawns the selected executable](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/shell.ts#L960-L985),
 so the adapter keeps the original command and shell basename intact for
 [the native scanner](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/shell.ts#L376-L411).
@@ -451,7 +510,7 @@ setup retains rejections received during its reload gap, including across module
 copies. Only the final live observer releases the remaining pending wrappers;
 an event subscription that fails during startup does not retain that ownership.
 
-Generated-image saving uses the same handle-only `cursor_image_save` tool on classic and OpenCode 2.x. Classic/OCP surfaces raise `external_directory` then `edit` before the write. Stock OpenCode 2.x has no public `ask` on its tool context, so the 2.x entrypoint advertises the tool with `permission: "edit"` (agents that deny edits do not get it) and, before writing, asserts `external_directory` and `edit` on the actual target through the plugin's `ctx.permission.assert`; without that API the save is refused. The id is opaque, so the model cannot write arbitrary files.
+Generated-image saving uses the handle-only `cursor_image_save` tool. Stock OpenCode 2.x has no public `ask` on its tool context, so the 2.x entrypoint advertises the tool with `permission: "edit"` (agents that deny edits do not get it) and, before writing, asserts `external_directory` and `edit` on the actual target through the plugin's `ctx.permission.assert`; without that API the save is refused. The id is opaque, so the model cannot write arbitrary files.
 
 ## Task attachments
 
@@ -459,7 +518,7 @@ Cursor Task attachments reach the native `subagent` prompt as exact, quoted
 file paths, retaining Cursor's description input. The child opens each file
 through its own permission-checked tools; attachment bytes are not read into
 the parent. Choose an image-capable child model for image inspection. See
-[shared subagent routing](../README.md#native-subagent-routing).
+[shared subagent routing](reference.md#native-subagent-routing).
 
 ## File editing
 
@@ -475,7 +534,7 @@ Direct writes keep their requested bytes.
 OpenCode 2.x starts every tool call of a step as soon as it arrives. In a step
 that changes a file, calls the model wrote after the change reach OpenCode in a
 later step, once the change finished. A denied or stopped change cancels them,
-and Cursor is told they did not run. See [tool call order](../README.md#tool-call-order-around-file-changes).
+and Cursor is told they did not run. See [tool call order](reference.md#tool-call-order-around-file-changes).
 
 ## Interrupted model requests
 
@@ -508,7 +567,7 @@ Question, mode-switch and plan replies use the same acknowledgement guard;
 display-only todo mirrors do not wait for a second completion. Saves of
 Cursor's input-image copies, which name no call and are never completed, do
 not wait either; Cursor gets their reply at once, and a Run it finishes while a
-save waits for approval is kept until the save is answered. [Passive cache copies](../README.md#saving-cursor-images)
+save waits for approval is kept until the save is answered. [Passive cache copies](reference.md#saving-images)
 are opt-in. A skipped copy is answered without staging bytes. Explicit workspace
 saves wait for the host result even if the bytes match an attachment. A generated image's save waits for its
 GenerateImage completion. A resumed Run counts the images
@@ -536,7 +595,7 @@ Set `CURSOR_ENDLESS_RETRIES=1` or `true` before starting the host (or its daemon
 to bypass count limits while retaining replay guards, Stop, final errors, the
 two-resume cutoff and the 180 s consecutive semantic-stall retry window. A step
 the host receives ends that window; the next stall starts a new one.
-See [retry limits](../README.md#retry-limits) for classification and SDK options.
+See [retry limits](reference.md#retry-limits) for classification and SDK options.
 
 ## Mid-turn steers and Stop
 
@@ -553,7 +612,7 @@ if the import would lose a promoted steer. The next turn sends any answered
 steer's host copy that arrives after the import. Stop
 notifies the Cursor Run and saves recoverable state; the next turn preserves the checkpoint
 when safe and otherwise rebuilds from host history. See [2.x incident lessons](../tasks/lessons/opencode-2.md#early-steers-stop-and-restart)
-and [acceptance checks](host-compat-acceptance.md#opencode-2-early-steers-and-stop).
+and [acceptance checks](host-compat-acceptance.md#opencode-2x-early-steers-and-stop).
 
 ## Planning and prompt ownership
 
@@ -657,13 +716,13 @@ Old `opencode.json.bak-*` copies from the dump era are safe to delete after the 
 
 ### Load only the OpenCode 2.x entrypoint
 
-Load exactly one Cursor plugin: the built checkout or a wrapper that re-exports `dist/plugin-opencode2.js` ([Install](#install)).
+Load exactly one Cursor plugin: the npm package, the built checkout, or a wrapper that re-exports `dist/plugin-opencode2.js` ([Install](#install)).
 
 Remove, if present:
 
-- `cursor-for-opencode` or `cursor-opencode-provider` under `plugins`, with or without a version or subpath (an npm install of the upstream package, or of whatever npm holds under this package's name)
+- `cursor-opencode-provider` (the upstream package) or the old local name `cursor-for-opencode` under `plugins`, with or without a version or subpath, and any subpath spec of `opencode-grokbuild-provider`
 - `"plugin": [...]` entries for either package (the 1.x key; 2.x uses `plugins`)
-- any `file://…/dist/plugin.js` or `plugin-v2.js` path under this config dir
+- any `file://…/dist/plugin.js` or `plugin-v2.js` path under this config dir (0.11.0 no longer builds them)
 - `@opencode-ai/plugin-next` / “next” plugin pins in this package (the current 2.x entrypoint duck-types the host; it does not depend on `@opencode/plugin`)
 
 ### Restart and confirm
@@ -675,7 +734,7 @@ opencode2 service start
 
 A local clone needs no further variable; see [From a local clone](#from-a-local-clone).
 
-Then `/connect` → **Cursor** if credentials are missing. Filter the picker by provider **Cursor**. Models should appear without a `providers.cursor` block.
+Then `/connect` → **Grok Build** if credentials are missing. Filter the picker by provider **Grok Build**. Models should appear without a `providers.cursor` block.
 
 ## Troubleshooting
 
@@ -683,7 +742,7 @@ Then `/connect` → **Cursor** if credentials are missing. Filter the picker by 
 |---------|-------------|
 | `opencode2 plugin list` shows `-` for the ID and version, or the log says `Plugin entrypoint not found` or `Package checks only support registry and Git package specs` | The `plugins` entry is a package spec or subpath. Replace it with the local plugin directory ([Install](#install)), then restart the service. |
 | No Cursor models in the picker | `/connect` → **Cursor**. Use a dedicated `OPENCODE_CONFIG_DIR`. Check the built directory or wrapper ([Install](#install)). Filter by provider **Cursor** (`time.released` is `0`). Remove leftover `providers.cursor` (see [Safe transition](#safe-transition)). |
-| Daemon publishes an unverified entry | `opencode2 api provider.list` shows `"package": "aisdk:file:///…/cursor-for-opencode-unverified-entry.js"` for `cursor`, so a model the `sdk` hook does not create fails to load. Rebuild (`bun run build`) so `dist/index.js` exists, keep the build's `package.json` (name `cursor-for-opencode`, root entry `dist/index.js`), and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local clone](#from-a-local-clone). |
+| Daemon publishes an unverified entry | `opencode2 api provider.list` shows `"package": "aisdk:file:///…/opencode-grokbuild-provider-unverified-entry.js"` for `cursor`, so a model the `sdk` hook does not create fails to load. Rebuild (`bun run build`) so `dist/index.js` exists, keep the build's `package.json` (name `opencode-grokbuild-provider`, root entry `dist/index.js`), and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local clone](#from-a-local-clone). |
 | No *Cursor Usage* sidebar section or footer | **No `/cursor-usage` command in the palette:** the TUI half did not load. A local wrapper needs `tui.js`, or a `"./tui"` export when its `package.json` has `exports` ([Config isolation](#config-isolation)); restart OpenCode after adding it. **The command is there:** check that it reads *Hide Cursor usage*; *Show Cursor usage* means the display is off. The footer shows only in a session on a Cursor model, and so does the section until a first snapshot exists. **Still nothing:** the TUI waits for the server plugin's `cursor.usage` RPC, retrying up to every 30 s, so the server half (`index.js`) must load too. With `CURSOR_PROVIDER_DEBUG=1`, a host that refuses the RPC logs `opencode2 usage: rpc registration failed`. `Usage unavailable: …` in the section is the fetch's error; every process retries it 30 min later. |
 | Usage cards but no cost grid | The grid needs every usage event of the last 7 days. A page that fails, a count that changes while paging, or a malformed event drops the grid until the next refresh; the cards stay. |
 | The model cannot find an MCP tool and searches files for it instead | The server set `"codemode": true`, so its tools stay inside `execute`. Remove that field to put them on the direct catalog; see [MCP tools](#mcp-tools). |

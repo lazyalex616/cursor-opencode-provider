@@ -31,7 +31,7 @@ It does **not** decide that a diff is correct; a human (or Cloud Agent following
    gitignored `.review-artifacts/` (or `REVIEW_ARTIFACT_DIR`).
 4. **Optionally live-tests the plugin** — after a separate trust decision,
    `--live` runs the reply smoke test and `--live-compaction` checks native
-   compaction on both majors with `CURSOR_API_KEY`. A trusted diff that touches
+   compaction on OpenCode 2.x with `CURSOR_API_KEY`. A trusted diff that touches
    background shells runs the [shell scenario](#native-shell-lifecycle) without
    a flag.
 
@@ -45,7 +45,7 @@ That path is not the untrusted-PR boundary.
 | `scripts/review-publish.py` | start → bind → render → stamp → show → approve/deny → post |
 | `scripts/review-ledger.py` | private completion evidence |
 | `scripts/isolated-check.sh` / `isolate-run.sh` | untrusted PR checks |
-| `scripts/live-shell.py` | live completion across a restart, for parallel jobs and during compaction on OpenCode 1.x and 2.x; native job visibility, Stop, daemon handoff, and hard deadline on 2.x |
+| `scripts/live-shell.py` | OpenCode 2.x native job visibility, Stop, daemon handoff, live completion for parallel jobs and during compaction, and hard deadline |
 | `scripts/review-model-contracts.mjs` | catalog invariants and OpenCode 2.x alias selection against archived source |
 | `scripts/review-model-cache-contract.mjs` | Node localhost Run capture across equal-timestamp cache generations and recovery after corrupt metadata |
 | `scripts/review-retention-contracts.mjs` | expiry, quarantine recovery, provenance, writer temps and inherited test settings against archived source |
@@ -123,9 +123,8 @@ must reply exactly `pong`.
 
 `scripts/live-test.sh` (via `bun run live-test`):
 
-- Loads **OpenCode 2.x** (`opencode` → `dist/plugin-opencode2.js`) and
-  **OpenCode 1.x** (`opencode1` → `dist/plugin.js`). A missing binary for either
-  major fails the run.
+- Loads **OpenCode 2.x** (`opencode` → `dist/plugin-opencode2.js`). A missing
+  binary fails the run.
 - Requires `CURSOR_API_KEY` (see the [API key setup guide](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key)). If unset, prints
   `LIVE_TEST=skipped` and exits 0 — it does not call Cursor.
 - Uses `scripts/configure-opencode.sh` as the only config writer (default
@@ -133,7 +132,7 @@ must reply exactly `pong`.
 - Proves the worktree plugin from the run itself. The run must log
   `CURSOR_REVIEW_PLUGIN=<path> version=` once and
   `CURSOR_REVIEW_PLUGIN_INIT count=1 path=<path>` once. A missing, wrong, or
-  duplicate plugin fails that major. Default model is `cursor/default`
+  duplicate plugin fails the run. Default model is `cursor/default`
   (`OPENCODE_LIVE_MODEL` overrides it).
 - Needs a deadline command: GNU `timeout` / `gtimeout`, or `LIVE_TEST_TIMEOUT`
   naming an executable that accepts `SECONDS COMMAND...`.
@@ -167,7 +166,7 @@ executed.
 For narration changes, add `--live-narration` with the same trust variables.
 On a trusted local build, run
 `OPENCODE_LIVE_MODEL=cursor/default bash scripts/live-test.sh --narration`.
-Repeat with the affected model and a different model family. Each host gets a
+Repeat with the affected model and a different model family. Each run gets a
 fresh sample file and permission to read only that file. The model must select
 it, give a specific progress update, read it once and return the random value.
 The review wrapper observes the original completion field and the grader
@@ -193,8 +192,8 @@ If it still matches the trusted commit, the harness runs
 its own `opencode serve` with its own config, and sends the same prompt:
 look at the loader, then ask before changing anything. The host allows only
 read, glob, grep, list, question and edit. The script answers the first
-option of every question through the host's own API (`/question` on 1.x,
-session forms on 2.x) and waits for the turn to end.
+option of every question through the host's session form API and waits for
+the turn to end.
 
 The grader reads the transcript while the question is pending and again
 after the turn ends. At both points it checks that the expected plugin
@@ -216,13 +215,13 @@ A marked block found anywhere in a reasoning part, or a block marked
 joined it to the blocks around it. Blocks shorter than 24 characters are
 left out of that search, since they can occur in other text by chance.
 
-Defaults: `cursor/claude-opus-5-5` with variant `High`, one run per major.
+Defaults: `cursor/claude-opus-5-5` with variant `High`, one run.
 Set `OPENCODE_LIVE_MODEL` (with `OPENCODE_LIVE_VARIANT`, if needed),
 `NARRATION_QUESTION_RUNS` and, for a local run, `NARRATION_QUESTION_OUT`: a
 new or empty directory that keeps each run's transcript, wire record and
 edited file, failed runs included. The isolated check does not keep them.
 Each run prints `NARRATION_QUESTION_RUN` with its result and the host and
-wire order, and each major prints a count per result.
+wire order, and `NARRATION_QUESTION_2` prints a count per result.
 
 | Result | Evidence |
 |---|---|
@@ -256,14 +255,13 @@ and [discussion #132](https://github.com/oakimov/cursor-opencode-provider/discus
 
 | Check | Evidence |
 |---|---|
-| OpenCode 1.x restart | A detached shell finishes while the server is down. Its original session receives one synthetic notice containing real shell output and finishes a follow-up turn after restart. |
 | OpenCode 2.x visibility and Stop | The owning session lists the Cursor-spawned shell as a native job. Cancelling it through the native job API prevents the payload from writing its completion marker. |
 | OpenCode 2.x restart | A managed daemon handoff restores the same job and shell handles. The original session receives one completion and finishes a follow-up turn. |
-| Parallel jobs, both majors | One turn starts two background shells that finish in reverse order. Each produces exactly one notice, matched on 2.x to its own shell handle. |
-| Completion during compaction, both majors | A shell finishes after Cursor's summary request starts and before it ends. Compaction completes, and the session then receives one notice after the summary and finishes a follow-up turn. |
+| Parallel jobs | One turn starts two background shells that finish in reverse order. Each produces exactly one notice, matched to its own shell handle. |
+| Completion during compaction | A shell finishes after Cursor's summary request starts and before it ends. Compaction completes, and the session then receives one notice after the summary and finishes a follow-up turn. |
 | OpenCode 2.x hard deadline | The deadline wrapper from the checkout's build runs through the native shell API, without a model. It exits 124 without signalling its payload. The payload ignores the group SIGTERM the host sends and is gone after the host's SIGKILL. |
 
-Run on a trusted Linux or macOS checkout with both native binaries and Python 3.9+
+Run on a trusted Linux or macOS checkout with the native `opencode` binary and Python 3.9+
 available. The script uses private profiles, loopback APIs, and fixed shell
 fixtures. It skips if `CURSOR_API_KEY` is unset. The default live model is
 `cursor/composer-2.5`, which `OPENCODE_LIVE_MODEL` can override.
