@@ -131,7 +131,7 @@ describe("Cursor usage TUI plugin", () => {
     expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
     h.command("cursor.usage.details").run()
     const sidebar = text(h.slots.get("sidebar.content")!({ sessionID: "s" })).split("\n")
-    expect(sidebar.slice(0, 4)).toEqual(["▼", "Cursor Usage", " · Pro", "Total 75.00% left"])
+    expect(sidebar.slice(0, 4)).toEqual(["▼", "Grok Build Usage", " · Pro", "Total 75.00% left"])
     expect(sidebar[4]).toBe("━".repeat(27))
     expect(sidebar[5]).toBe("─".repeat(9))
     expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("剩余 75.00%")
@@ -155,10 +155,10 @@ describe("Cursor usage TUI plugin", () => {
     const section = value(h.slots.get("sidebar.content")!({ sessionID: "s" })) as Node
     expect(section.props.gap).toBe(1)
     const parts = value(section.props.children) as Node[]
-    expect(parts.map((part) => text(part).split("\n")[0])).toEqual(["▼", "Cursor 50.00% left", "Total 75.00% left", "Cursor-metered"])
+    expect(parts.map((part) => text(part).split("\n")[0])).toEqual(["▼", "Cursor 50.00% left", "Total 75.00% left", "Grok Build metered"])
     const grid = value(parts[3]!.props.children) as Node[]
     expect(grid.map((row) => text(row).split("\n"))).toEqual([
-      ["Cursor-metered", "$338.33", "Today", "$70.28"],
+      ["Grok Build metered", "$338.33", "Today", "$70.28"],
       ["Last 7 days Cost", "$338.48", "Last 7 days tokens", new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(1_500)],
       ["Requests", "3", ""],
     ])
@@ -285,7 +285,7 @@ describe("Cursor usage TUI plugin", () => {
     ;(header().props.onMouseDown as () => void)()
     await settle()
     expect(h.settings).toMatchObject({ open: false })
-    expect(text(sidebar).split("\n")).toEqual(["▶", "Cursor Usage", " (剩余 75.00%)"])
+    expect(text(sidebar).split("\n")).toEqual(["▶", "Grok Build Usage", " (剩余 75.00%)"])
     h.changed({ snapshot: { ...state.snapshot!, lanes: [{ id: "cursor", label: "Cursor", usedPercent: 17.5 },
       { id: "thirdParty", label: "Third Party", usedPercent: 99.8 }] } })
     expect(colors(sidebar)).toContainEqual(["err", " (剩余 0.20%)"])
@@ -325,7 +325,7 @@ describe("Cursor usage TUI plugin", () => {
     expect(of("━".repeat(2))).toEqual(["err"])
     expect(of("─".repeat(36))).toEqual(["muted"])
     expect(sidebar.filter(([, text]) => text.startsWith("Resets in")).map(([fg]) => fg)).toEqual(["muted", "muted", "muted"])
-    expect(of("Cursor-metered")).toEqual(["muted"])
+    expect(of("Grok Build metered")).toEqual(["muted"])
     expect(of("$1.00")).toEqual(["base"])
     expect(colors(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toEqual([["base", "剩余 75.00%"]])
   })
@@ -334,11 +334,11 @@ describe("Cursor usage TUI plugin", () => {
     const h = host()
     cleanup = plugin.setup(h.ctx as never)
     await settle()
-    expect(h.command("cursor.usage.toggle").title).toBe("Hide Cursor usage")
+    expect(h.command("cursor.usage.toggle").title).toBe("Hide Grok Build usage")
     h.command("cursor.usage.toggle").run()
     await settle()
     expect(h.settings.enabled).toBe(false)
-    expect(h.command("cursor.usage.toggle").title).toBe("Show Cursor usage")
+    expect(h.command("cursor.usage.toggle").title).toBe("Show Grok Build usage")
     expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
     expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("")
     h.command("cursor.usage.refresh").run()

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test"
 import {
-  executeOpenCodeWebSearch,
+  fetchOpenCodeWebSearchText,
   parseOpenCodeWebSearchResponse,
   parseExaWebSearchResults,
 } from "../src/web-tools.js"
@@ -12,19 +12,6 @@ afterEach(() => {
   else process.env.EXA_API_KEY = originalExaApiKey
 })
 
-function context(asks: unknown[]) {
-  return {
-    sessionID: "session",
-    messageID: "message",
-    agent: "build",
-    directory: "/workspace",
-    worktree: "/workspace",
-    abort: new AbortController().signal,
-    metadata() {},
-    async ask(input: unknown) { asks.push(input) },
-  } as any
-}
-
 describe("OpenCode-backed websearch tool", () => {
   it("parses JSON and SSE MCP responses", () => {
     const payload = { result: { content: [{ type: "text", text: "result" }] } }
@@ -32,14 +19,13 @@ describe("OpenCode-backed websearch tool", () => {
     expect(parseOpenCodeWebSearchResponse(`event: message\ndata: ${JSON.stringify(payload)}\n`)).toBe("result")
   })
 
-  it("uses OpenCode permission semantics and calls Exa's MCP tool", async () => {
-    const asks: unknown[] = []
+  it("calls Exa's MCP tool", async () => {
     let requestUrl = ""
     let requestInit: RequestInit | undefined
     process.env.EXA_API_KEY = "example-key"
-    const result = await executeOpenCodeWebSearch(
+    const result = await fetchOpenCodeWebSearchText(
       { query: "current release", numResults: 3, livecrawl: "preferred" },
-      context(asks),
+      new AbortController().signal,
       (async (url: string | URL | Request, init?: RequestInit) => {
         requestUrl = String(url)
         requestInit = init
@@ -49,10 +35,6 @@ describe("OpenCode-backed websearch tool", () => {
       }) as unknown as typeof fetch,
     )
 
-    expect(asks).toEqual([expect.objectContaining({
-      permission: "websearch",
-      patterns: ["current release"],
-    })])
     expect(requestUrl).toContain("https://mcp.exa.ai/mcp?exaApiKey=example-key")
     const body = JSON.parse(String(requestInit?.body))
     expect(body.params).toEqual({
@@ -64,11 +46,7 @@ describe("OpenCode-backed websearch tool", () => {
         livecrawl: "preferred",
       },
     })
-    expect(result).toEqual({
-      title: "Exa Web Search: current release",
-      output: "search output",
-      metadata: { provider: "exa" },
-    })
+    expect(result).toBe("search output")
   })
 })
 

@@ -7,13 +7,11 @@ import { PACKAGE_NAME } from "./package-identity.js"
 import type { CreateCursorOptions } from "./index.js"
 
 /**
- * Runtime-agnostic pieces shared by every plugin surface:
- *   • classic Hooks plugin      (`plugin.ts`)
- *   • OpenCode 1.18 v2 plugin   (`plugin-v2.ts`)
- *   • OpenCode 2.0 beta plugin  (`plugin-opencode2.ts`)
+ * Runtime-agnostic pieces of the OpenCode 2 plugin (`plugin-opencode2.ts`) and
+ * the AI SDK root entry (`index.ts`).
  *
- * Nothing here may import a host plugin API — the 1.18 and 2.0 APIs are
- * source-incompatible, so anything host-shaped belongs in the entrypoint.
+ * Nothing here may import a host plugin API; anything host-shaped belongs in
+ * the entrypoint.
  */
 
 /** Minimal AI SDK provider surface OpenCode expects from an `aisdk` package. */
@@ -31,9 +29,8 @@ export function createSdk(options: CreateCursorOptions): CursorSdk {
 }
 
 /**
- * This build's root entry as the hosts name it: the 1.x classic config's
- * `npm` (the entry beside this module), its symlink-resolved form, and the
- * package the 2.x catalog publishes.
+ * This build's root entry as the host names it: the entry beside this module,
+ * its symlink-resolved form, and the package the 2.x catalog publishes.
  */
 export function ownEntryUrls(moduleUrl: string, published: string = CURSOR_AISDK_PACKAGE): Set<string> {
   const entry = new URL("./index.js", moduleUrl)

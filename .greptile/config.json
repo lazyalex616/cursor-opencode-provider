@@ -55,12 +55,6 @@
       "rule": "A runtime behavior change needs a regression test in test/ that bun test can run."
     },
     {
-      "id": "both-majors",
-      "severity": "medium",
-      "scope": ["src/**"],
-      "rule": "A runtime fix must account for OpenCode 1.x and 2.x unless the bug is specific to one entrypoint. Verify each major's consumed representation and behavior on base and head. An unchanged major that already satisfies the contract needs no behavior change. Report an incomplete fix only with a concrete unmet requirement in that major; absence of an edit or a shared field being ignored is insufficient. An inaccurate pull-request claim is a separate finding from a runtime defect."
-    },
-    {
       "id": "cache-continuity",
       "severity": "medium",
       "scope": ["src/context/**", "src/session.ts", "src/language-model.ts", "src/protocol/**", "src/compaction-run.ts", "src/host-history-rewrite.ts", "src/host-steer.ts", "src/lost-request.ts", "src/shell-completion.ts", "src/shell-native.ts", "src/shell-timeout.ts", "src/terminal-runner.ts"],

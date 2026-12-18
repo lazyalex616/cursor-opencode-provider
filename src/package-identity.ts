@@ -1,6 +1,6 @@
 /**
- * This package's identity at runtime. Always resolve the local build.
- * The fork does not publish to npm or control registry copies of this name.
+ * This package's identity at runtime: the npm name `opencode-grokbuild-provider`,
+ * also used by a local build of this repository.
  *
  * The upstream package (`cursor-opencode-provider`) registers the same
  * provider id and the same OpenCode 2 plugin id; its process-wide state keys
@@ -8,7 +8,7 @@
  * reshapes, this package's state.
  */
 
-export const PACKAGE_NAME = "cursor-for-opencode"
+export const PACKAGE_NAME = "opencode-grokbuild-provider"
 
 /**
  * Key for state every copy of this package in the process shares (one per

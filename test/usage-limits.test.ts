@@ -119,7 +119,7 @@ describe("normalizeCursorUsage", () => {
       resetsAt: END,
       lanes: [
         { id: "total", label: "Total", usedPercent: 60, spentUsd: 12, limitUsd: 20 },
-        { id: "cursor", label: "Cursor", usedPercent: 30, spentUsd: 3, limitUsd: 10 },
+        { id: "cursor", label: "Grok Build", usedPercent: 30, spentUsd: 3, limitUsd: 10 },
         { id: "thirdParty", label: "Third Party", usedPercent: 90, spentUsd: 9, limitUsd: 10 },
       ],
       extra: { usedUsd: 2.5, limitUsd: 10, pooled: false },
@@ -186,7 +186,7 @@ describe("normalizeCursorUsage", () => {
     }, { planInfo: { planName: "Ultra", price: "$200/mo", includedUsagePeriod: "INCLUDED_USAGE_PERIOD_MONTHLY" } }, NOW)
     expect(result.lanes).toEqual([
       { id: "total", label: "Total", usedPercent: 45.01184, spentUsd: 400, limitUsd: 400 },
-      { id: "cursor", label: "Cursor", usedPercent: 44.66 },
+      { id: "cursor", label: "Grok Build", usedPercent: 44.66 },
       { id: "thirdParty", label: "Third Party", usedPercent: 53.456 },
     ])
     expect(result.message).toBe("You've used 45% of your included total usage")
@@ -255,7 +255,7 @@ describe("applyUsageSummary", () => {
     })
     expect(result.lanes).toEqual([
       { id: "total", label: "Total", usedPercent: 50, spentUsd: 10, limitUsd: 20 },
-      { id: "cursor", label: "Cursor", usedPercent: 0.36 },
+      { id: "cursor", label: "Grok Build", usedPercent: 0.36 },
       { id: "thirdParty", label: "Third Party", usedPercent: 80 },
     ])
     const spentOnly = applyUsageSummary(enterprise(), { individualUsage: { plan: { used: 500, limit: 2000 } } })
@@ -599,7 +599,7 @@ describe("usage events", () => {
     }
     const view = usageView({ snapshot: snapshot({ spend }) }, LOCAL_NOW, "details")
     expect(view.metrics).toEqual([
-      { label: "Cursor-metered", value: "$338.33", emphasis: true },
+      { label: "Grok Build metered", value: "$338.33", emphasis: true },
       { label: "Today", value: "$70.28", emphasis: true },
       { label: "Last 7 days Cost", value: "$338.48", emphasis: true },
       { label: "Last 7 days tokens", value: compact(615_000_000), emphasis: false },

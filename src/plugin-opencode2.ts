@@ -43,13 +43,18 @@ import {
   sanitizeRegisteredCursorShellOutput,
 } from "./shell-timeout.js"
 import { applyCursorProviderInventory, CURSOR_INTEGRATION_ID, shortVariantAliases } from "./opencode2/catalog.js"
+import { GENERATION_OPTION, nativeAccess, parseNativeMedia } from "./native-media.js"
+import { selectTurnVideos } from "./opencode2/native-video.js"
+import { pdfReadDefinition, pdfReaderInstalled } from "./native-pdf.js"
+import { leaveFailedMediaInHistory, registerMediaCommands, scopeMediaRequest } from "./opencode2/media-commands.js"
 import {
   applyCursorIntegration,
   requireCursorAccessToken,
 } from "./opencode2/integration.js"
 import { registerTodoTools } from "./opencode2/todo-tools.js"
-import { registerCursorImageSaveTool } from "./opencode2/image-save-tool.js"
-import { isCursorImageSaveTool } from "./image-save-tool.js"
+import { registerCursorArtifactSaveTool, registerCursorImagePathTool, registerCursorImageSaveTool } from "./opencode2/image-save-tool.js"
+import { CURSOR_ARTIFACT_SAVE_TOOL, isArtifactSaver } from "./native-output.js"
+import { CURSOR_IMAGE_PATH_TOOL, isCursorImagePathTool, isCursorImageSaveTool } from "./image-save-tool.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
 import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
@@ -76,7 +81,6 @@ import {
   clearActiveCursorMode,
 } from "./protocol/switch-mode.js"
 import { isHostPlanAgent, type HostPrimaryAgent } from "./protocol/cursor-mode.js"
-import { CursorPlugin } from "./plugin.js"
 import { nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, type ToolRefusal } from "./opencode2/tool-results.js"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { CreateCursorOptions } from "./index.js"
@@ -90,24 +94,15 @@ import type {
 } from "./opencode2/types.js"
 
 /**
- * OpenCode 2.0 plugin.
+ * OpenCode 2 plugin, the provider's only host entrypoint.
  *
- * Separate from `plugin-v2.ts` on purpose: the OpenCode 1.18 `/v2/promise` API
- * and the 2.0 API are source-incompatible (hook signatures, OAuth value type,
- * provider schema), so they cannot share an entrypoint. Shared behavior lives in
- * `plugin-core.ts`, `model-config.ts`, and `opencode2/*`.
+ * Shared behavior lives in `plugin-core.ts`, `model-config.ts`, and `opencode2/*`.
  *
  * Models register in memory via `ctx.provider.transform` + `editor.add` +
  * `reload()`. Nothing is written into `opencode.json`.
  *
- * Dual export: `{ id, setup, server: CursorPlugin }`. OpenCode 2.0 Host.resolve
- * loads `./server` then `setup()`. OpenCode 1.18 also prefers `exports["./server"]`
- * and then calls `server()` so classic 1.x hooks still run.
- *
- * Load from a local package directory under `$OPENCODE_CONFIG_DIR/plugins/`
- * that re-exports `dist/plugin-opencode2.js` (OpenCode 2.0 requires a
- * directory, not a .js path). A registry spec would
- * install whatever npm holds under its name.
+ * Exported as plain `{ id, setup }` from `./server`, `./plugin/opencode2` and
+ * the package root. OpenCode 2 Host.resolve loads `./server`, then `setup()`.
  */
 
 async function loadModels(
@@ -154,6 +149,14 @@ function prepareCursorRequest(
     if (event.tools && isCursorImageSaveTool(CURSOR_IMAGE_SAVE_TOOL, event.tools[CURSOR_IMAGE_SAVE_TOOL]?.description)) {
       event.tools = { ...event.tools }
       delete event.tools[CURSOR_IMAGE_SAVE_TOOL]
+    }
+    if (event.tools && isArtifactSaver(CURSOR_ARTIFACT_SAVE_TOOL, event.tools[CURSOR_ARTIFACT_SAVE_TOOL]?.description)) {
+      event.tools = { ...event.tools }
+      delete event.tools[CURSOR_ARTIFACT_SAVE_TOOL]
+    }
+    if (event.tools && isCursorImagePathTool(CURSOR_IMAGE_PATH_TOOL, event.tools[CURSOR_IMAGE_PATH_TOOL]?.description)) {
+      event.tools = { ...event.tools }
+      delete event.tools[CURSOR_IMAGE_PATH_TOOL]
     }
     return false
   }
@@ -208,13 +211,36 @@ function oncePerContext(install: (ctx: PluginContext) => Promise<Cleanup>) {
   }
 }
 
-const plugin: Plugin2 & { server: typeof CursorPlugin } = {
+const plugin: Plugin2 = {
   id: "cursor.provider",
-  server: CursorPlugin,
 
   setup: oncePerContext(async (ctx: PluginContext): Promise<Cleanup> => {
     const cacheDir = opencodeGlobalCacheDir()
     const workspaceRoot = ctx.location?.directory || process.cwd()
+    const mediaOptions = parseNativeMedia(ctx.options?.nativeMedia)
+    const mediaCommands = ctx.options?.mediaCommands !== false
+    const nativeMedia = mediaOptions && { ...mediaOptions, pdfPages: mediaOptions.pdfPages && pdfReaderInstalled() }
+    let wireModels: ReadonlyMap<string, string> = new Map()
+    const prepareNativeMedia = (event: SessionContext, primary: boolean) => {
+      if (!nativeMedia || !event.model || !Array.isArray(event.messages)) return
+      if (isCursorImagePathTool(CURSOR_IMAGE_PATH_TOOL, event.tools?.[CURSOR_IMAGE_PATH_TOOL]?.description)
+        && (!primary || ["plan", "ask", "compaction"].includes(event.agent)
+          || !event.messages.some(m => m.role === "user" && Array.isArray(m.content) && m.content.some(
+            (p: { type: string; media?: { mediaType?: string } }) => p.type === "media" && p.media?.mediaType?.startsWith("image/"),
+          )))) {
+        event.tools = { ...event.tools }
+        delete event.tools[CURSOR_IMAGE_PATH_TOOL]
+      }
+      if (event.agent === "compaction") return
+      const wireId = wireModels.get(event.model.id)
+      scopeMediaRequest(event, nativeMedia, wireId, primary && mediaCommands)
+      if (event.model.providerID !== CURSOR_PROVIDER_ID || !wireId) return
+      const access = nativeAccess(nativeMedia, wireId)
+      if (access.pdfPages && event.tools?.read) {
+        event.tools = { ...event.tools, read: pdfReadDefinition(event.tools.read) }
+      }
+      if (access.video) selectTurnVideos(event, wireId)
+    }
     // CreatePlan writes where OpenCode 2.0's Plan agent keeps plan files.
     // OpenCode 2.0 sets a plugin up once per location instance and again on a
     // plugin reload, then disposes older setups: each cleanup removes only
@@ -375,7 +401,8 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       ctx.provider.transform((editor) => {
         if (disposed) return
         const candidate = candidateInventory?.current() ? candidateInventory : undefined
-        applyCursorProviderInventory(editor, candidate?.models ?? models, candidate ? candidate.connection : sourceConnection)
+        wireModels = applyCursorProviderInventory(editor, candidate?.models ?? models,
+          candidate ? candidate.connection : sourceConnection, nativeMedia)
       }),
     )
 
@@ -422,6 +449,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       workspaceRoot,
       cacheDir,
       ...hostOptions,
+      nativeMedia: providerID === CURSOR_PROVIDER_ID ? nativeMedia : undefined,
       // Resolve the current login for every Run, including during compaction.
       getAccessToken: (request) => requireCursorAccessToken(ctx.integration, request),
       defaultDialect: OPENCODE_2_TOOL_DIALECT,
@@ -446,9 +474,8 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     )
 
     // ── Web search ───────────────────────────────────────────
-    // Publish an OpenCode 2.0 `websearch` provider (`{url,title,content,time}`).
-    // The classic entrypoint owns the permission-aware `custom_websearch`
-    // fallback; 2.0's public plugin tool context cannot request permission.
+    // Publish an OpenCode 2.0 `websearch` provider (`{url,title,content,time}`);
+    // the host owns its permission check.
     if (ctx.websearch) {
       await track(
         ctx.websearch.transform((draft) => {
@@ -477,8 +504,15 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         // the host does not already own those names. When off, register none.
         registerTodoTools(draft, ctx)
         registerCursorImageSaveTool(draft, ctx)
+        if (nativeMedia?.imagePaths) registerCursorImagePathTool(draft, ctx)
+        if (nativeMedia?.pdfModels?.length || nativeMedia?.generatedVideo) registerCursorArtifactSaveTool(draft, ctx)
       }),
     )
+
+    if (nativeMedia && mediaCommands) {
+      const commands = await registerMediaCommands(ctx, nativeMedia)
+      if (commands) registrations.push(commands)
+    }
 
     // ── Shell timeout wrapper ────────────────────────────────
     await track(
@@ -653,6 +687,8 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       ctx.session.hook("context", async (event) => {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
+        if (nativeMedia && event.model && Array.isArray(event.messages)) await leaveFailedMediaInHistory(event, ctx.session.context)
+        prepareNativeMedia(event, true)
         if (!prepareCursorRequest(event, event.agent === "compaction")) return
         event.options ??= {}
         event.options[CURSOR_HOST_AGENT_OPTION] = event.agent
@@ -662,8 +698,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
         delete event.options[CURSOR_SESSION_EDITS_DENIED_OPTION]
         delete event.options[CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION]
         // A compaction that delivers a plan approval applies the held turn's
-        // rules. Its own session read stays best effort and reads none, like
-        // the classic plugin.
+        // rules. Its own session read stays best effort and reads none.
         if (event.agent === "compaction") {
           await rememberSessionDirectory(event.sessionID)
           return
@@ -734,6 +769,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
 
     await track(
       ctx.session.hook("generate", async (event) => {
+        prepareNativeMedia(event, false)
         if (!prepareCursorRequest(event, false)) return
         await rememberSessionDirectory(event.sessionID)
       }),
@@ -742,6 +778,13 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
     await track(
       ctx.session.hook("title", async (event) => {
         if (!prepareCursorRequest(event, false)) return
+        // The title helper must not upload another copy of a document or video.
+        if (nativeMedia) event.messages = event.messages.map(message => {
+          if (message.role !== "user" || !Array.isArray(message.content)) return message
+          const content = message.content.filter((part: { type: string; media?: { mediaType?: string } }) =>
+            part?.type !== "media" || (part.media?.mediaType !== "application/pdf" && !part.media?.mediaType?.startsWith("video/")))
+          return content.length === message.content.length ? message : { ...message, content }
+        })
         await rememberSessionDirectory(event.sessionID)
       }),
     )
@@ -891,7 +934,7 @@ const plugin: Plugin2 & { server: typeof CursorPlugin } = {
       trace(`opencode2 models: startup readiness failed: ${String(error)}`)
       // Do not fail setup: the host disables failed plugin revisions, which
       // would remove /connect and prevent credential/network recovery.
-      console.warn(`Cursor model discovery/publication failed: ${String(error)}`)
+      console.warn(`Grok Build model discovery/publication failed: ${String(error)}`)
     })
 
     return async () => {
@@ -919,7 +962,7 @@ const MODEL_REFRESH_RETRY_MAX_MS = 15 * 60_000
 
 function modelReadinessTimeout(): CursorTransportError {
   return new CursorTransportError(
-    `Cursor model discovery/publication timed out after ${MODEL_READINESS_TIMEOUT_MS}ms`,
+    `Grok Build model discovery/publication timed out after ${MODEL_READINESS_TIMEOUT_MS}ms`,
     { code: "CURSOR_MODEL_READINESS_TIMEOUT", transient: true, replaySafe: true },
   )
 }
@@ -1125,7 +1168,7 @@ function inboxSteer(sessionID: unknown, inboxID: unknown, item: any): HostSteer 
   if (item?.type !== "user" || (item.delivery !== "steer" && item.delivery !== "queue")) return undefined
   const prompt = item.payload
   if (typeof prompt?.text !== "string" || !prompt.text.trim()) return undefined
-  if (prompt.files?.length || prompt.skills?.length) return undefined
+  if (prompt.files?.length || prompt.skills?.length || prompt.metadata?.[GENERATION_OPTION]) return undefined
   return { sessionID, inboxID, text: prompt.text }
 }
 

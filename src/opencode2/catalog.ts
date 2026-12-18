@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { PACKAGE_NAME } from "../package-identity.js"
+import { nativeAccess, type NativeMediaOptions } from "../native-media.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import {
   CURSOR_VARIANT_PARAMETERS_KEY,
@@ -17,8 +18,7 @@ import { toOpenCode2Costs, type OpenCode2ModelCost, type OpenCodeModelCost } fro
 import type { ConnectionInfo, ModelVariantInfo, ProviderEditor } from "./types.js"
 
 /**
- * In-memory provider registration for the OpenCode 2.0 plugin — the replacement
- * for the classic plugin's `config` hook.
+ * In-memory provider registration for the OpenCode 2.0 plugin.
  *
  * Model naming, thinking suffixes, and long-context tiering are NOT reimplemented
  * here: we run the shared `modelsToConfig` and translate its output into the 2.0
@@ -29,7 +29,7 @@ import type { ConnectionInfo, ModelVariantInfo, ProviderEditor } from "./types.j
 export const CURSOR_INTEGRATION_ID = CURSOR_PROVIDER_ID
 
 /** A file name no build of this package writes. */
-const UNVERIFIED_ENTRY = "cursor-for-opencode-unverified-entry.js"
+const UNVERIFIED_ENTRY = `${PACKAGE_NAME}-unverified-entry.js`
 
 type PackageManifest = {
   name?: unknown
@@ -274,11 +274,15 @@ export function modelConfigEntryToInfo(id: string, entry: Record<string, any>): 
 }
 
 /** Full model map for the in-memory provider inventory. */
-export function modelsToCatalogModelMap(models: ModelInfo[]): Record<string, CatalogModelInfo> {
+export function modelsToCatalogModelMap(models: ModelInfo[], media?: NativeMediaOptions): Record<string, CatalogModelInfo> {
   const config = modelsToConfig(models)
   const out: Record<string, CatalogModelInfo> = Object.create(null)
   for (const [id, entry] of Object.entries(config)) {
-    out[id] = modelConfigEntryToInfo(id, entry as Record<string, any>)
+    const info = modelConfigEntryToInfo(id, entry as Record<string, any>)
+    const access = nativeAccess(media, info.modelID)
+    if (access.pdf) info.capabilities.input.push("pdf")
+    if (access.video) info.capabilities.input.push("video")
+    out[id] = info
   }
   return out
 }
@@ -294,18 +298,21 @@ export function applyCursorProviderInventory(
   editor: ProviderEditor,
   models: ModelInfo[],
   sourceConnection?: ConnectionInfo,
-): void {
-  if (models.length === 0) return
+  media?: NativeMediaOptions,
+): ReadonlyMap<string, string> {
+  if (models.length === 0) return new Map()
+  const catalog = Object.values(modelsToCatalogModelMap(models, media))
 
   editor.add({
     info: {
       id: CURSOR_PROVIDER_ID,
-      name: "Cursor",
+      name: "Grok Build",
       activation: "enabled",
       package: CURSOR_AISDK_PACKAGE,
       integrationID: CURSOR_INTEGRATION_ID,
     },
-    models: Object.values(modelsToCatalogModelMap(models)),
+    models: catalog,
     ...(sourceConnection ? { sourceConnection } : {}),
   })
+  return new Map(media ? catalog.map(model => [model.id, model.modelID]) : [])
 }

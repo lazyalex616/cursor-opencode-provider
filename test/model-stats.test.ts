@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { posixOnly } from "./platform.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const script = path.join(root, "scripts/lib/model-stats.py")
@@ -404,7 +405,7 @@ con.commit()`,
   }
 })
 
-test("the bounded wait returns when a later step_finish is written", () => {
+test.skipIf(posixOnly)("the bounded wait returns when a later step_finish is written", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "model-stats-"))
   try {
     const stdout = path.join(dir, "call.out")

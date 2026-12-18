@@ -7,7 +7,7 @@ import path from "node:path"
 import { collectGit } from "../src/context/git.js"
 import { pidReusedSince } from "../src/process-alive.js"
 import { getDeviceIds, resetDeviceIdsForTests } from "../src/protocol/device-id.js"
-import { runFile, runFileSync } from "../src/subprocess.js"
+import { runByteWorker, runFile, runFileSync } from "../src/subprocess.js"
 
 type SpawnSyncCall = [string, readonly string[], childProcess.SpawnSyncOptions]
 type ExecFileCall = [string, readonly string[], childProcess.ExecFileOptions, (...args: unknown[]) => void]
@@ -220,5 +220,71 @@ describe("hidden child processes", () => {
     const [file, args, options] = calls()[0]!
     expect([file, [...args]]).toEqual(["ps", ["-o", "etime=", "-p", "4321"]])
     expectHidden(options)
+  })
+})
+
+describe("runByteWorker", () => {
+  const run = (code: string, options: Partial<Parameters<typeof runByteWorker>[3]> = {}, data = Buffer.from("input")) =>
+    runByteWorker(process.execPath, ["-e", code], data, { cwd: os.tmpdir(), timeoutMs: 10_000, maxOutput: 1 << 20, ...options })
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+  const waitFor = async (ready: () => boolean) => {
+    for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(25)
+    expect(ready()).toBe(true)
+  }
+  /** A child that records its PID, then never exits on its own. */
+  function sleeper(root: string) {
+    const pidFile = path.join(root, "pid")
+    return { pidFile, code: `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)` }
+  }
+
+  test("returns the child's stdout for the bytes it was given", async () => {
+    expect((await run("process.stdin.pipe(process.stdout)")).toString()).toBe("input")
+  })
+
+  test("passes no provider configuration or credentials to the child", async () => {
+    const previous = process.env.CURSOR_WORKER_SECRET
+    process.env.CURSOR_WORKER_SECRET = "do-not-forward"
+    try {
+      const env = JSON.parse((await run("process.stdout.write(JSON.stringify(process.env))")).toString())
+      expect(env.CURSOR_WORKER_SECRET).toBeUndefined()
+      expect(env.XDG_DATA_HOME).toBeUndefined()
+      expect(env.LANG).toBe("C.UTF-8")
+    } finally {
+      if (previous === undefined) delete process.env.CURSOR_WORKER_SECRET
+      else process.env.CURSOR_WORKER_SECRET = previous
+    }
+  })
+
+  test.each(["abort", "timeout"] as const)("stops a running child on %s and settles only after it exited", async kind => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-byte-worker-"))
+    try {
+      const { pidFile, code } = sleeper(root)
+      const controller = new AbortController()
+      // Observe the rejection at once: a timeout can settle before the assertions below.
+      const settled = run(code, kind === "abort" ? { signal: controller.signal } : { timeoutMs: 4_000 })
+        .then(() => new Error("worker resolved"), (error: unknown) => error as Error)
+      await waitFor(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0)
+      const pid = Number(fs.readFileSync(pidFile, "utf8"))
+      if (kind === "abort") controller.abort(new Error("stopped by the host"))
+      expect((await settled).message).toBe(kind === "abort" ? "stopped by the host" : "Document read timed out")
+      await waitFor(() => !alive(pid))
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  }, 15_000)
+
+  test("stops a child whose reply exceeds the limit", async () => {
+    await expect(run("process.stdout.write(Buffer.alloc(1 << 20)); setInterval(() => {}, 1000)", { maxOutput: 1_000 }))
+      .rejects.toThrow("Document result exceeded its limit")
+  }, 15_000)
+
+  test("rejects a nonzero exit and a missing executable", async () => {
+    await expect(run("process.exit(3)")).rejects.toThrow("Document reader failed")
+    await expect(runByteWorker(path.join(os.tmpdir(), "missing-reader-binary"), [], Buffer.from("x"),
+      { cwd: os.tmpdir(), timeoutMs: 5_000, maxOutput: 10 })).rejects.toThrow()
+  })
+
+  test("never starts a child for an already-aborted request", async () => {
+    const controller = new AbortController()
+    controller.abort(new Error("already stopped"))
+    await expect(run("process.stdin.pipe(process.stdout)", { signal: controller.signal })).rejects.toThrow("already stopped")
   })
 })

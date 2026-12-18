@@ -985,7 +985,7 @@ describe("a steer sent while Cursor waits inside a step", () => {
         const step = readStep(call, file, message.text)
         const continuation = collect(model, step, sessionKey)
         if (mode === "follow-up fails") {
-          expect((await failure(continuation))?.message).toContain("Cursor did not take a message sent during this turn")
+          expect((await failure(continuation))?.message).toContain("Grok Build did not take a message sent during this turn")
           expect(runs).toHaveLength(1)
           return
         }

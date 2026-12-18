@@ -320,6 +320,18 @@ export type CursorSession = {
   hostAgent?: string
   /** Passive input copies only. Generated images and explicit writes use the host save tool. */
   copyInputImages?: boolean
+  /** Current Run only. Authorize a managed upload copy only by its exact content digest. */
+  nativeMedia?: {
+    pdf: boolean
+    pdfPages?: boolean
+    generatedVideo: boolean
+    documents: Array<{ hash: string; filename: string }>
+    uploads: Map<string, { hash: string; saved: boolean }>
+    videos: ReadonlySet<string>
+    claimedVideos: Set<string>
+    savedCalls: Set<string>
+    command?: { kind: "image" | "video"; started: boolean; confirmed: boolean; reported: boolean }
+  }
   /** One model notice for the entire Run, including held tool steps. */
   inputImageCopyNoticeSent?: boolean
   /** The session's last `edit` rule on `*` was deny when this request started. */

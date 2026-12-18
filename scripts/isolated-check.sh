@@ -27,7 +27,7 @@
 # --live-compaction uses that same trust decision and this checkout's
 # scripts/live-compaction.sh. It runs only when the diff touches compaction
 # (src/compaction-run.ts, src/opencode2/compaction-hook.ts,
-# src/language-model.ts, src/plugin.ts, src/plugin-opencode2.ts,
+# src/language-model.ts, src/plugin-opencode2.ts,
 # src/host-steer.ts, src/host-history-rewrite.ts, src/lost-request.ts, or
 # src/protocol/turn-provenance.ts). A diff that does not is skipped and does
 # not receive the key. The context helper
@@ -94,10 +94,8 @@ CHECK_SHELL_PATHS=(
   src/shell-native.ts
   src/shell-timeout.ts
   src/terminal-runner.ts
-  src/classic-tool-results.ts
   src/language-model.ts
   src/plugin-opencode2.ts
-  src/plugin.ts
   src/protocol/conversation-state.ts
   src/protocol/host-notes.ts
   src/protocol/tools.ts
@@ -207,21 +205,16 @@ check_tool_path() {
   printf '%s' "$path"
 }
 
-# Unit-test PATH plus a private directory of opencode and opencode1 symlinks.
-# A binary that is not installed is left out; the live test then fails on it.
+# Unit-test PATH plus a private directory holding an opencode symlink.
+# When opencode is not installed it is left out; the live test then fails on it.
 check_live_path() {
   [[ -n "$isolate_tmp" ]] || return 1
-  local path name bin linked=""
+  local path bin
   path="$(check_tool_path)"
-  for name in opencode opencode1; do
-    bin="$(command -v "$name" 2>/dev/null || true)"
-    if [[ -n "$bin" ]]; then
-      mkdir -p "$isolate_tmp/opencode-bin"
-      ln -sfn "$bin" "$isolate_tmp/opencode-bin/$name"
-      linked=1
-    fi
-  done
-  if [[ -n "$linked" ]]; then
+  bin="$(command -v opencode 2>/dev/null || true)"
+  if [[ -n "$bin" ]]; then
+    mkdir -p "$isolate_tmp/opencode-bin"
+    ln -sfn "$bin" "$isolate_tmp/opencode-bin/opencode"
     path="${path}:${isolate_tmp}/opencode-bin"
   fi
   printf '%s' "$path"
@@ -334,7 +327,7 @@ check_run_live() {
   local worktree="$1"
   shift
   check_supervise --src "$worktree" \
-    --tool bun --tool node --tool git --tool python3 --tool opencode --tool opencode1 --tool timeout --tool gtimeout \
+    --tool bun --tool node --tool git --tool python3 --tool opencode --tool timeout --tool gtimeout \
     --ro-bind "$ROOT/scripts:/opt/harness/scripts" \
     --env CURSOR_API_KEY \
     --set OPENCODE_CONFIG_ROOT=/src \
@@ -361,7 +354,7 @@ check_run_live_question() {
   git -C "$ROOT" fetch --no-tags origin "pull/${pr}/head" || return 2
   check_refuse_moved_commit "$check_fetched" || return 2
   TMPDIR=/tmp check_supervise --src "$worktree" \
-    --tool bun --tool node --tool git --tool python3 --tool ps --tool opencode --tool opencode1 \
+    --tool bun --tool node --tool git --tool python3 --tool ps --tool opencode \
     --ro-bind "$ROOT/scripts:/opt/harness/scripts" \
     --ro-bind "$ROOT/eval/narration:/opt/harness/eval/narration" \
     --env CURSOR_API_KEY \
@@ -393,7 +386,7 @@ check_run_live_compaction() {
     mounts=(--ro-bind "$harness:/opt/harness")
   fi
   check_supervise --src "$worktree" \
-    --tool bun --tool node --tool git --tool python3 --tool opencode --tool opencode1 --tool timeout --tool gtimeout \
+    --tool bun --tool node --tool git --tool python3 --tool opencode --tool timeout --tool gtimeout \
     "${mounts[@]}" \
     --env CURSOR_API_KEY \
     --set OPENCODE_CONFIG_ROOT=/src \
@@ -406,7 +399,7 @@ check_run_live_shell() {
   local worktree="$1"
   # On macOS the daemon's Unix socket needs a short path inside the sandbox.
   TMPDIR=/tmp check_supervise --src "$worktree" \
-    --tool bun --tool node --tool git --tool python3 --tool ps --tool opencode --tool opencode1 \
+    --tool bun --tool node --tool git --tool python3 --tool ps --tool opencode \
     --ro-bind "$ROOT/scripts:/opt/harness/scripts" \
     --env CURSOR_API_KEY \
     --set OPENCODE_CONFIG_ROOT=/src \
@@ -441,7 +434,7 @@ check_compaction_touching() {
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
     case "$path" in
-      src/compaction-run.ts|src/opencode2/compaction-hook.ts|src/language-model.ts|src/plugin.ts|src/plugin-opencode2.ts|src/host-steer.ts|src/host-history-rewrite.ts|src/lost-request.ts|src/protocol/turn-provenance.ts)
+      src/compaction-run.ts|src/opencode2/compaction-hook.ts|src/language-model.ts|src/plugin-opencode2.ts|src/host-steer.ts|src/host-history-rewrite.ts|src/lost-request.ts|src/protocol/turn-provenance.ts)
         echo "LIVE_COMPACTION_DIFF=$path"
         found=1
         ;;
@@ -921,7 +914,7 @@ check_main() {
       echo "Passing checks is not a decision to trust this revision. Set CURSOR_REVIEW_TRUST=1 and CURSOR_REVIEW_TRUST_SHA to the reviewed commit. CURSOR_API_KEY was not passed."
       ;;
     run)
-      echo "Loading /src/dist/plugin.js with opencode1 and /src/dist/plugin-opencode2.js with opencode."
+      echo "Loading /src/dist/plugin-opencode2.js with opencode."
       echo "CURSOR_REVIEW_TRUST=1 was set separately from the check result."
       # Classifying the merge base fetches that commit and moves FETCH_HEAD.
       # Fetch the reviewed head again so a concurrent push is still refused.

@@ -94,7 +94,7 @@ export async function registerCursorUsage(
       if (error instanceof CursorAuthError && error.code === "no_credential") {
         // No account: another process's writes to the last one's usage are not news.
         unfollow()
-        return { snapshot: null, error: "Connect Cursor to see its usage" }
+        return { snapshot: null, error: "Connect Grok Build to see its usage" }
       }
       return { snapshot: null, error: errorMessage(error) }
     }

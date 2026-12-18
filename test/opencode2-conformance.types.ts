@@ -19,7 +19,9 @@ import {
 } from "../src/opencode2/catalog.js"
 import { applyCursorIntegration } from "../src/opencode2/integration.js"
 import { assertToolPermission } from "../src/opencode2/permissions.js"
-import { registerCursorImageSaveTool } from "../src/opencode2/image-save-tool.js"
+import { registerCursorArtifactSaveTool, registerCursorImagePathTool, registerCursorImageSaveTool } from "../src/opencode2/image-save-tool.js"
+import { registerMediaCommands } from "../src/opencode2/media-commands.js"
+import { parseNativeMedia } from "../src/native-media.js"
 import { registerTodoTools } from "../src/opencode2/todo-tools.js"
 import { registerCursorUsage } from "../src/opencode2/usage.js"
 import { cursorUsageRpc } from "../src/opencode2/usage-rpc.js"
@@ -32,6 +34,7 @@ declare const editor: HostProviderEditor
 const _id: string = plugin.id
 void _id
 void (() => plugin.setup(ctx))
+void (() => registerMediaCommands(ctx, parseNativeMedia(ctx.options.nativeMedia) ?? {}))
 
 void (() =>
   ctx.provider.transform((hostEditor) => {
@@ -85,6 +88,8 @@ void (() =>
   ctx.tool.transform((hostEditor) => {
     registerTodoTools(hostEditor, ctx)
     registerCursorImageSaveTool(hostEditor, ctx)
+    registerCursorArtifactSaveTool(hostEditor, ctx)
+    registerCursorImagePathTool(hostEditor, ctx)
   }))
 void (async () => {
   const listed = await ctx.skill.list()
@@ -146,6 +151,7 @@ void (async () => {
   await ctx.session.switchAgent({ sessionID: "s", agent: "build" })
   await ctx.session.synthetic({ sessionID: "s", text: "go" })
   await ctx.session.prompt({ sessionID: "s", text: "go" })
+  await ctx.session.prompt({ sessionID: "s", text: "go", delivery: "queue", metadata: { cursorNativeGeneration: "image" } })
   void [directory, permissions, loc]
 })
 
@@ -166,6 +172,7 @@ void (() =>
 
 void (() => assertToolPermission(ctx, {
   sessionID: "s", agent: "plan", messageID: "m", id: "call", progress: async () => {},
+  signal: new AbortController().signal,
 }, { action: "edit", resources: ["assets/image.png"], save: ["*"] }))
 
 void (async () => {

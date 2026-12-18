@@ -106,14 +106,8 @@ describe("provider / compatibility-layer architecture", () => {
     expect((skills.match(/Symbol\.for\("opencode\.host\.skills"\)/g) ?? []).length).toBe(1)
   })
 
-  test("runtime modules do not statically import @opencode-ai/plugin", () => {
-    const targets = [
-      "src/plugin.ts",
-      "src/plugin-v2.ts",
-      "src/web-search-tool.ts",
-      "src/image-save-tool.ts",
-    ].map(file => path.join(ROOT, file))
-    const found = importViolations(targets, /^@opencode-ai\/plugin(?:\/|$)/, true)
+  test("source and built output never import an OpenCode host plugin package", () => {
+    const found = importViolations([...SOURCE_FILES, ...DIST_FILES], /^@opencode-ai\/(?:plugin|sdk)(?:\/|$)/)
     expect(found).toEqual([])
   })
 
@@ -159,10 +153,9 @@ describe("provider / compatibility-layer architecture", () => {
       DIST_FILES,
       FOREIGN_VOCABULARY,
     )).toEqual([])
-    expect(importViolations(
-      DIST_FILES.filter(file => /(?:plugin(?:-v2|-opencode2)?|web-search-tool|image-save-tool)\.js$/.test(file)),
-      /^@opencode-ai\/plugin(?:\/|$)/,
-    )).toEqual([])
+    for (const removed of ["plugin.js", "plugin-v2.js", "classic-tools.js", "classic-tool-results.js", "web-search-tool.js"]) {
+      expect(existsSync(path.join(ROOT, "dist", removed)), removed).toBe(false)
+    }
   })
 
   test("static import checks inspect complete declarations and distinguish type imports", () => {

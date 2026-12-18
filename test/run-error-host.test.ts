@@ -1113,7 +1113,7 @@ describe("Run errors as the host sees them", () => {
 
     expect(APICallError.isInstance(error)).toBe(true)
     expect(error).toMatchObject({ statusCode: 400, isRetryable: false })
-    expect((error as Error).message).toBe("Cursor API error (code=invalid_argument): Request blocked by Anthropic " +
+    expect((error as Error).message).toBe("Grok Build API error (code=invalid_argument): Request blocked by Anthropic " +
       "We are unable to complete this request because it was blocked under Anthropic's Usage Policy.")
     expect(runs).toBe(1)
   }, 30_000)
@@ -1148,7 +1148,7 @@ describe("Run errors as the host sees them", () => {
       expect(error).toMatchObject({ isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
       // OpenCode 2 classifies this provider code as `provider.content-filter`.
       expect((error as APICallError).data).toEqual({ error: { code: "content_filter" } })
-      expect((error as Error).message).toBe("Cursor refused the request: The provider refused to serve this request based on the content")
+      expect((error as Error).message).toBe("Grok Build refused the request: The provider refused to serve this request based on the content")
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
@@ -1160,7 +1160,7 @@ describe("Run errors as the host sees them", () => {
 
     expect(APICallError.isInstance(error)).toBe(false)
     expect(error).toBeInstanceOf(CursorServerError)
-    expect((error as Error).message).toBe("Cursor API error (code=invalid_argument)")
+    expect((error as Error).message).toBe("Grok Build API error (code=invalid_argument)")
     expect(runs).toBe(1)
   }, 30_000)
 

@@ -73,7 +73,7 @@ describe("offline wait", () => {
     await waitOffline(outage, dns())
     const exhausted = await waitOffline(outage, dns()).then(() => undefined, (error: unknown) => error)
     expect(exhausted).toBeInstanceOf(CursorRetryExhaustedError)
-    expect((exhausted as Error).message).toBe("Cursor Run failed after 3 attempts: Cursor stayed unreachable for 1 minute")
+    expect((exhausted as Error).message).toBe("Grok Build Run failed after 3 attempts: Grok Build stayed unreachable for 1 minute")
   })
 
   it("counts the current failed attempt when the window expires before a wait starts", async () => {

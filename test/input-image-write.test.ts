@@ -5,7 +5,8 @@ import path from "node:path"
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { collect } from "./stream-collector.js"
 import { getHostCacheDirOverride, opencodeProjectDir, setHostCacheDirOverride } from "../src/context/paths.js"
-import { executeCursorImageSave, IMAGE_PERMISSION_DENIED_PREFIX } from "../src/image-save.js"
+import { executeCursorArtifactSave, executeCursorImageSave, IMAGE_PERMISSION_DENIED_PREFIX } from "../src/image-save.js"
+import { ARTIFACT_DESCRIPTION, CURSOR_ARTIFACT_SAVE_TOOL, nativeRunMedia, uploadKey } from "../src/native-output.js"
 import { cursorImageSaveTool } from "../src/image-save-tool.js"
 import { imageContentHash } from "../src/image-input.js"
 import {
@@ -15,6 +16,7 @@ import {
   MAX_RETAINED_IMAGE_BYTES,
   MAX_STAGED_IMAGE_BYTES,
   pendingCursorImageCount,
+  stageCursorArtifact,
   stageCursorImage,
   takePendingCursorImage,
 } from "../src/image-staging.js"
@@ -70,6 +72,8 @@ function tempDir(): string {
 }
 
 beforeEach(() => {
+  // Staged images are process-wide; start from none even if an earlier file left one.
+  clearPendingCursorImages()
   previousCache = getHostCacheDirOverride()
   setHostCacheDirOverride(tempDir())
   cacheOverridden = true
@@ -973,6 +977,88 @@ describe("a Run resumed after a cut", () => {
       recover: async () => resumed.session,
     })
     expect(heldHistoryImageHashes(HOST_SESSION, resumed.session.conversationId, resumedEnd)).toBeUndefined()
+  })
+})
+
+describe("Grok Build artifact writes", () => {
+  const pdf = Buffer.from("%PDF-1.7\n%%EOF\n")
+  const mediaFixture = JSON.parse(fs.readFileSync(new URL("./fixtures/grok-build-media.vendor.json", import.meta.url), "utf8"))
+  const mp4 = Buffer.from(mediaFixture.mp4Shape, "hex")
+  function fixture(document: boolean) {
+    const target = path.join(opencodeProjectDir(currentWorkspace), document ? "uploads/a_1234.pdf" : "assets/a.mp4")
+    const bytes = document ? pdf : mp4
+    const start = frame({ interaction_update: { tool_call_started: {
+      call_id: "gen", tool_call: { generate_video_tool_call: { args: { prompt: "lake", file_path: "a.mp4" } } },
+    } } })
+    const run = imageRun([...(document ? [] : [start]), imageWrite(1, bytes, target),
+      ...(document ? [] : [completed("gen")]), ended()])
+    const state = run.session.nativeMedia = nativeRunMedia({ pdf: true, video: false, generatedVideo: true },
+      { bytes: pdf.length, documents: document ? [{ filename: "a.pdf", data: pdf, mimeType: "application/pdf" }] : [], videos: [] },
+      document ? undefined : "video")
+    run.session.currentTools = [{ name: CURSOR_ARTIFACT_SAVE_TOOL, description: ARTIFACT_DESCRIPTION }]
+    return { run, state, target, bytes }
+  }
+  it.each([true, false])("waits for a single permitted save and returns the actual file (PDF: %s)", async document => {
+    const { run, state, target, bytes } = fixture(document)
+    const step = collect()
+    await pump(run.session, step.controller, ids)
+    const tool = step.parts.find(part => part.type === "tool-call")
+    if (tool?.type !== "tool-call") throw new Error("Missing artifact save")
+    expect(tool.toolName).toBe(CURSOR_ARTIFACT_SAVE_TOOL)
+    const args = JSON.parse(tool.input)
+    expect(Object.keys(args)).toEqual(["artifact_id"])
+    expect(writeResults(run.writes)).toHaveLength(0)
+    expect(fs.existsSync(target)).toBe(false)
+    const requested: string[] = []
+    const context = saverContext(run.workspace, async request => { requested.push(request.permission) })
+    await expect(executeCursorImageSave({ image_id: args.artifact_id }, context)).rejects.toThrow()
+    await expect(executeCursorArtifactSave(args, { ...context, sessionID: "different" })).rejects.toThrow()
+    const saved = await executeCursorArtifactSave(args, context)
+    expect(requested).toEqual(["external_directory", "edit"])
+    expect(fs.readFileSync(target)).toEqual(bytes)
+    await expect(executeCursorArtifactSave(args, context)).rejects.toThrow()
+    await deliverContinuationResults(run.session, [{ sessionId: run.session.sessionId, execId: 1,
+      toolCallId: tool.toolCallId, toolName: tool.toolName, output: saved.output }])
+    expect(writeResults(run.writes)).toHaveLength(1)
+    expect(writeResults(run.writes)[0].success).toMatchObject({ path: fs.realpathSync(target), file_size: bytes.length })
+    if (document) expect(state.uploads.get(uploadKey(target))?.saved).toBe(true)
+    else {
+      expect(state.command?.confirmed).toBe(true)
+      expect(run.session.unacknowledgedHostResults?.[0]?.callId).toBe("gen")
+      await pump(run.session, collect().controller, ids)
+      expect(run.session.unacknowledgedHostResults).toEqual([])
+    }
+  })
+
+  it("never reports an unreceipted host response as a local video", async () => {
+    const { run, target, state } = fixture(false)
+    const step = collect()
+    await pump(run.session, step.controller, ids)
+    const tool = step.parts.find(p => p.type === "tool-call")
+    if (tool?.type !== "tool-call") throw new Error("Missing artifact save")
+    await deliverContinuationResults(run.session, [{ sessionId: run.session.sessionId, execId: 1,
+      toolCallId: tool.toolCallId, toolName: tool.toolName, output: "success" }])
+    expect(state.command?.confirmed).toBe(false)
+    expect(writeResults(run.writes)[0].error.error).toContain("not saved")
+    expect(fs.existsSync(target)).toBe(false)
+  })
+
+  it("refuses collisions for fixed PDF names and stops if authorization is cancelled", async () => {
+    const projectDir = tempDir()
+    const target = path.join(projectDir, "uploads", "a.pdf")
+    const stage = () => ({ artifact_id: stageCursorArtifact({ path: target, data: pdf, sessionId: HOST_SESSION,
+      projectDir, mime: "application/pdf" }) })
+    const controller = new AbortController()
+    const context = saverContext(currentWorkspace, async ({ permission }) => {
+      if (permission === "edit") controller.abort()
+    })
+    await expect(executeCursorArtifactSave(stage(), { ...context, signal: controller.signal })).rejects.toThrow()
+    expect(fs.existsSync(path.dirname(target))).toBe(false)
+    fs.mkdirSync(path.dirname(target))
+    fs.writeFileSync(target, "another file")
+    await expect(executeCursorArtifactSave(stage(), saverContext(currentWorkspace))).rejects.toThrow("No free name")
+    expect(fs.readFileSync(target, "utf8")).toBe("another file")
+    expect(fs.readdirSync(path.dirname(target))).toEqual(["a.pdf"])
   })
 })
 

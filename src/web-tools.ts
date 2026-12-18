@@ -1,10 +1,3 @@
-// Type-only: these erase at build time. This module must stay free of *value*
-// imports from `@opencode-ai/plugin`, because the OpenCode 2.0 entrypoint pulls
-// it in and 2.0's root export has no `tool` — a value import here would throw at
-// plugin load under `opencode2`. The classic `tool(...)` registration therefore
-// lives in ./web-search-tool.ts.
-import type { ToolContext, ToolResult } from "@opencode-ai/plugin"
-
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp"
 const WEB_SEARCH_TIMEOUT_MS = 25_000
 
@@ -65,11 +58,9 @@ export function parseOpenCodeWebSearchResponse(raw: string): string | undefined 
 }
 
 /**
- * Raw Exa web-search call: no host tool context, no permission prompt.
- *
- * Split out so both the classic plugin's `custom_websearch` tool and the
- * OpenCode 2.0 plugin's tool registration share one implementation — 2.0's
- * ToolContext has no `ask`, permissions being handled by the host instead.
+ * Raw Exa web-search call: no host tool context, no permission prompt. The
+ * OpenCode 2 plugin's tool registration uses it; 2.x handles permissions in
+ * the host.
  */
 
 export type OpenCode2WebSearchResult = {
@@ -206,32 +197,5 @@ export async function fetchOpenCodeWebSearchText(
   } finally {
     clearTimeout(timeout)
     signal?.removeEventListener("abort", abort)
-  }
-}
-
-export async function executeOpenCodeWebSearch(
-  args: OpenCodeWebSearchArgs,
-  context: ToolContext,
-  fetchImpl: typeof fetch = fetch,
-): Promise<ToolResult> {
-  await context.ask({
-    permission: "websearch",
-    patterns: [args.query],
-    always: ["*"],
-    metadata: {
-      query: args.query,
-      numResults: args.numResults,
-      livecrawl: args.livecrawl,
-      type: args.type,
-      contextMaxCharacters: args.contextMaxCharacters,
-      provider: "exa",
-    },
-  })
-
-  const output = await fetchOpenCodeWebSearchText(args, context.abort, fetchImpl)
-  return {
-    title: `Exa Web Search: ${args.query}`,
-    output,
-    metadata: { provider: "exa" },
   }
 }

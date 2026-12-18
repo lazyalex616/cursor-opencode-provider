@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { posixOnly } from "./platform.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const script = path.join(root, "scripts/review-compaction-contracts.mjs")
@@ -28,12 +29,12 @@ test("compaction contracts accept this tree", () => {
   expect(result.stdout).toContain("COMPACTION_CONTRACT=prepend-cap:passed")
   expect(result.stdout).toContain("COMPACTION_CONTRACT=template-stripped:passed")
   expect(result.stdout).toContain("COMPACTION_CONTRACT=provisional-field:passed")
-  expect(result.stdout).toContain("COMPACTION_CONTRACT=classic-entrypoint:passed")
+  expect(result.stdout).not.toContain("classic-entrypoint")
   expect(result.stdout).toContain("COMPACTION_CONTRACT=opencode2-entrypoint:passed")
   expect(result.stdout.trimEnd()).toEndWith("REVIEW_CONTRACT_COMPLETE=COMPACTION_CONTRACTS:passed")
 })
 
-test("live compaction follows the live trust rule and a compaction diff", () => {
+test.skipIf(posixOnly)("live compaction follows the live trust rule and a compaction diff", () => {
   const base = "b".repeat(40)
   const head = "a".repeat(40)
   const invoke = (diff: string | null, trust: boolean, extra: Record<string, string> = {}) => spawnSync("bash", ["-c", `
@@ -256,7 +257,7 @@ test("compaction contracts flag independent import failures even when ordinary r
   }
 }, 60_000)
 
-test("isolated review boundary stages node-tmpdir.mjs alongside contract probes", () => {
+test.skipIf(posixOnly)("isolated review boundary stages node-tmpdir.mjs alongside contract probes", () => {
   const result = spawnSync("bash", ["-c", `
     set -euo pipefail
     source scripts/isolated-check.sh

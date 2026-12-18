@@ -65,16 +65,16 @@ export type SummarizeRunDeps = {
 }
 
 export const compactionFailureMessages = {
-  "model-resolution": "Cursor compaction could not resolve the selected model and variant",
-  "run-target": "Cursor compaction could not prepare its Run",
-  "run-owner": "Cursor compaction could not proceed while another provider instance owns the session's Run",
-  "run-busy": "Cursor compaction could not proceed while the session's Run is busy",
-  "held-run": "Cursor compaction could not finish the held Run",
-  "history-import": "Cursor compaction could not import the session history",
-  "session-changed": "Cursor compaction stopped because the session changed",
-  "summary-run": "Cursor compaction could not complete its summary Run",
-  "login": "Cursor compaction could not authenticate the request",
-  "cancelled": "Cursor compaction was cancelled",
+  "model-resolution": "Grok Build compaction could not resolve the selected model and variant",
+  "run-target": "Grok Build compaction could not prepare its Run",
+  "run-owner": "Grok Build compaction could not proceed while another provider instance owns the session's Run",
+  "run-busy": "Grok Build compaction could not proceed while the session's Run is busy",
+  "held-run": "Grok Build compaction could not finish the held Run",
+  "history-import": "Grok Build compaction could not import the session history",
+  "session-changed": "Grok Build compaction stopped because the session changed",
+  "summary-run": "Grok Build compaction could not complete its summary Run",
+  "login": "Grok Build compaction could not authenticate the request",
+  "cancelled": "Grok Build compaction was cancelled",
 } as const
 
 export type CompactionFailure = keyof typeof compactionFailureMessages

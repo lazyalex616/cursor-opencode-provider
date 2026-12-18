@@ -177,7 +177,7 @@ function spendMetrics(spend: UsageSpend | undefined, now: number): UsageMetric[]
   const amount = (usd: number | undefined) => usd === undefined ? "—" : money.format(usd)
   const window = `Last ${spend.days} days`
   return [
-    ...(spend.meteredUsd === undefined ? [] : [{ label: "Cursor-metered", value: money.format(spend.meteredUsd), emphasis: true }]),
+    ...(spend.meteredUsd === undefined ? [] : [{ label: "Grok Build metered", value: money.format(spend.meteredUsd), emphasis: true }]),
     { label: "Today", value: amount(spend.today.day === localDay(now) ? spend.today.costUsd : undefined), emphasis: true },
     { label: `${window} Cost`, value: amount(spend.costUsd), emphasis: true },
     { label: `${window} tokens`, value: compact.format(spend.tokens), emphasis: false },

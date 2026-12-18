@@ -13,7 +13,6 @@ import { pathToFileURL } from "node:url"
 import { APICallError, type LanguageModelV3CallOptions, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
 import { cursorImageSaveTool } from "../src/image-save-tool.js"
-import { CursorPlugin } from "../src/plugin.js"
 import { CURSOR_COMPACTION_HOOK_OPTION, CURSOR_COMPACTION_OPTION, CURSOR_HOST_AGENT_OPTION, CURSOR_SESSION_EDITS_DENIED_OPTION, MODEL_CACHE_SCHEMA_VERSION } from "../src/shared.js"
 import { CURSOR_VARIANT_PARAMETERS_KEY, CURSOR_WIRE_MODEL_ID_KEY, writeCache } from "../src/models.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
@@ -1025,27 +1024,6 @@ describe("host notes through a full provider Run", () => {
       await abandonReadThenAsk("ses_rejected_read", acknowledgement, refusedRead)
     }, 30_000)
   }
-
-  it("delivers an idle completion through the classic SDK and forgets the watch on session deletion", () => withTempHostCache(async root => {
-    const sessionKey = "ses_classic_idle"
-    const posted: unknown[] = []
-    const hooks = await CursorPlugin({
-      client: { session: { promptAsync: async (args: unknown) => { posted.push(args) } } },
-    } as never)
-    try {
-      finishClassicShell(root, sessionKey, 7, "finished offline")
-      await new Promise<void>(resolve => setImmediate(resolve))
-      expect(posted).toEqual([{
-        path: { id: sessionKey },
-        body: { parts: [{ type: "text", synthetic: true, text: expect.stringContaining("finished offline") }] },
-        throwOnError: true,
-      }])
-      await hooks.event?.({ event: { type: "session.deleted", properties: { info: { id: sessionKey } } } } as never)
-      expect(encodeShellCompletions(sessionKey)).toBeUndefined()
-    } finally {
-      await hooks.dispose?.()
-    }
-  }))
 
   it("holds the notice of a shell the session killed for the next message", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-shell-killed-"))

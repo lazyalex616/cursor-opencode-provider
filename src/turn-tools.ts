@@ -8,6 +8,7 @@ import { workspaceRootFromRequestContext } from "./context/env.js"
 import type { OpencodeJson } from "./context/rules.js"
 import { isCursorImageSaveTool } from "./image-save-tool.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
+import { isArtifactSaver } from "./native-output.js"
 import { notPermittedThisTurnReason } from "./protocol/session-edits.js"
 import { advertisedToolName, advertisedToolNamesFromDescriptors } from "./protocol/tool-call-bridge.js"
 import {
@@ -34,7 +35,8 @@ export function forgetToolCatalog(key: string): void { catalogs.delete(key) }
 export function resetToolCatalogsForTests(): void { catalogs.clear() }
 
 export function modelToolAliases(tools: OpencodeToolDef[]) {
-  return buildCustomWebToolAliases(tools.filter(tool => !isCursorImageSaveTool(tool.name, tool.description)))
+  return buildCustomWebToolAliases(tools.filter(tool => !isCursorImageSaveTool(tool.name, tool.description)
+    && !isArtifactSaver(tool.name, tool.description)))
 }
 
 /** The epoch contributes order only. Even an identically named replacement
@@ -79,6 +81,7 @@ export function turnAccess(session: CursorSession) {
   })
   const hostNames = new Set(routes.values())
   const saver = [...definitions.values()].find(t => isCursorImageSaveTool(t.name, t.description))
+  const artifactSaver = [...definitions.values()].some(t => allowed(t.name) && isArtifactSaver(t.name, t.description))
   // Retired names inform refusal wording only. Never use them to authorize.
   const epoch = new Set(session.toolCatalog?.map(t => t.name))
   for (const name of advertisedToolNamesFromDescriptors(session.toolDescriptors)) epoch.add(name)
@@ -113,7 +116,7 @@ export function turnAccess(session: CursorSession) {
     }
     return routes.get(name) ?? name
   }
-  return { descriptors, definitions, hostNames, names, lookup, resolve, refusal, saver,
+  return { descriptors, definitions, hostNames, names, lookup, resolve, refusal, saver, artifactSaver,
     saverDenied: hadSaver && session.permittedToolNames && !session.permittedToolNames.has(CURSOR_IMAGE_SAVE_TOOL) }
 }
 

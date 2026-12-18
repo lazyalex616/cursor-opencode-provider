@@ -181,7 +181,7 @@ describe("renewSessionIfDue", () => {
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(CursorAuthError)
     expect((error as CursorAuthError).code).toBe("session_expired")
-    expect((error as Error).message).toMatch(/sign in to Cursor again/)
+    expect((error as Error).message).toMatch(/sign in to Grok Build again/)
     expect((error as Error).message).not.toMatch(/unavailable|exhausted/i)
   })
 
@@ -224,7 +224,7 @@ describe("renewSessionIfDue", () => {
 describe("resolveApiKeyToken", () => {
   it("rejects an unsupported raw API key before exchange", async () => {
     await expect(resolveApiKeyToken("other_key")).rejects.toThrow(
-      "Cursor API key must start with crsr_ or grok_",
+      "Grok Build API key must start with crsr_ or grok_",
     )
   })
 

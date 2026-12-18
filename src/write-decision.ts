@@ -58,6 +58,8 @@ export type WriteDecisionKind =
   | "edit-step"
   | "input-echo"
   | "generated-image"
+  | "generated-video"
+  | "document-copy"
   | "explicit-write"
   | "unsupported-binary"
   | "uncertain"

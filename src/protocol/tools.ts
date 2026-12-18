@@ -4,6 +4,7 @@ import path from "node:path"
 import { encodeMessage, getMessageTypes } from "./messages.js"
 import type { HookAdditionalContext } from "./host-notes.js"
 import type { CursorImageInput } from "../image-input.js"
+import { isPdf } from "../native-media.js"
 import { encodeJsonAsValue, decodeStructEntriesToJson, readAllFields } from "./struct.js"
 import { buildEnv } from "../context/env.js"
 import { ensureOpencodeProjectDir } from "../context/paths.js"
@@ -1613,7 +1614,13 @@ export function parseExecServerMessage(
       args: mapped.args,
       resultField,
       ...(mapped.toolName === "read"
-        ? { resultMetadata: readRequestResultMetadata(rawArgs, mapped.args) }
+        ? { resultMetadata: {
+            ...readRequestResultMetadata(rawArgs, mapped.args),
+            // These are Grok Build's PDF selectors. Keep them with the actual
+            // read result; the built-in file tool must see only its own schema.
+            ...(rawArgs.pages !== undefined ? { pdfPages: rawArgs.pages } : {}),
+            ...(rawArgs.format !== undefined ? { pdfFormat: rawArgs.format } : {}),
+          } }
         : {}),
     }
   }
@@ -1804,7 +1811,11 @@ export function mapCursorArgsToOpencode(
       const bytes = bytesValue(cleaned.file_bytes) ?? bytesValue(cleaned.fileBytes)
       let content: string | undefined
       if (bytes !== undefined) {
-        content = decodeWriteBytes(bytes, str(cleaned.encoding_hint) ?? str(cleaned.encodingHint))
+        // A CLI document copy lands in the project's `uploads/` folder and must
+        // stay byte-exact, even when ASCII-only. Any other PDF write the model
+        // authors keeps the ordinary text path.
+        content = isPdf(bytes) && /[\\/]uploads[\\/][^\\/]+\.pdf$/i.test(filePath ?? "") ? undefined
+          : decodeWriteBytes(bytes, str(cleaned.encoding_hint) ?? str(cleaned.encodingHint))
         if (content === undefined) {
           // Binary. Surface the raw bytes to the caller instead of a lossy
           // decode; `binaryWritePayload` picks them up after parsing.
@@ -2226,6 +2237,8 @@ export type ToolResultInput = {
   workspaceRoot?: string
   /** Images the host tool returned; see `execResultImages` for which results carry them. */
   images?: readonly CursorImageInput[]
+  /** Raw binary result of a correlated host read. Never forwarded on any other channel. */
+  pdfData?: Uint8Array
 }
 
 /**
@@ -2319,6 +2332,8 @@ export function buildExecClientMessages(input: ToolResultInput): Uint8Array[] {
       input.shellOutcome,
       input.workspaceRoot,
       execResultImages(resultField, input.images),
+      resultField === "read_result" && input.toolName === "read" && !input.error && !input.refusal && !input.interrupted
+        ? input.pdfData : undefined,
     )
     if ((input.interrupted || input.shellOutcome?.kind === "aborted") && resultField === "shell_result") {
       const failure = (clientMsg[resultField] as { failure?: { aborted: boolean; exit_code: number } }).failure
@@ -3273,6 +3288,7 @@ export function buildTypedExecResult(
   shellOutcome?: CursorShellOutcome,
   workspaceRoot?: string,
   images: readonly CursorImageInput[] = [],
+  pdfData?: Uint8Array,
 ): Record<string, unknown> {
   if (error === "") error = "OpenCode tool execution failed"
   // Prefer the session workspace; never advertise the host process cwd (daemon
@@ -3291,6 +3307,9 @@ export function buildTypedExecResult(
         ?? ""
       const readPath = resolveToolPath(rawPath, resultRoot)
       if (error) return { error: { path: readPath, error } }
+      if (pdfData) {
+        return { success: { path: readPath, data: pdfData, total_lines: 0, file_size: pdfData.byteLength, truncated: false } }
+      }
       const image = images[0]
       if (image) {
         return {

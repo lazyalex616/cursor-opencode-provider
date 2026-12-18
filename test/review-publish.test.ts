@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { systemPath } from "./system-path.js"
 import { selectedPython } from "./selected-python.js"
+import { posixOnly } from "./platform.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
 // under ordinary machine load, unevenly across cases.
@@ -16,7 +17,8 @@ const SYSTEM_PATH = systemPath()
 const head = "b".repeat(40)
 const otherHead = "c".repeat(40)
 
-const python = selectedPython()
+// The publisher needs an absolute POSIX interpreter, `fcntl` and shebangs; it does not run on Windows.
+const python = posixOnly ? "" : selectedPython()
 
 function publisherArgs(args: string[], script = path.join(root, "scripts/review-publish.py")): string[] {
   // Keep the real JWT/HTTP construction; route only the HTTPS boundary to fake gh.
@@ -78,7 +80,7 @@ function generateAppKey(): { pem: Buffer; pub: Buffer } {
 // openssl, left the directory it had just created behind.
 let appKey: { pem: Buffer; pub: Buffer } | undefined
 beforeAll(() => {
-  appKey = generateAppKey()
+  if (!posixOnly) appKey = generateAppKey()
 })
 
 function writeAppKey(state: string): void {
@@ -838,7 +840,7 @@ function queuedOnLock(child: ChildProcess, state: string): boolean {
   return fs.existsSync(marker) && fs.readFileSync(marker, "utf8") === String(child.pid)
 }
 
-describe("review publication", () => {
+describe.skipIf(posixOnly)("review publication", () => {
   it("reports App configuration without reading credentials or calling GitHub", () => {
     const { directory, bin, state } = freshReview("review-auth-info-")
     const env = { PATH: `${bin}:${SYSTEM_PATH}`, GH_STATE: state, GH_TOKEN: "synthetic-user-token" }
@@ -2643,7 +2645,7 @@ function structuredResult(overrides: Record<string, unknown> = {}) {
   }
 }
 
-describe("review summary updates", () => {
+describe.skipIf(posixOnly)("review summary updates", () => {
   function fixture() {
     const f = freshReview("review-update-")
     const env = { PATH: `${f.bin}:${SYSTEM_PATH}`, GH_STATE: f.state }
@@ -3440,7 +3442,7 @@ function resolutionsOf(state: string): string[] {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean) : []
 }
 
-describe("review artifact retention", () => {
+describe.skipIf(posixOnly)("review artifact retention", () => {
   it("defaults to the harness store rather than the process temp directory or working directory", () => {
     const { directory, bin, state } = freshReview("review-default-store-")
     try {
@@ -3566,7 +3568,7 @@ describe("review artifact retention", () => {
   })
 })
 
-describe("review thread resolution", () => {
+describe.skipIf(posixOnly)("review thread resolution", () => {
   it("reads all replies and pages, then resolves only approved fixed or refuted findings as the App", () => {
     const fixture = freshReview("review-resolve-")
     const { directory, payload, approval, state } = fixture
@@ -3877,7 +3879,7 @@ describe("review thread resolution", () => {
   })
 })
 
-describe("review evidence gate", () => {
+describe.skipIf(posixOnly)("review evidence gate", () => {
   it("requires failed checks to be adjudicated beyond their baseline provenance", () => {
     const { directory, payload, bin, state } = freshReview("review-diagnostics-")
     const env = { PATH: `${bin}:${SYSTEM_PATH}`, GH_STATE: state }

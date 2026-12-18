@@ -16,8 +16,7 @@ LABELS = [["Cache"]]
 
 
 class Host:
-    def __init__(self, major, root, before):
-        self.major = major
+    def __init__(self, root, before):
         self.workspace = root
         self.evidence = root / "wire"
         self.evidence.write_text(f"marked {harness['digest'](NOTE)} {len(NOTE)}\nquestion ask\n")
@@ -45,38 +44,33 @@ class Host:
 
     def messages(self, session):
         def message(parts):
-            if self.major == 2:
-                return {"type": "assistant", "content": parts}
-            return {"info": {"role": "assistant", "finish": "tool-calls"}, "parts": parts}
+            return {"type": "assistant", "content": parts}
 
         def tool(name, status):
-            field = "name" if self.major == 2 else "tool"
-            return {"type": "tool", field: name, "state": {"status": status, "metadata": {"answers": LABELS}}}
+            return {"type": "tool", "name": name, "state": {"status": status, "metadata": {"answers": LABELS}}}
 
         note = NOTE if self.answered else self.before
         text = [{"type": "text", "text": note}] if note else []
         if not self.answered:
             return [message(text + [tool("question", "running")])]
-        stop = ({"type": "idle", "outcome": "succeeded"} if self.major == 2 else
-                {"info": {"role": "assistant", "finish": "stop"}})
+        stop = {"type": "idle", "outcome": "succeeded"}
         return [message(text + [tool("question", "completed")]), message([tool("edit", "completed")]), stop]
 
 
 class QuestionTest(unittest.TestCase):
     def test_explanation_while_waiting(self):
-        for major in (1, 2):
-            for before in (NOTE, "", "An unrelated note."):
-                with self.subTest(major=major, before=before), tempfile.TemporaryDirectory() as root:
-                    host = Host(major, Path(root), before)
-                    result = harness["run_once"](host, None)
-                    self.assertTrue(host.answered)
-                    self.assertEqual(result[:2], ("marked", "-") if before == NOTE else
-                                     ("failed", "not-visible-before-answer"))
+        for before in (NOTE, "", "An unrelated note."):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as root:
+                host = Host(Path(root), before)
+                result = harness["run_once"](host, None)
+                self.assertTrue(host.answered)
+                self.assertEqual(result[:2], ("marked", "-") if before == NOTE else
+                                 ("failed", "not-visible-before-answer"))
 
     def test_plugin_proof_covers_the_whole_turn(self):
         for stream in ("stdout", "stderr"):
             with self.subTest(stream=stream), tempfile.TemporaryDirectory() as root:
-                host = Host(2, Path(root), NOTE)
+                host = Host(Path(root), NOTE)
                 host.env = {"CURSOR_REVIEW_PLUGIN_PATH": "plugin.js", "CURSOR_REVIEW_PLUGIN_VERSION": "test"}
                 host.stdout, host.stderr = Path(root) / "out", Path(root) / "err"
                 host.stdout.write_text("CURSOR_REVIEW_PLUGIN=plugin.js version=test\n"
@@ -99,7 +93,7 @@ class QuestionTest(unittest.TestCase):
         for mode in ("invalid", "cancel", "success"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
                 server = object.__new__(Server)
-                server.root, server.major, server.base = Path(root), 2, "local"
+                server.root, server.base = Path(root), "local"
 
                 def shutdown(*args, **kwargs):
                     if mode == "invalid":

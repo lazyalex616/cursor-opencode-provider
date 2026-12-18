@@ -12,7 +12,6 @@ import secrets
 import shlex
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import threading
@@ -102,8 +101,7 @@ class DeadlineProbe:
 
 
 class Server(HOST["LocalServer"]):
-    def __init__(self, major, binary, tree, root, key, model):
-        self.major = major
+    def __init__(self, binary, tree, root, key, model):
         self.binary = binary
         self.root = root
         self.model = model
@@ -114,22 +112,16 @@ class Server(HOST["LocalServer"]):
         self.workspace = root / "work"
         self.workspace.mkdir(parents=True)
         self.probes = {name: Probe(self.workspace, name) for name in (
-            *(["stop"] if major == 2 else []), "restart", "first", "second", "compaction")}
+            "stop", "restart", "first", "second", "compaction")}
         self.deadline = DeadlineProbe(self.workspace)
         self.tree = tree
         self.sessions = []
-        self.env = HOST["configured_environment"](SCRIPTS, root, tree, major)
+        self.env = HOST["configured_environment"](SCRIPTS, root, tree)
         self.env["CURSOR_API_KEY"] = key
         self.trace = root / "provider.log"
         self.env["CURSOR_PROVIDER_DEBUG"] = "1"
         self.env["CURSOR_PROVIDER_DEBUG_FILE"] = str(self.trace)
-        if major == 2:
-            self.env["OPENCODE_PTY_SOCKET_DIR"] = str(root)
-        else:
-            self.env["OPENCODE_SERVER_PASSWORD"] = self.password
-            self.env["OPENCODE_AUTH_CONTENT"] = json.dumps({
-                "cursor": {"type": "api", "key": key, "metadata": {"apiKey": key}},
-            })
+        self.env["OPENCODE_PTY_SOCKET_DIR"] = str(root)
         config = Path(self.env["OPENCODE_CONFIG_DIR"]) / "opencode.json"
         data = json.loads(config.read_text(encoding="utf-8"))
         allowed = {"*": "deny", **{probe.command: "allow" for probe in self.probes.values()}}
@@ -142,15 +134,7 @@ class Server(HOST["LocalServer"]):
         self.stdout = self.root / f"server-{generation}.out"
         self.stderr = self.root / f"server-{generation}.err"
         self.base = ""
-        port = 0
-        if self.major == 1:
-            # Classic treats --port 0 as a request to try its default port first.
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
-        command = [self.binary, "serve", "--hostname", "127.0.0.1", "--port", str(port), "--print-logs"]
-        if self.major == 2:
-            command.append("--service")
+        command = [self.binary, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs", "--service"]
         env = self.env.copy()
         if handoff:
             env["OPENCODE_PTY_HANDOFF"] = json.dumps(handoff)
@@ -161,15 +145,15 @@ class Server(HOST["LocalServer"]):
 
         match = wait_for(self.listen, BOOT_TIMEOUT, "OpenCode did not start listening")
         self.base = f"http://127.0.0.1:{match[1]}"
-        if self.major == 2:
-            def registered_password():
-                for file in Path(env["XDG_STATE_HOME"]).rglob("service*.json"):
-                    with contextlib.suppress(OSError, ValueError):
-                        registration = json.loads(file.read_text(encoding="utf-8"))
-                        if str(registration.get("url", "")).rstrip("/") == self.base:
-                            return registration.get("password")
-                return None
-            self.password = wait_for(registered_password, BOOT_TIMEOUT, "Managed service registration missing")
+
+        def registered_password():
+            for file in Path(env["XDG_STATE_HOME"]).rglob("service*.json"):
+                with contextlib.suppress(OSError, ValueError):
+                    registration = json.loads(file.read_text(encoding="utf-8"))
+                    if str(registration.get("url", "")).rstrip("/") == self.base:
+                        return registration.get("password")
+            return None
+        self.password = wait_for(registered_password, BOOT_TIMEOUT, "Managed service registration missing")
 
     def prove_plugin(self):
         plugin = self.env["CURSOR_REVIEW_PLUGIN_PATH"]
@@ -191,14 +175,14 @@ class Server(HOST["LocalServer"]):
                 raise Failure("OpenCode did not shut down gracefully") from None
 
     def cleanup(self):
-        if self.major == 2 and self.process and self.process.poll() is None and self.base:
+        if self.process and self.process.poll() is None and self.base:
             with contextlib.suppress(Failure, OSError):
                 self.request("POST", f"{DAEMON_API}/shutdown", timeout=3)
         for process in reversed(self.launches):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGTERM)
-        # The process daemon and the classic supervisor can outlive a server
-        # group. The unique fixture paths identify only this run's descendants.
+        # The process daemon can outlive a server group. The unique fixture
+        # paths identify only this run's descendants.
         def detached():
             table = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="], text=True, timeout=5)
             markers = [f"--runtime-dir {self.root}/",
@@ -225,12 +209,9 @@ class Server(HOST["LocalServer"]):
 
     def create_session(self, scenario, title):
         provider, model = self.model.split("/", 1)
-        if self.major == 2:
-            session = self.request("POST", "/api/session", {
-                "title": title, "model": {"providerID": provider, "id": model}, "agent": "build",
-            })["data"]["id"]
-        else:
-            session = self.request("POST", "/session", {"title": title}, timeout=BOOT_TIMEOUT)["id"]
+        session = self.request("POST", "/api/session", {
+            "title": title, "model": {"providerID": provider, "id": model}, "agent": "build",
+        })["data"]["id"]
         self.sessions.append((scenario, session))
         return session
 
@@ -247,14 +228,7 @@ class Server(HOST["LocalServer"]):
     def prompt(self, session, *probes):
         trace_start = self.trace_size()
         text = prompt_text(probes)
-        if self.major == 2:
-            self.request("POST", f"/api/session/{session}/prompt", {"text": text})
-        else:
-            provider, model = self.model.split("/", 1)
-            self.request("POST", f"/session/{session}/prompt_async", {
-                "model": {"providerID": provider, "modelID": model},
-                "parts": [{"type": "text", "text": text}],
-            }, timeout=BOOT_TIMEOUT)
+        self.request("POST", f"/api/session/{session}/prompt", {"text": text})
         wait_for(lambda: all(probe.started.exists() for probe in probes), TURN_TIMEOUT,
                  "Cursor did not start the exact background probe")
         self.prove_plugin()
@@ -263,83 +237,53 @@ class Server(HOST["LocalServer"]):
                  15, "Cursor did not use its explicit background-shell exec")
 
     def compact(self, session):
-        if self.major == 2:
-            self.request("POST", f"/api/session/{session}/compact", {})
-            return
-        provider, model = self.model.split("/", 1)
-        self.request("POST", f"/session/{session}/summarize", {"providerID": provider, "modelID": model},
-                     timeout=TURN_TIMEOUT)
+        self.request("POST", f"/api/session/{session}/compact", {})
 
     def jobs(self, session):
         query = urllib.parse.urlencode({"sessionID": session, "kind": "shell"})
         return self.request("GET", f"{JOB_API}?{query}")["data"]
 
 
-def notices(major, messages, probe):
+def notices(messages, probe):
     result = []
     for index, message in enumerate(messages):
-        if major == 2:
-            texts = [message.get("text", "")] if message.get("type") == "synthetic" else []
-        else:
-            texts = [part.get("text", "") for part in message.get("parts", [])
-                     if part.get("type") == "text" and part.get("synthetic") is True]
-        for text in texts:
-            if (text.startswith('<background-result kind="shell" ') and probe.marker in text
-                    and 'state="completed"' in text.splitlines()[0]):
-                result.append((index, text))
+        if message.get("type") != "synthetic":
+            continue
+        text = message.get("text", "")
+        if (text.startswith('<background-result kind="shell" ') and probe.marker in text
+                and 'state="completed"' in text.splitlines()[0]):
+            result.append((index, text))
     return result
 
 
-def turn_finished(major, message):
-    if major == 2:
-        return message.get("type") == "idle" and message.get("outcome") == "succeeded"
-    info = message.get("info", {})
-    return (info.get("role") == "assistant" and info.get("finish") == "stop" and not info.get("error")
-            and not info.get("summary"))
+def turn_finished(message):
+    return message.get("type") == "idle" and message.get("outcome") == "succeeded"
 
 
-def is_compaction(major, message):
-    if major == 2:
-        return message.get("type") == "compaction"
-    info = message.get("info", {})
-    return info.get("role") == "assistant" and info.get("summary") is True
+def is_compaction(message):
+    return message.get("type") == "compaction"
 
 
-def compaction_finished(major, message):
-    if not is_compaction(major, message):
+def compaction_finished(message):
+    if not is_compaction(message):
         return False
-    if major == 2:
-        require(message.get("status") != "failed", "Compaction failed while a background shell was finishing")
-        return message.get("status") == "completed"
-    info = message["info"]
-    require(not info.get("error"), "Compaction failed while a background shell was finishing")
-    return info.get("finish") == "stop"
+    require(message.get("status") != "failed", "Compaction failed while a background shell was finishing")
+    return message.get("status") == "completed"
 
 
-def model_calls(major, messages):
+def model_calls(messages):
     """Yield (role, step events) for each model call a session transcript holds."""
     role = "launch"
     for message in messages:
-        if major == 2:
-            kind = message.get("type")
-            if kind == "synthetic" and message.get("text", "").startswith("<background-result "):
-                role = "followup"
-            if kind not in ("assistant", "compaction"):
-                continue
-            events = [{"type": "step_start"}]
-            if isinstance(message.get("tokens"), dict):
-                events.append({"type": "step_finish", "tokens": message["tokens"]})
-        else:
-            parts = message.get("parts", [])
-            if any(part.get("synthetic") is True and part.get("text", "").startswith("<background-result ")
-                   for part in parts):
-                role = "followup"
-            if message.get("info", {}).get("role") != "assistant":
-                continue
-            events = [{"type": part["type"], "part": {"tokens": part.get("tokens")}}
-                      for part in parts if part.get("type") in ("step-start", "step-finish")]
-            events = events or [{"type": "step_start"}]
-        yield ("compact" if is_compaction(major, message) else role), events
+        kind = message.get("type")
+        if kind == "synthetic" and message.get("text", "").startswith("<background-result "):
+            role = "followup"
+        if kind not in ("assistant", "compaction"):
+            continue
+        events = [{"type": "step_start"}]
+        if isinstance(message.get("tokens"), dict):
+            events.append({"type": "step_finish", "tokens": message["tokens"]})
+        yield ("compact" if is_compaction(message) else role), events
 
 
 def model_records(server):
@@ -348,7 +292,7 @@ def model_records(server):
     scratch = server.root / "model-call.jsonl"
     for scenario, session in server.sessions:
         try:
-            calls = list(model_calls(server.major, server.messages(session)))
+            calls = list(model_calls(server.messages(session)))
         except (Failure, OSError, ValueError, KeyError, TypeError, AttributeError):
             calls = []
         # Every session here was prompted, so no readable call is a missing one.
@@ -356,21 +300,21 @@ def model_records(server):
             scratch.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
             records.append(MODEL_STATS["build_record"](
                 scratch, "live-shell", scenario, 1, role, server.model, f"{role}-{index}",
-                {"major": str(server.major)}, "", str(server.major), ""))
+                {"major": "2"}, "", "2", ""))
     return records
 
 
 def assert_notice(server, session, probe, shell_id=None):
     def finished_followup():
         transcript = server.messages(session)
-        found = notices(server.major, transcript, probe)
+        found = notices(transcript, probe)
         if not found:
             return False
         require(len(found) == 1, "The same completion was delivered more than once")
         index, text = found[0]
         if shell_id is not None:
             require(f'id="{shell_id}"' in text.splitlines()[0], "Completion belongs to a different shell")
-        return any(turn_finished(server.major, message) for message in transcript[index + 1:])
+        return any(turn_finished(message) for message in transcript[index + 1:])
 
     wait_for(finished_followup, TURN_TIMEOUT, "No successful follow-up turn after shell completion")
     server.prove_plugin()
@@ -395,13 +339,11 @@ def payload_stopped(pid):
 
 
 def initiating_turn_ended(server, session):
-    wait_for(lambda: any(turn_finished(server.major, message) for message in server.messages(session)),
+    wait_for(lambda: any(turn_finished(message) for message in server.messages(session)),
              TURN_TIMEOUT, "The initiating turn did not end while the probe was running")
 
 
 def job_handle(server, session, probe):
-    if server.major == 1:
-        return None
     return wait_for(lambda: running_job(server, session, probe), 15, "The probe was not a native job")["shellID"]
 
 
@@ -411,7 +353,7 @@ def parallel(server):
     probes = [server.probes["first"], server.probes["second"]]
     server.prompt(session, *probes)
     handles = [job_handle(server, session, probe) for probe in probes]
-    require(server.major == 1 or handles[0] != handles[1], "Two jobs share one native shell handle")
+    require(handles[0] != handles[1], "Two jobs share one native shell handle")
     initiating_turn_ended(server, session)
     for probe in reversed(probes):
         probe.release.touch()
@@ -421,7 +363,7 @@ def parallel(server):
     # The second notice must not have repeated the first.
     for probe, handle in zip(probes, handles):
         assert_notice(server, session, probe, handle)
-    print(f"LIVE_SHELL_{server.major}_PARALLEL=passed", flush=True)
+    print("LIVE_SHELL_2_PARALLEL=passed", flush=True)
 
 
 def compaction(server):
@@ -440,7 +382,6 @@ def compaction(server):
         except Failure as error:
             failures.append(error)
 
-    # Classic answers this request only after the summary is stored.
     worker = threading.Thread(target=request, daemon=True)
     worker.start()
 
@@ -459,17 +400,17 @@ def compaction(server):
         if failures:
             raise failures[0]
         return next((index for index, message in enumerate(server.messages(session))
-                     if compaction_finished(server.major, message)), None) is not None
+                     if compaction_finished(message)), None) is not None
 
     wait_for(compacted, TURN_TIMEOUT, "Compaction did not complete")
     worker.join(TURN_TIMEOUT)
     require(not worker.is_alive() and not failures, "The compaction request did not succeed")
     assert_notice(server, session, probe, handle)
     transcript = server.messages(session)
-    summary = next(index for index, message in enumerate(transcript) if compaction_finished(server.major, message))
-    require(notices(server.major, transcript, probe)[0][0] > summary,
+    summary = next(index for index, message in enumerate(transcript) if compaction_finished(message))
+    require(notices(transcript, probe)[0][0] > summary,
             "The completion was delivered into the history being summarized")
-    print(f"LIVE_SHELL_{server.major}_COMPACTION=passed", flush=True)
+    print("LIVE_SHELL_2_COMPACTION=passed", flush=True)
 
 
 def deadline_command(server):
@@ -522,23 +463,6 @@ def deadline(server):
     print("LIVE_SHELL_2_DEADLINE=passed", flush=True)
 
 
-def classic(server):
-    probe = server.probes["restart"]
-    session = server.create_session("restart", "Classic shell completion after restart")
-    server.prompt(session, probe)
-    initiating_turn_ended(server, session)
-    server.stop()
-    probe.release.touch()
-    wait_for(probe.finished.exists, 10, "Classic detached shell did not finish while the server was down")
-    server.start()
-    # This request initializes the classic plugin for the owning workspace.
-    server.messages(session)
-    assert_notice(server, session, probe)
-    print("LIVE_SHELL_1_RESTART_COMPLETION=passed", flush=True)
-    parallel(server)
-    compaction(server)
-
-
 def native(server):
     session = server.create_session("stop", "Native shell Stop")
     probe = server.probes["stop"]
@@ -589,30 +513,29 @@ def main():
         return 1
     failed = False
     records = []
-    for major, name, scenario in ((1, "opencode1", classic), (2, "opencode", native)):
-        try:
-            binary = shutil.which(name)
-            require(binary, f"OpenCode {major}.x binary is unavailable")
-            # The daemon adds its own directory and filename to the Unix socket
-            # path. The isolated runner maps this short root to private scratch.
-            scratch = os.environ.get("OPENCODE_REVIEW_SHELL_TMP") or "/tmp"
-            with tempfile.TemporaryDirectory(prefix="", dir=scratch) as directory:
-                server = Server(major, binary, tree, Path(directory).resolve(), key, model)
+    try:
+        binary = shutil.which("opencode")
+        require(binary, "OpenCode 2.x binary is unavailable")
+        # The daemon adds its own directory and filename to the Unix socket
+        # path. The isolated runner maps this short root to private scratch.
+        scratch = os.environ.get("OPENCODE_REVIEW_SHELL_TMP") or "/tmp"
+        with tempfile.TemporaryDirectory(prefix="", dir=scratch) as directory:
+            server = Server(binary, tree, Path(directory).resolve(), key, model)
+            try:
+                server.start()
+                native(server)
+            finally:
                 try:
-                    server.start()
-                    scenario(server)
+                    records.extend(model_records(server))
                 finally:
-                    try:
-                        records.extend(model_records(server))
-                    finally:
-                        server.cleanup()
-        except Failure as error:
-            print(f"LIVE_SHELL_{major}=failed ({error})", flush=True)
-            failed = True
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-            # Requests, process logs, and handoff state can contain credentials.
-            print(f"LIVE_SHELL_{major}=failed ({type(error).__name__})", flush=True)
-            failed = True
+                    server.cleanup()
+    except Failure as error:
+        print(f"LIVE_SHELL_2=failed ({error})", flush=True)
+        failed = True
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        # Requests, process logs, and handoff state can contain credentials.
+        print(f"LIVE_SHELL_2=failed ({type(error).__name__})", flush=True)
+        failed = True
     for line in MODEL_STATS["report_lines"](records):
         print(line, flush=True)
     print(f"LIVE_SHELL={'failed' if failed else 'passed'}", flush=True)

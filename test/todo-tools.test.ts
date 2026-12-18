@@ -144,6 +144,7 @@ describe("registerTodoTools", () => {
     }, { permission: { assert: async input => { permissions.push(input) } } })
     const ctx: ToolExecutionContext = {
       sessionID: "ses_exec",
+      signal: new AbortController().signal,
       agent: "build",
       messageID: "msg_exec",
       id: "call_exec",
@@ -176,6 +177,7 @@ describe("registerTodoTools", () => {
     setSessionTodos("denied", [{ content: "original" }])
     await expect(tools.get(name)!.execute({ todos: [{ content: "replacement" }] }, {
       sessionID: "denied", agent: "plan", messageID: "m", id: "c", progress: async () => {},
+      signal: new AbortController().signal,
     })).rejects.toBe(denied)
     expect(getSessionTodos("denied")[0]?.content).toBe("original")
   })
@@ -183,7 +185,8 @@ describe("registerTodoTools", () => {
   test("fails closed when the host has no public permission API", async () => {
     const tools = new Map<string, ToolDefinition>()
     registerTodoTools({ add: tool => { tools.set(tool.name, tool) } })
-    const context = { sessionID: "no-permission", agent: "plan", messageID: "m", id: "c", progress: async () => {} }
+    const context = { sessionID: "no-permission", agent: "plan", messageID: "m", id: "c", progress: async () => {},
+      signal: new AbortController().signal }
     await expect(tools.get("todowrite")!.execute({ todos: [{ content: "must-not-save" }] }, context))
       .rejects.toThrow("did not provide a permission assertion")
     expect(getSessionTodos("no-permission")).toEqual([])

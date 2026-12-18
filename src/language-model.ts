@@ -133,6 +133,7 @@ import {
   binaryWritePayload,
   hostToolDialectFromTools,
   mapCursorArgsToOpencode,
+  OPENCODE_2_TOOL_DIALECT,
   opencodePathArg,
   type ParsedExecRequest,
 } from "./protocol/tools.js"
@@ -215,7 +216,11 @@ import {
   queueHostAgentModeSwitch,
 } from "./host-agent-mode.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
-import { stageCursorImage } from "./image-staging.js"
+import { stageCursorArtifact, stageCursorImage } from "./image-staging.js"
+import {
+  CURSOR_ARTIFACT_SAVE_TOOL, generationNotice, missingGenerationNotice, nativeRunMedia,
+  planNativeArtifact, recordNativeReceipt, uploadKey, videoTask,
+} from "./native-output.js"
 import { checkpointTokenDetails, clearCheckpoint, getCheckpoint, setCheckpoint } from "./protocol/checkpoint.js"
 import {
   EARLY_ROW_CLOSED,
@@ -361,6 +366,10 @@ import {
 } from "./shared.js"
 import { isCompactionSession } from "./compaction-marker.js"
 import { resolveSessionWorkspaceRoot } from "./session-directory.js"
+import { GENERATION_OPTION, isPdfPart, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos } from "./native-media.js"
+import { observeMediaWire } from "./native-evidence.js"
+import { isCursorImagePathTool } from "./image-save-tool.js"
+import { PDF_READ_GUIDANCE, readPdfPages } from "./native-pdf.js"
 import type { SeedHistoryMessage } from "./protocol/request.js"
 import { extractAssistantHistoryText, hostedResults } from "./protocol/history-projection.js"
 import {
@@ -372,6 +381,7 @@ export { cursorTurnEndedProviderMetadata, estimateTokens, extractPromptHistory, 
 import {
   extractCursorPromptImages,
   extractCursorToolResultImages,
+  imageContentHash,
   MAX_CURSOR_IMAGE_INPUT_BYTES,
   type CursorImageInput,
 } from "./image-input.js"
@@ -811,11 +821,11 @@ export function connectFrameError(payload: string): CursorProviderError {
     // Only a bare credential rejection is eligible for one forced renewal.
     if (code === "unauthenticated" && retryable !== false) {
       return new CursorAuthError(
-        explanation || `Cursor authentication failed (${code}); reauthenticate with Cursor`,
+        explanation || `Grok Build authentication failed (${code}); reauthenticate with Grok Build`,
         { code, replaySafe: true },
       )
     }
-    return new CursorServerError(`Cursor API error (code=${code})${explanation ? `: ${explanation}` : ""}`, {
+    return new CursorServerError(`Grok Build API error (code=${code})${explanation ? `: ${explanation}` : ""}`, {
       transient: retryable ?? (isTransientGrpcStatus(code) || hasRetryInfo),
       retryable,
       replaySafe: true,
@@ -1005,7 +1015,6 @@ function openGenerateImageCallId(session: CursorSession): string | undefined | n
  */
 function decideBinaryWrite(
   session: CursorSession,
-  execId: number,
   binaryWrite: { path: string; data: Uint8Array },
   displayCallId: string | undefined,
   decoded: ServerFrame,
@@ -1023,12 +1032,6 @@ function decideBinaryWrite(
     writeArrival: frameArrival(decoded.frame),
     history: session.historyImages,
   })
-  noteWriteDecision(session, { execId, kind: facts.decision.kind, reason: facts.decision.reason })
-  trace(
-    `write decision: execId=${execId} decision=${facts.decision.kind} reason=${facts.decision.reason} ` +
-      `step=${facts.evidence.step} target=${facts.evidence.target.kind} attachment=${facts.evidence.attachment} ` +
-      `sessionId=${session.sessionId}`,
-  )
   return {
     facts,
     roots: { workspaceRoot, projectDir },
@@ -1176,6 +1179,8 @@ export function createCursorLanguageModel(
   // Credential resolution and session setup can fail before a stream exists.
   // Both public entrypoints must project those failures just like pump errors.
   const doStream = async (callOptions: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> => {
+    callOptions = restoreSelectedVideos(callOptions,
+      resolveCursorWireModelId(callOptions.providerOptions?.cursor, modelId), options.nativeMedia)
     const retryPolicy = resolveRetryPolicy(options.retry)
     const retryBudget = turnRetryBudget(opencodeSessionKey(callOptions), retryTurnKey(callOptions.prompt))
     const requestedAt = Date.now()
@@ -3298,6 +3303,20 @@ async function startSession(
   let checkpointGraph: ConversationBlobGraphStats = conversationState
     ? inspectConversationBlobGraph(bound.conversationId, conversationState)
     : { count: 0, bytes: 0, complete: true }
+  const cursorModelId = resolveCursorWireModelId(providerOptions, modelId)
+  const mediaAccess = nativeAccess(options.nativeMedia, cursorModelId)
+  // A Gemini checkpoint still sends its video on a later text-only request.
+  // Keep the session and conversation IDs, seed from the host on this fresh
+  // turn only, and leave the last good checkpoint intact until Cursor replaces it.
+  const videoHandoff = !!(options.nativeMedia?.videoModels?.length && !mediaAccess.video
+    && !isCompaction && !ephemeralRun && !recovery && !resuming && checkpointGraph.inlineVideo
+    && prompt.some(message => message.role === "assistant"))
+  const staleVideoCheckpoint = videoHandoff ? conversationState : undefined
+  if (videoHandoff) {
+    conversationState = undefined
+    checkpointGraph = { count: 0, bytes: 0, complete: true }
+    trace("native media: using host history for an inline-video checkpoint on a model without video")
+  }
   const forcedResetReason: string | undefined = foreignHistory
     ? `foreign-history:${foreignHistory}`
     : checkpointUnusable ? "checkpoint-unusable"
@@ -3453,6 +3472,8 @@ async function startSession(
         server: resolveToolServerIdentity("plan_exit", "opencode", knownMcpServers).server,
       })
   const oneShotReminders = [
+    videoHandoff ? "The current model has the earlier conversation's text, not the earlier video. " +
+      "Attribute previous video observations to the earlier answer. Do not claim a new video read." : undefined,
     hostPlanAgentNote,
     ...userTurnHostNotes.reminders,
     // Deferred notes can contain an older permission reminder. The current
@@ -3521,7 +3542,6 @@ async function startSession(
   // them under providerOptions.cursor. Read only the plugin's dedicated nested
   // payload so unrelated options never become requested_model.parameters.
   const picked = extractCursorVariantParameters(providerOptions)
-  const cursorModelId = resolveCursorWireModelId(providerOptions, modelId)
   const reasoningEffort = typeof providerOptions?.reasoningEffort === "string"
     ? providerOptions.reasoningEffort
     : undefined
@@ -3532,12 +3552,24 @@ async function startSession(
   const heldImages = sessionKey && !ephemeralRun && conversationState
     ? heldHistoryImageHashes(sessionKey, conversationId, conversationState)
     : undefined
+  const selection = !resuming && !isCompaction && (mediaAccess.pdf || mediaAccess.video)
+    ? nativeSelection(prompt, mediaAccess) : undefined
+  if (mediaAccess.pdfPages && selection?.documents.length && currentTools.some(t => t.name === "read")) {
+    userText = appendMidConversationMessage(userText, PDF_READ_GUIDANCE)
+  }
+  // Only the image pass receives a filtered view. The canonical transcript and
+  // the live text/history calculation above keep the original message identities.
+  const imageUser = lastUser && (mediaAccess.pdf || mediaAccess.video)
+    ? { ...lastUser, content: lastUser.content.filter(p => p.type !== "file" ||
+        !((mediaAccess.pdf && isPdfPart(p)) || (mediaAccess.video && p.mediaType.startsWith("video/")))) }
+    : lastUser
   const imageExtraction = resuming
     ? { images: [], hashes: [], duplicateCount: 0, omittedCount: 0 }
     : await extractCursorPromptImages(
         prompt as readonly unknown[],
-        lastUser as unknown as Record<string, unknown> | undefined,
+        imageUser as unknown as Record<string, unknown> | undefined,
         {
+          maxBytes: MAX_CURSOR_IMAGE_INPUT_BYTES - (selection?.bytes ?? 0),
           seenHistoryHashes: heldImages,
           sessionKey,
           signal: callOptions.abortSignal,
@@ -3553,6 +3585,13 @@ async function startSession(
     trace(`image input: skipped ${imageExtraction.duplicateCount} previously sent history image(s)`)
   }
   const images = imageExtraction.images
+  if (!resuming && !isCompaction && options.nativeMedia?.imagePaths
+    && currentTools.some(t => isCursorImagePathTool(t.name, t.description))) {
+    userText = appendMidConversationMessage(userText,
+      "View attached images directly. Only if the user or a tool needs a real file path, use an existing original " +
+      "or get a verified path with cursor_image_path in the opencode namespace (index: 1 for the first image " +
+      "in the latest user image batch). Use the returned path for references. Never assume a cache copy exists.")
+  }
   const parameterValues = resolveVariantParameters(modelInfo, {
     reasoningEffort,
     maxMode: hintMaxMode,
@@ -3621,6 +3660,7 @@ async function startSession(
     messageId: runId,
     text: userText,
     images,
+    selection,
     modelId: cursorModelId,
     conversationId,
     conversationGroupId,
@@ -3674,6 +3714,7 @@ async function startSession(
       `hooks=${hooksCtx ? hooksCtx.split("\n").length : 0} ` +
       `availableModels=${availableModels?.length ?? 0} userTextLen=${userText.length} ` +
       `images=${images.length} imageBytes=${images.reduce((total, image) => total + image.data.length, 0)} ` +
+      `documents=${selection?.documents.length ?? 0} videos=${selection?.videos.length ?? 0} ` +
       `historyMsgs=${history.length} historyChars=${historyChars} ` +
       `checkpointLen=${conversationState?.length ?? 0} checkpointBlobCount=${checkpointGraph.count} ` +
       `checkpointBlobBytes=${checkpointGraph.bytes} checkpointGraphComplete=${checkpointGraph.complete} ` +
@@ -3711,10 +3752,11 @@ async function startSession(
     return openRun(token)
   })
   if (!isCompaction && !lifecycle && !resuming) recordSessionEditsGuidance(conversationId, sessionEditsDenied)
+  if (options.nativeMedia) observeMediaWire(sessionKey, videoHandoff ? "handoff" : "run", reqBytes)
   const historyImages = sessionKey && !ephemeralRun ? runHistoryImages(heldImages) : undefined
   if (historyImages) noteHistoryImagesSent(historyImages, imageExtraction.hashes, requestAfterFrame, imageExtraction.sources)
 
-  const hostToolDialect = hostToolDialectFromTools(currentTools, options.defaultDialect)
+  const hostToolDialect = hostToolDialectFromTools(currentTools, options.defaultDialect ?? OPENCODE_2_TOOL_DIALECT)
   trace(
     `host tool dialect: filePathKey=${hostToolDialect.filePathKey} shellTool=${hostToolDialect.shellTool} ` +
       `skillArgKey=${hostToolDialect.skillArgKey} tools=[${tools.map((t) => t.name).join(",")}]`,
@@ -3736,7 +3778,10 @@ async function startSession(
     ...(historyImages ? { historyImages } : {}),
     tokenDetails: priorTokenDetails,
     tokenDetailsFresh: false,
-    ...(images.length > 0 ? { occupancyMediaAfterFrame: requestAfterFrame } : {}),
+    ...(images.length > 0 || selection?.bytes ? { occupancyMediaAfterFrame: requestAfterFrame } : {}),
+    ...(options.nativeMedia && !isCompaction
+      // A resumed step continues an earlier generation; it must not restart its bookkeeping.
+      ? { nativeMedia: nativeRunMedia(mediaAccess, selection, resuming ? undefined : providerOptions?.[GENERATION_OPTION]) } : {}),
     cacheDiagnostics: {
       sessionKey,
       conversationId,
@@ -3844,7 +3889,15 @@ async function startSession(
     abortIfNeeded(signal)
     const freshToken = await resolveRunBearerToken(options)
     abortIfNeeded(signal)
-    const conversationState = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
+    // After a video-history rebuild, only a checkpoint Cursor produced for the
+    // rebuilt conversation can carry it. Never reopen on the stale video
+    // checkpoint, and never with an empty conversation.
+    const stored = getCheckpoint(session.conversationId)
+    const conversationState = session.resumeCheckpoint ?? (videoHandoff
+      ? (stored && !(staleVideoCheckpoint && Buffer.from(stored).equals(Buffer.from(staleVideoCheckpoint))) ? stored : undefined)
+      : stored)
+    const reseed = videoHandoff && !conversationState
+    if (reseed) trace("native media: reopening a video-history rebuild from host history")
     const nextRunId = crypto.randomUUID()
     const reqBytes = buildRunRequest({
       messageId: nextRunId,
@@ -3853,6 +3906,8 @@ async function startSession(
       conversationId: session.conversationId,
       conversationGroupId: session.cacheDiagnostics?.conversationGroupId ?? session.conversationId,
       conversationState,
+      // Without a rebuilt checkpoint, carry the same host history plus this turn's request.
+      ...(reseed ? { history: [...history, { role: "user" as const, content: userText }] } : {}),
       parameterValues,
       maxMode,
       toolDescriptors: session.toolDescriptors,
@@ -4863,6 +4918,7 @@ function takeSaveOutcome(session: CursorSession, pending: PendingExec, result: E
   const outcome = imageSaveOutcome({ imageId: metadata?.imageId, sessionId: session.openCodeSessionId,
     error: result.error, refusal: result.refusal, interrupted: result.interrupted })
   if (outcome.kind === "saved") {
+    if (session.nativeMedia) recordNativeReceipt(session.nativeMedia, metadata, outcome.receipt.path)
     releaseEchoGuard(session.openCodeSessionId, outcome.receipt.path, String(metadata?.imageHash ?? ""))
   }
   return outcome
@@ -4938,7 +4994,7 @@ async function deliverContinuationResultsNow(
     let endTurnAfterDelivery = false
     let deliveredCreatePlan: { approved: boolean; emulated: boolean; endTurn: boolean } | undefined
     let deliveredImageHashes: string[] = []
-    let resultHasImages = false
+    let resultHasMedia = false
     let completedPlanOperation: string | undefined
     const readNotices: string[] = []
     if (pending.resultField === ASK_QUESTION_RESULT_FIELD) {
@@ -5137,10 +5193,12 @@ async function deliverContinuationResultsNow(
         // file it created and its size, from its receipt. A refusal is Cursor's
         // own `permission_denied` variant, which its agent branches on; neither
         // a refusal nor a failure names a path.
-        if (pending.toolName === CURSOR_IMAGE_SAVE_TOOL && pending.resultField === "write_result") {
+        if ((pending.toolName === CURSOR_IMAGE_SAVE_TOOL || pending.toolName === CURSOR_ARTIFACT_SAVE_TOOL)
+          && pending.resultField === "write_result") {
           const saved = takeSaveOutcome(session, pending, r)
-          frames = [imageSaveResultFrame(r.execId, saved)]
-          trace(`continuation: image save execId=${r.execId} outcome=${saved.kind}`)
+          const label = pending.toolName === CURSOR_ARTIFACT_SAVE_TOOL ? "artifact" : "image"
+          frames = [imageSaveResultFrame(r.execId, saved, label)]
+          trace(`continuation: ${label} save execId=${r.execId} outcome=${saved.kind}`)
         }
         const echoRead = pending.resultField === "read_result"
           ? guardedReadOverride(session, pending.resultMetadata, r)
@@ -5183,9 +5241,11 @@ async function deliverContinuationResultsNow(
             shellOutcome: shellResult?.outcome,
             workspaceRoot,
             images,
+            pdfData: !error && !echoRead && pending.resultField === "read_result" ? r.pdfData : undefined,
           })
+          if (!error && !echoRead && r.pdfData) resultHasMedia = true
           if (images.length > 0) {
-            resultHasImages = true
+            resultHasMedia = true
             deliveredImageHashes = r.imageHashes?.slice(0, images.length) ?? []
             trace(`continuation: ${images.length} tool-result image(s) on ${pending.resultField} execId=${r.execId}`)
           }
@@ -5219,6 +5279,9 @@ async function deliverContinuationResultsNow(
       return undefined
     }
     if (outcome.framesWritten > 0) confirmSearchDelivery(session, pending, r, lastFrameArrival())
+    if (session.nativeMedia && resultHasMedia && outcome.framesWritten > 0) {
+      for (const bytes of frames) observeMediaWire(session.openCodeSessionId, "read", bytes)
+    }
     deliveredResults++
     const planWrite = pending.resultField === CREATE_PLAN_RESULT_FIELD && pending.resultMetadata?.createPlanPhase === "write"
     if (planWrite && reviewResult.error === undefined && !reviewResult.interrupted && !reviewResult.refusal) {
@@ -5227,7 +5290,7 @@ async function deliverContinuationResultsNow(
     if (noteExecResult(session.stepOrder, r.execId, r.refusal || r.interrupted ? "refused" : "done")) {
       trace(`step-order: result execId=${r.execId} refused=${!!(r.refusal || r.interrupted)} held=${session.stepOrder?.held.length ?? 0}`)
     }
-    if (resultHasImages) session.occupancyMediaAfterFrame = beforeResultWrite
+    if (resultHasMedia) session.occupancyMediaAfterFrame = beforeResultWrite
     if (completedPlanOperation) {
       clearPlanOperation(session.openCodeSessionId, completedPlanOperation)
       await persistPlanOperations(session)
@@ -5237,7 +5300,8 @@ async function deliverContinuationResultsNow(
       invalidateResumeCheckpoint(session, beforeResultWrite, true)
       // A display-only mirror sends nothing to Cursor: its server completion
       // already arrived before the host call. Only a real reply needs an ack.
-      // An attachment copy's receipt needs no completion: Cursor never waits for it.
+      // Only passive image copies are already answered. A PDF upload, even
+      // without a call id, is awaited by the CLI and must not loosen replay safety.
       if ((outcome.framesWritten > 0 || replyDeferred) && !pending.answered) markCheckpointMissingToolResults(session, true)
       if (outcome.framesWritten > 0 && !pending.answered) {
         const exec = session.replaySafety?.execs?.find(exec => exec.sessionId === session.sessionId && exec.id === r.execId)
@@ -5247,10 +5311,11 @@ async function deliverContinuationResultsNow(
           : pending.resultField === CREATE_PLAN_RESULT_FIELD ? metadata?.createPlanToolCallId
           : undefined
         const imageSave = pending.toolName === CURSOR_IMAGE_SAVE_TOOL && pending.resultField === "write_result"
-        const generateImageCallId = imageSave ? metadata?.generateImageCallId : undefined
+        const generationId = imageSave ? metadata?.generateImageCallId
+          : pending.toolName === CURSOR_ARTIFACT_SAVE_TOOL ? metadata?.generateVideoCallId : undefined
         const callId = typeof interactionCallId === "string" && interactionCallId.length > 0
           ? interactionCallId
-          : exec?.callId ?? (typeof generateImageCallId === "string" ? generateImageCallId : undefined)
+          : exec?.callId ?? (typeof generationId === "string" ? generationId : undefined)
         if (!callId) {
           trace(`recovery: uncorrelated result; no completion can acknowledge it, so this Run's later ` +
             `checkpoints stay refused execId=${r.execId} tool=${pending.toolName}`)
@@ -7278,6 +7343,8 @@ export async function pump(
       }
       // Include final edit notices in the snapshot used on a resumed conversation.
       settleOpenEarlyRows()
+      const missingGeneration = missingGenerationNotice(session.nativeMedia)
+      if (missingGeneration && !session.hostInterrupted && !isPlanTurnEnding()) emitEditNotice(missingGeneration)
       trace(`turn_ended raw wire fields: ${debugWalkTurnEnded(payload)}`)
       endFrameTurn(session)
       endingTurns.add(session)
@@ -7303,7 +7370,7 @@ export async function pump(
       const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
       const nextRun = await reopenAfterTurn(session, {
         undelivered: steers.undelivered, leftToHost: steers.leftToHost, signal: abortSignal,
-        canNudge: !!checkpoint?.length && !reportedPlanOutcome && !isPlanTurnEnding(),
+        canNudge: !!checkpoint?.length && !reportedPlanOutcome && !isPlanTurnEnding() && !session.nativeMedia?.command,
         advertisedToolCount: advertisedToolNames.length, assistantText: display.assistantText, emittedHostTools,
         continuationAttempts: progressContinuationAttempts,
       })
@@ -7331,6 +7398,8 @@ export async function pump(
       const toolCall = started.tool_call as Record<string, unknown> | undefined
       if (callId && toolCall) {
         session.displayToolCalls.set(callId, toolCall)
+        const command = session.nativeMedia?.command
+        if (command && toolCall[`generate_${command.kind}_tool_call`]) command.started = true
         const variant = Object.keys(toolCall).find((k) => k.endsWith("_tool_call")) ?? "?"
         const display = parseDisplayToolCall(callId, toolCall, undefined, access.lookup)
         const editPath = display?.variant === "edit_tool_call"
@@ -7358,6 +7427,7 @@ export async function pump(
       }
     } else if (iu?.tool_call_completed) {
       const completed = iu.tool_call_completed as Record<string, unknown>
+      if (session.nativeMedia) observeMediaWire(session.openCodeSessionId, "display", payload, completed.tool_call)
       const callId = typeof completed.call_id === "string" ? completed.call_id : ""
       if (callId) finishOrderedCall(session.stepOrder, callId)
       const earlyRow = earlyRows.claim(callId)
@@ -7370,6 +7440,8 @@ export async function pump(
         const outcome = cursorEditOutcome(completed.tool_call, unwrittenEdit.path)
         if (outcome?.isError) emitEditNotice(outcome.text)
       }
+      const mediaNotice = session.nativeMedia && session.allowTools && generationNotice(session.nativeMedia, callId, completed.tool_call)
+      if (mediaNotice && !session.hostInterrupted && !isPlanTurnEnding()) emitEditNotice(mediaNotice)
       const displayError = displayMcpToolError(completed.tool_call as Record<string, unknown> | undefined)
       if (displayError) {
         trace(`display tool_call_completed: ERROR variant=mcp_tool_call callId=${JSON.stringify(callId)} error=${JSON.stringify(displayError)}`)
@@ -7424,7 +7496,9 @@ export async function pump(
           } else if (!bridged) {
             // GetMcpTools / GetDynamicTools is executed by Cursor after mcp_state;
             // large catalogs then spill through write_args. Not a missing host tool.
-            if (isNativeDisplayToolCall(display.variant)) {
+            if (display.variant === "generate_video_tool_call" || display.variant === "generate_image_tool_call") {
+              trace(`display tool_call_completed: native ${display.variant} (save receipt handled by binary write)`)
+            } else if (isNativeDisplayToolCall(display.variant)) {
               const lookup = (toolCall as { get_mcp_tools_tool_call?: Record<string, any> })
                 .get_mcp_tools_tool_call
               const lookupArgs = lookup?.args ?? {}
@@ -7611,6 +7685,13 @@ export async function pump(
             trace(`web tool alias resolved: ${parsed.toolName} -> ${executableToolName}`)
             parsed.toolName = executableToolName
           }
+          if (session.nativeMedia && esm.subagent_args && videoTask(esm.subagent_args,
+            displayCallId ? session.displayToolCalls.get(displayCallId) : undefined)) {
+            if (!await rejectExec(parsed, "Native video delegation is unavailable. Use only an explicitly attached video on a supported model.", "native video task unavailable")) return
+            disposeExecCall()
+            if (closeIfParallelStepComplete()) return
+            continue
+          }
           remapNativeSubagentForCatalog(parsed, advertisedToolNameSet, session.subagentCatalog)
           // SubagentArgs has no description; Cursor's real title lives on the
           // correlated display TaskToolCall. Prefer that over the 5-word prompt slice.
@@ -7706,11 +7787,16 @@ export async function pump(
             // Cursor completes only after reading this write's result; an
             // attachment copy is Cursor's own and never completed.
             const { facts, roots, generateImageCallId } = decideBinaryWrite(
-              session, parsed.id, binaryWrite, displayCallId, decoded,
+              session, binaryWrite, displayCallId, decoded,
             )
             const permittedForImage = session.permittedToolNames
             const editsBlocked = inputCopyBlockedReason(session)
-            const plan = planBinaryWrite({
+            const role = cursorModeRole(getActiveCursorMode(session.openCodeSessionId))
+            const plan = planNativeArtifact({
+              session, facts, projectDir: roots.projectDir, path: binaryWrite.path, data: binaryWrite.data,
+              callId: displayCallId, permitted: access.artifactSaver && parsed.resultField === "write_result",
+              blocked: editsBlocked || (role === "read-only" || role === "plan" ? "Cursor is in read-only mode." : undefined),
+            }) ?? planBinaryWrite({
               facts,
               requestedPath: binaryWrite.path,
               roots,
@@ -7722,18 +7808,32 @@ export async function pump(
                 ...(editsBlocked ? { editsBlocked } : {}),
               },
             })
+            noteWriteDecision(session, { execId: parsed.id, kind: plan.decision.kind, reason: plan.decision.reason })
+            trace(`write decision: execId=${parsed.id} decision=${plan.decision.kind} reason=${plan.decision.reason} ` +
+              `step=${facts.evidence.step} target=${facts.evidence.target.kind} attachment=${facts.evidence.attachment} ` +
+              `sessionId=${session.sessionId}`)
+            // An upload's host may still refer to its proposed name if the
+            // write failed. Keep that name guarded even on refusal or abort.
+            const media = session.nativeMedia
+            if (media?.pdf && media.documents.some(file => file.hash === facts.hash)
+              && path.isAbsolute(binaryWrite.path) && /\.pdf$/i.test(binaryWrite.path)
+              && path.dirname(path.resolve(binaryWrite.path)) === path.resolve(roots.projectDir, "uploads")) {
+              media.uploads.set(uploadKey(binaryWrite.path), { hash: facts.hash, saved: false })
+            }
             let imageId = ""
             let refusal = plan.kind === "refuse" ? plan : undefined
-            if (plan.kind === "save-image") {
+            if (plan.kind === "save-image" || plan.kind === "save-artifact") {
               try {
                 ensureOpencodeProjectDir(roots.workspaceRoot)
-                imageId = stageCursorImage({
-                  path: plan.target,
-                  projectDir: roots.projectDir,
-                  mime: plan.mime,
-                  data: binaryWrite.data,
-                  sessionId: session.openCodeSessionId,
-                })
+                const file = { path: plan.target, projectDir: roots.projectDir, data: binaryWrite.data }
+                if (plan.kind === "save-artifact") {
+                  if (!session.openCodeSessionId || !session.nativeMedia) throw new Error("Missing native artifact owner")
+                  imageId = stageCursorArtifact({ ...file, mime: plan.mime, sessionId: session.openCodeSessionId })
+                  if (plan.videoCallId) session.nativeMedia.claimedVideos.add(plan.videoCallId)
+                  else if (plan.documentIndex !== undefined) session.nativeMedia.documents.splice(plan.documentIndex, 1)
+                } else {
+                  imageId = stageCursorImage({ ...file, mime: plan.mime, sessionId: session.openCodeSessionId })
+                }
                 // Cursor counts its copy as written before the save runs. Until a save puts these bytes at this
                 // path, a read of it must not return another file; a declined, failed or renamed save keeps the guard.
                 if (plan.inputCopy && session.openCodeSessionId) {
@@ -7808,7 +7908,12 @@ export async function pump(
               if (closeIfParallelStepComplete()) return
               continue
             }
-            if (plan.kind !== "save-image") continue
+            if (plan.kind !== "save-image" && plan.kind !== "save-artifact") continue
+            const saveTool = plan.kind === "save-artifact" ? CURSOR_ARTIFACT_SAVE_TOOL : CURSOR_IMAGE_SAVE_TOOL
+            const imageDisplay = displayCallId && session.displayToolCalls.get(displayCallId)?.generate_image_tool_call
+            const generationId = plan.kind === "save-artifact" ? plan.videoCallId : imageDisplay ? displayCallId : generateImageCallId
+            const generatedKind = plan.kind === "save-artifact" ? (plan.videoCallId ? "video" : undefined)
+              : (!plan.inputCopy && (generationId || facts.evidence.step === "generate-image") ? "image" : undefined)
             // An attachment copy Cursor never waits for (`answered`): its receipt,
             // like a generated image's, is written only once the host's save has
             // actually run, and only if the Run can still take it.
@@ -7820,7 +7925,7 @@ export async function pump(
               parsed.id,
               session,
               parsed.resultField,
-              CURSOR_IMAGE_SAVE_TOOL,
+              saveTool,
               false,
               {
                 ...parsed.resultMetadata,
@@ -7831,7 +7936,9 @@ export async function pump(
                 imageByteLength: binaryWrite.data.length,
                 // The path the model was given, for a note when the save landed elsewhere.
                 requestedPath: binaryWrite.path,
-                ...(generateImageCallId ? { generateImageCallId } : {}),
+                ...(generatedKind ? { generatedKind } : {}),
+                ...(generationId && generatedKind === "video" ? { generateVideoCallId: generationId } : {}),
+                ...(generationId && generatedKind === "image" ? { generateImageCallId: generationId } : {}),
                 ...(plan.inputCopy ? { inputImage: true } : {}),
               },
               plan.inputCopy,
@@ -7841,17 +7948,17 @@ export async function pump(
               `exec: binary write STAGED toolCallId=${toolCallId} ` +
                 `requested=${JSON.stringify(binaryWrite.path)} target=${JSON.stringify(plan.target)} ` +
                 `bytes=${binaryWrite.data.length} decision=${plan.decision.kind}` +
-                (generateImageCallId ? ` callId=${generateImageCallId.replace(/\r?\n/g, "\\n")}` : ""),
+                (generationId ? ` callId=${generationId.replace(/\r?\n/g, "\\n")}` : ""),
             )
             emittedHostTools++
             closeOpenSpans()
             safeEnqueue({
               type: "tool-call",
               toolCallId,
-              toolName: CURSOR_IMAGE_SAVE_TOOL,
-              input: JSON.stringify({ image_id: imageId }),
+              toolName: saveTool,
+              input: JSON.stringify(plan.kind === "save-artifact" ? { artifact_id: imageId } : { image_id: imageId }),
             } as V3Part)
-            if (finishStepOrContinue({ callId: displayCallId ?? toolCallId })) return
+            if (finishStepOrContinue({ callId: displayCallId ?? (plan.kind === "save-artifact" ? plan.videoCallId : undefined) ?? toolCallId })) return
             continue
           }
           // Cursor has native capabilities (Task, filesystem, shell, etc.) in
@@ -8201,6 +8308,8 @@ type ToolResultContent = {
   /** `media` decoded for the exec result, with content hashes in the same order. */
   images?: CursorImageInput[]
   imageHashes?: string[]
+  /** Exactly one permission-checked native read; never an MCP image or text result. */
+  pdfData?: Uint8Array
   /** Raw host note bodies that trailed the step (attached after typed result build). */
   notes?: string[]
   /** Notices about this result its typed shape cannot carry (hook context on this result). */
@@ -8334,7 +8443,7 @@ function attributeTrailingMedia(results: ToolResultContent[], media: unknown[]):
   })
 }
 
-/** Decode only image-bearing pending execs, under one continuation-wide budget. */
+/** Decode media only for its pending owner, under one continuation-wide budget. */
 export async function decodeTrailingToolImages(
   session: CursorSession,
   results: ExtractedToolResult[],
@@ -8346,8 +8455,59 @@ export async function decodeTrailingToolImages(
   for (const result of results) {
     signal?.throwIfAborted()
     const pending = result.sessionId === session.sessionId ? session.pending.get(result.execId) : undefined
-    if (result.error || !result.media?.length || !pending || pending.bridged
+    if (result.error || result.refusal || result.interrupted || !pending || pending.bridged || pending.aborted
       || (pending.resultField !== "read_result" && pending.resultField !== "mcp_result")) {
+      decoded.push(result)
+      continue
+    }
+    if (session.nativeMedia && pending.resultField === "read_result" && pending.toolName === "read"
+      && result.output === "Video read successfully") {
+      decoded.push({ ...result, error: "A host file read cannot deliver inline video. Attach the original file on an enabled Gemini model." })
+      continue
+    }
+    const pdfEnabled = session.nativeMedia?.pdf
+    const containsPdf = pdfEnabled && result.media?.some(isPdfPart)
+    const requested = pending.resultMetadata?.path
+    const upload = pdfEnabled && typeof requested === "string" && path.isAbsolute(requested)
+      ? session.nativeMedia?.uploads.get(uploadKey(requested)) : undefined
+    const pages = session.nativeMedia?.pdfPages && pending.resultField === "mcp_result" && pending.toolName === "read"
+    if (pdfEnabled && (pending.resultField === "read_result" || pages)
+      && (containsPdf || upload || result.output.startsWith("PDF read successfully"))) {
+      let pdfData: Uint8Array
+      try {
+        if (pending.toolName !== "read" || result.toolName !== "read" || result.media?.length !== 1
+          || result.output === "Image read successfully") throw new Error("Unattributed PDF read")
+        pdfData = readPdfPart(result.media[0], remaining)
+        if (upload && (!upload.saved || upload.hash !== imageContentHash(pdfData))) {
+          throw new Error("Unconfirmed upload")
+        }
+      } catch {
+        decoded.push({ ...result, error: "The PDF read was unconfirmed, ambiguous, invalid or over the attachment budget." })
+        continue
+      }
+      if (!pages) {
+        remaining -= pdfData.byteLength
+        decoded.push({ ...result, pdfData, ...(session.nativeMedia?.pdfPages ? { notices: [PDF_READ_GUIDANCE] } : {}) })
+        continue
+      }
+      try {
+        const { images, imageHashes, bytes, output } = await readPdfPages(pdfData, {
+          pages: pending.resultMetadata?.pdfPages, format: pending.resultMetadata?.pdfFormat,
+        }, remaining, signal)
+        signal?.throwIfAborted()
+        if (session.closed || pending.aborted || session.pending.get(result.execId) !== pending) {
+          decoded.push({ ...result, error: "The PDF read was withdrawn." })
+          continue
+        }
+        remaining -= bytes
+        decoded.push({ ...result, output, images, imageHashes })
+      } catch (error) {
+        signal?.throwIfAborted()
+        decoded.push({ ...result, error: error instanceof Error ? error.message : "PDF read failed" })
+      }
+      continue
+    }
+    if (!result.media?.length) {
       decoded.push(result)
       continue
     }
@@ -8355,9 +8515,9 @@ export async function decodeTrailingToolImages(
       signal, maxBytes: remaining, maxImages: pending.resultField === "read_result" ? 1 : undefined,
     })
     remaining -= images.reduce((total, image) => total + image.data.length, 0)
-    const notice = omittedCount > 0
-      ? `[${omittedCount} tool-result image(s) omitted: decoding failed or the attachment budget was exceeded.]`
-      : undefined
+    const notice = [containsPdf ? "[PDF bytes unavailable on this tool channel.]" : "",
+      omittedCount > 0 ? `[${omittedCount} tool-result image(s) omitted: decoding failed or the attachment budget was exceeded.]` : "",
+    ].filter(Boolean).join("\n") || undefined
     // A read that kept an image is encoded from its bytes, so output text would
     // be dropped; its notice rides on that result as hook context instead.
     const noticeAsContext = notice !== undefined && pending.resultField === "read_result" && images.length > 0

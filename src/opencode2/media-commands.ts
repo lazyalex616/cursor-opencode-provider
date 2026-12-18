@@ -1,0 +1,134 @@
+import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isCursorImagePathTool, isCursorImageSaveTool } from "../image-save-tool.js"
+import { isArtifactSaver } from "../native-output.js"
+import { sessionRulesDenyEdits } from "../protocol/session-edits.js"
+import { cursorModeRole } from "../protocol/cursor-mode.js"
+import { getActiveCursorMode } from "../protocol/switch-mode.js"
+import { asRecord } from "../values.js"
+import { GENERATION_OPTION, nativeAccess, userBatchStart, type NativeMediaOptions } from "../native-media.js"
+import { hostTailNote } from "../prompt-history.js"
+import type { PluginContext, SessionContext } from "./types.js"
+
+/** Like the CLI's /imagine skills, request an advertised provider tool. The
+ * command submits exactly one normal user turn; it never calls a generator API. */
+export async function registerMediaCommands(ctx: PluginContext, media: NativeMediaOptions) {
+  const prompt = ctx.session.prompt
+  if (!ctx.command || !prompt) return
+  return ctx.command.transform(editor => {
+    for (const kind of ["image", "video"] as const) {
+      if (kind === "video" && !media.generatedVideo) continue
+      const tool = kind === "video" ? "GenerateVideo" : "GenerateImage"
+      editor.add({
+        name: kind === "video" ? "cursor-imagine-video" : "cursor-imagine",
+        description: `Request Grok Build's native ${tool} on the selected account. Generation may incur usage charges.`,
+        async execute({ sessionID, prompt: input }) {
+          const session = await ctx.session.get({ sessionID })
+          const role = cursorModeRole(getActiveCursorMode(sessionID))
+          if (session.model?.providerID !== CURSOR_PROVIDER_ID || sessionRulesDenyEdits(session.permissions)
+            || session.agent === "plan" || session.agent === "ask" || role === "plan" || role === "read-only") {
+            throw new Error("Select a writable Grok Build session to request native generation.")
+          }
+          if (!input.text.trim()) throw new Error("Supply a generation prompt.")
+          await prompt({
+            ...input, sessionID, delivery: "queue", metadata: { [GENERATION_OPTION]: kind },
+            // Append instructions so existing attachment mention offsets stay valid.
+            text: `${input.text}\n\nUse only the native Cursor ${tool} tool for this request. ` +
+              `Use the direct tool if supplied. Otherwise, if advertised, use GetDynamicTools in namespace "cursor" ` +
+              `and invoke the discovered ${tool} (or generate_${kind}) via CallDynamicTool with its exact schema. ` +
+              `If unavailable or refused, report the reason and stop. Do not retry, switch models, run local code or use a substitute. ` +
+              `Report a local path only after the save is confirmed.`,
+          })
+        },
+      })
+    }
+  })
+}
+
+// OpenCode omits idle markers and empty failed assistants when projecting a
+// prompt. An earlier rejected video can otherwise block every later message,
+// or be uploaded unintentionally after the user switches to a capable model.
+// Drop only failed media requests with a proven boundary before a newer user,
+// and only when this provider rejected the attachment locally. Any other
+// failure (network, rate limit, cancel) keeps the user's request in history.
+const LOCAL_MEDIA_REJECTION = /(?:Cursor|Grok Build) (?:attachment|requires inline attachment bytes)|native inline video|Native PDF input|native generation|native attachment/i
+
+function localMediaRejection(item: Record<string, unknown> | undefined): boolean {
+  const error = asRecord(item?.error)
+  const text = [item?.error, error?.message, error?.name, asRecord(error?.data)?.message, item?.message]
+    .filter((value): value is string => typeof value === "string").join("\n")
+  return LOCAL_MEDIA_REJECTION.test(text)
+}
+
+export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"]) {
+  if (!context || event.model.providerID !== CURSOR_PROVIDER_ID || event.agent === "compaction") return
+  const tail = event.messages.slice(userBatchStart(event.messages))
+    .filter(m => m.role === "user" && typeof m.id === "string" && !hostTailNote(m))
+  if (tail.length < 2) return
+  const candidates = new Set(tail.slice(0, -1).filter(m => asRecord(m.metadata)?.[GENERATION_OPTION]
+    || (Array.isArray(m.content) && m.content.some((p: { type: string; media?: { mediaType?: string } }) =>
+      p.type === "media" && (p.media?.mediaType === "application/pdf" || p.media?.mediaType?.startsWith("video/")))))
+    .map(m => m.id))
+  if (!candidates.size) return
+  const records = await context({ sessionID: event.sessionID }).catch(() => undefined)
+  if (!records) return
+  const visible = new Set(tail.map(m => m.id))
+  const failed = new Set<string>()
+  let newerUser = false
+  let beforeFailure = false
+  for (let i = records.length - 1; i >= 0; i--) {
+    const item = asRecord(records[i])
+    if (item?.type === "idle") beforeFailure = newerUser && item.outcome === "failed" && localMediaRejection(item)
+    if (item?.type !== "user" || typeof item.id !== "string" || !visible.has(item.id)) continue
+    if (beforeFailure && candidates.has(item.id)) failed.add(item.id)
+    newerUser = true
+  }
+  if (failed.size) event.messages = event.messages.filter(m => m.role !== "user" || !failed.has(m.id))
+}
+
+/** Follow the active user batch across tool steps and synthetic host reminders.
+ * Only narrow the existing catalog. The provider still has to supply the native tool. */
+export function scopeMediaRequest(event: SessionContext, options: NativeMediaOptions,
+  wireId: string | undefined, commands: boolean): void {
+  let end = event.messages.length
+  while (end > 0) {
+    const last = event.messages[end - 1]
+    if (last?.role === "user" && !hostTailNote(last)) break
+    end--
+  }
+  if (!end) return
+  const messages = event.messages.slice(0, end)
+  const batch = messages.slice(userBatchStart(messages)).filter(m => m.role === "user" && !hostTailNote(m))
+  const requests = commands ? batch.map(m => asRecord(m.metadata)?.[GENERATION_OPTION])
+    .filter(kind => kind === "image" || kind === "video") : []
+  const kind = requests[0]
+  if (event.model.providerID !== CURSOR_PROVIDER_ID) {
+    if (kind) throw new Error("The queued native generation requires Grok Build.")
+    return
+  }
+  if (requests.length > 1) throw new Error("Request only one native generation per turn.")
+  const attachments = batch.flatMap(m => Array.isArray(m.content) ? m.content : [])
+    .filter(p => p?.type === "media").map(p => p.media?.mediaType)
+  const pdf = attachments.includes("application/pdf")
+  const video = attachments.some(mime => typeof mime === "string" && mime.startsWith("video/"))
+  if (!kind && !(options.restrictAttachmentTools && (pdf || video))) return
+  const access = nativeAccess(options, wireId ?? "")
+  if (kind && (!wireId || event.agent === "plan" || event.agent === "ask")) {
+    throw new Error("Native generation requires an available Grok Build model and a writable agent.")
+  }
+  if (video && !access.video) throw new Error("This Grok Build model cannot receive native inline video. Select an enabled Gemini model explicitly.")
+  if (pdf && !access.pdf) throw new Error("Native PDF input is unavailable on the selected Grok Build model.")
+  if (kind === "video" && !access.generatedVideo) throw new Error("Native video generation is disabled.")
+  const selected = Object.entries(event.tools).filter(([name, t]) => name === "read" ||
+    (kind && options.imagePaths && isCursorImagePathTool(name, t.description)) ||
+    (kind === "image" && isCursorImageSaveTool(name, t.description)) ||
+    ((kind === "video" || pdf) && isArtifactSaver(name, t.description)))
+  const tools = Object.fromEntries(selected)
+  if (kind) {
+    const saver = kind === "image" ? isCursorImageSaveTool : isArtifactSaver
+    if (!selected.some(([name, t]) => saver(name, t.description))) {
+      throw new Error("The active agent cannot save this native output.")
+    }
+    event.options = { ...event.options, [GENERATION_OPTION]: kind }
+  }
+  event.tools = tools
+}
