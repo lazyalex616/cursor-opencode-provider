@@ -8386,8 +8386,21 @@ export function extractTrailingToolResults(
 
 // OpenCode 2 replaces a tool result that was only media with this text, and
 // its read tool answers an image or PDF with one of the others plus one file.
+// Since OpenCode 2.6 the read output also names the file and its MIME type:
+// `PDF read successfully: <path> [application/pdf]`.
 const TOOL_MEDIA_PLACEHOLDER = "Media attached in the following user message."
-const MEDIA_READ_OUTPUTS = new Set(["Image read successfully", "PDF read successfully"])
+const READ_MEDIA_OUTPUT = /^(Image|PDF|Video) read successfully(?:: [^\r\n]*)?$/
+
+/** Which media a host `read` result announces, from its output text. */
+export function readMediaKind(output: string): "image" | "pdf" | "video" | undefined {
+  const kind = READ_MEDIA_OUTPUT.exec(output)?.[1]
+  return kind === "Image" ? "image" : kind === "PDF" ? "pdf" : kind === "Video" ? "video" : undefined
+}
+
+const isMediaReadOutput = (output: string) => {
+  const kind = readMediaKind(output)
+  return kind === "image" || kind === "pdf"
+}
 
 /**
  * Detached media loses tool ids. Only attribute slices whose boundaries are
@@ -8398,14 +8411,14 @@ function attributeTrailingMedia(results: ToolResultContent[], media: unknown[]):
   if (results.length === 0) return
   if (results.length === 1) {
     if (results[0]!.error !== undefined) return
-    if (results[0]!.toolName === "read" && !MEDIA_READ_OUTPUTS.has(results[0]!.output)) return
+    if (results[0]!.toolName === "read" && !isMediaReadOutput(results[0]!.output)) return
     results[0]!.media = [...(results[0]!.media ?? []), ...media]
     return
   }
   const bounds = results.map(result => {
     if (result.error !== undefined) return { min: 0, max: 0 }
     if (result.toolName === "read") {
-      const count = MEDIA_READ_OUTPUTS.has(result.output) ? 1 : 0
+      const count = isMediaReadOutput(result.output) ? 1 : 0
       return { min: count, max: count }
     }
     if (result.output === TOOL_MEDIA_PLACEHOLDER) return { min: 1, max: media.length }
@@ -8461,7 +8474,7 @@ export async function decodeTrailingToolImages(
       continue
     }
     if (session.nativeMedia && pending.resultField === "read_result" && pending.toolName === "read"
-      && result.output === "Video read successfully") {
+      && readMediaKind(result.output) === "video") {
       decoded.push({ ...result, error: "A host file read cannot deliver inline video. Attach the original file on an enabled Gemini model." })
       continue
     }
@@ -8472,11 +8485,11 @@ export async function decodeTrailingToolImages(
       ? session.nativeMedia?.uploads.get(uploadKey(requested)) : undefined
     const pages = session.nativeMedia?.pdfPages && pending.resultField === "mcp_result" && pending.toolName === "read"
     if (pdfEnabled && (pending.resultField === "read_result" || pages)
-      && (containsPdf || upload || result.output.startsWith("PDF read successfully"))) {
+      && (containsPdf || upload || readMediaKind(result.output) === "pdf")) {
       let pdfData: Uint8Array
       try {
         if (pending.toolName !== "read" || result.toolName !== "read" || result.media?.length !== 1
-          || result.output === "Image read successfully") throw new Error("Unattributed PDF read")
+          || readMediaKind(result.output) === "image") throw new Error("Unattributed PDF read")
         pdfData = readPdfPart(result.media[0], remaining)
         if (upload && (!upload.saved || upload.hash !== imageContentHash(pdfData))) {
           throw new Error("Unconfirmed upload")

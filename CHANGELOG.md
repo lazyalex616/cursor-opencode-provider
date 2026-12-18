@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- PDFs and images read with OpenCode 2.6's `read` tool reach the model again. OpenCode 2.6 names the file in the read result (`PDF read successfully: <path> [application/pdf]`); the provider only recognized the older bare text, so the attached page or image was dropped and the model saw only the success message.
+
 ## [0.11.1] - 2026-12-18
 
 ### Fixed
