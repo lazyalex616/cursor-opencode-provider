@@ -3572,7 +3572,9 @@ describe("opencode2 setup", () => {
         await a.hooks.get("tool.execute.after")!({ tool: "shell", id: "cursor_pending_a", status: "completed", input: { command: ask.command }, result: { output: ran.stdout.toString(), metadata: {} } })
         expect(existsSync(ask.resource)).toBe(false)
       } finally { rmSync(cwd, { recursive: true, force: true }) }
-    })
+      // A cold Windows PowerShell start alone can take seconds on a CI runner;
+      // at Bun's 5 s default the runner kills the shell and exitCode is null.
+    }, 20_000)
 
     test("a setup reloaded while another Location stays open takes over pending asks, and the last setup to go releases them", async () => {
       const cwd = mkdtempSync(join(tmpdir(), "cursor-pending-reload-"))
