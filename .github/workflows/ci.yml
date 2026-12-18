@@ -129,10 +129,23 @@ jobs:
           bun test --coverage --coverage-reporter=lcov
           bun scripts/strip-copied-coverage.ts
 
+      # Codecov rejects tokenless uploads, so a fork without the secret skips them.
+      - &codecov-token-step
+        name: Check Codecov token
+        id: codecov
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        run: |
+          if [ -n "$CODECOV_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "CODECOV_TOKEN is not set; skipping the coverage upload."
+          fi
+
       # On a push the tested commit is the one Codecov records. Pull requests
       # upload from the coverage job below.
       - name: Upload coverage to Codecov
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.codecov.outputs.enabled == 'true'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -186,7 +199,10 @@ jobs:
           bun test --coverage --coverage-reporter=lcov
           bun scripts/strip-copied-coverage.ts
 
+      - *codecov-token-step
+
       - name: Upload coverage to Codecov
+        if: steps.codecov.outputs.enabled == 'true'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
