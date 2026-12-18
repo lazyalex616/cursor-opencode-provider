@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Non-interactive OpenCode run against one checkout's built Cursor plugin.
-# OpenCode 2.x (opencode) loads dist/plugin-opencode2.js. OpenCode 1.x
-# (opencode1) loads dist/plugin.js. A missing binary for either major fails
-# the run. OPENCODE_CONFIG_ROOT selects the checkout (default: this repo).
+# OpenCode 2.x (opencode) loads dist/plugin-opencode2.js. A missing binary
+# fails the run. OPENCODE_CONFIG_ROOT selects the checkout (default: this repo).
 # OPENCODE_REVIEW_HOME is the private OpenCode config/cache/data root.
 # Required secret: CURSOR_API_KEY. No other secrets are read.
 # Optional: OPENCODE_LIVE_MODEL (default cursor/default, Cursor Auto).
@@ -189,16 +188,9 @@ run_deadline() {
   return "$code"
 }
 
-missing=()
 if ! command -v opencode >/dev/null 2>&1; then
-  missing+=("opencode (OpenCode 2.x)")
-fi
-if ! command -v opencode1 >/dev/null 2>&1; then
-  missing+=("opencode1 (OpenCode 1.x)")
-fi
-if [[ "$(live_count missing)" -gt 0 ]]; then
   echo "LIVE_TEST=failed" >&2
-  echo "Missing OpenCode binary: ${missing[*]}. Run scripts/cloud-agent-install.sh." >&2
+  echo "Missing OpenCode binary: opencode (OpenCode 2.x). Run scripts/cloud-agent-install.sh." >&2
   exit 1
 fi
 
@@ -212,10 +204,8 @@ fi
 OPENCODE_CONFIG_ROOT="$TREE" bash "$SCRIPT_ROOT/scripts/configure-opencode.sh"
 if [[ -n "${OPENCODE_REVIEW_HOME:-}" ]]; then
   env_opencode2="$OPENCODE_REVIEW_HOME/env"
-  env_opencode1="$OPENCODE_REVIEW_HOME/env-opencode1"
 else
   env_opencode2="$TREE/.opencode-local/env"
-  env_opencode1="$TREE/.opencode-local-1/env"
 fi
 # shellcheck disable=SC1090
 source "$env_opencode2"
@@ -230,12 +220,12 @@ if ! DEADLINE_BIN="$(live_deadline_bin)"; then
   exit 1
 fi
 
-# A failing major sets major_failed and returns success so the other major
-# still runs. set -e would stop the script at the first expected failure.
-major_failed=0
+# A failed run sets live_failed and returns success so the statistics still
+# print. set -e would stop the script at the first expected failure.
+live_failed=0
 
-run_major() {
-  local major="$1" bin="$2" env_file="$3"
+run_live() {
+  local bin=opencode
   local version version_out marker init_line marker_count init_count init_any proof
   local model prompt stdout_file stderr_file code status
   unset OPENCODE_CONFIG_DIR CURSOR_OPENCODE2_DEV_ENTRY OPENCODE_AUTH_CONTENT
@@ -243,18 +233,10 @@ run_major() {
   unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
   unset CURSOR_REVIEW_PLUGIN_PATH CURSOR_REVIEW_PLUGIN_VERSION
   # shellcheck disable=SC1090
-  source "$env_file"
+  source "$env_opencode2"
   export OPENCODE_CONFIG_DIR CURSOR_REVIEW_PLUGIN_PATH CURSOR_REVIEW_PLUGIN_VERSION
   export XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
-  if [[ "$major" == "2" ]]; then
-    export CURSOR_OPENCODE2_DEV_ENTRY
-  fi
-  if [[ "$major" == "1" ]]; then
-    export OPENCODE_DISABLE_PROJECT_CONFIG OPENCODE_DISABLE_LSP_DOWNLOAD
-    # The classic plugin reads OpenCode's auth store, not CURSOR_API_KEY.
-    OPENCODE_AUTH_CONTENT="$("$(live_python)" -c 'import json,os; key=os.environ["CURSOR_API_KEY"]; print(json.dumps({"cursor":{"type":"api","key":key,"metadata":{"apiKey":key}}}))')"
-    export OPENCODE_AUTH_CONTENT
-  fi
+  export CURSOR_OPENCODE2_DEV_ENTRY
   export TMPDIR="$owned_tmp"
 
   # Own the version process. A fake that ignores the signal is still in this
@@ -265,7 +247,7 @@ run_major() {
   run_deadline 30 "$bin" --version >"$version_out" 2>/dev/null
   set -e
   version="$(tail -n 1 "$version_out" 2>/dev/null || true)"
-  echo "OPENCODE_MAJOR=$major"
+  echo "OPENCODE_MAJOR=2"
   echo "OPENCODE_BIN=$bin"
   echo "OPENCODE_VERSION=${version:-unknown}"
   echo "WORKTREE=$TREE"
@@ -279,12 +261,12 @@ run_major() {
   cd "$TREE"
   model="${OPENCODE_LIVE_MODEL:-cursor/default}"
   prompt='Reply with exactly the word pong and nothing else.'
-  local evidence="$owned_tmp/wire-$major"
+  local evidence="$owned_tmp/wire-2"
   if [[ "$scenario" == narration ]]; then
-    mkdir "$owned_tmp/sample-$major"
-    cd "$owned_tmp/sample-$major"
+    mkdir "$owned_tmp/sample-2"
+    cd "$owned_tmp/sample-2"
     : > "$evidence"
-    prompt="$(node "$SCRIPT_ROOT/scripts/narration-eval.mjs" prepare "$OPENCODE_CONFIG_DIR" "$PWD" "$major" "$TREE" "$evidence")"
+    prompt="$(node "$SCRIPT_ROOT/scripts/narration-eval.mjs" prepare "$OPENCODE_CONFIG_DIR" "$PWD" "$TREE" "$evidence")"
   fi
   echo "OPENCODE_CONFIG_BEGIN"
   cat "$OPENCODE_CONFIG_DIR/opencode.json"
@@ -294,19 +276,12 @@ run_major() {
   owned_files+=("$stdout_file" "$stderr_file")
 
   set +e
-  if [[ "$major" == "2" ]]; then
-    # info plus --print-logs, so the wrapper's setup log reaches stderr. The reply stays on stdout.
-    run_deadline 180 opencode run --standalone --print-logs --auto --format json --log-level info \
-      --model "$model" "$prompt" >"$stdout_file" 2>"$stderr_file"
-  else
-    # 1.x has no --standalone. INFO is the log level its CLI accepts.
-    # The classic wrapper logs the import and the one CursorPlugin call here.
-    run_deadline 180 opencode1 run --print-logs --auto --format json --log-level INFO \
-      --model "$model" "$prompt" >"$stdout_file" 2>"$stderr_file"
-  fi
+  # info plus --print-logs, so the wrapper's setup log reaches stderr. The reply stays on stdout.
+  run_deadline 180 opencode run --standalone --print-logs --auto --format json --log-level info \
+    --model "$model" "$prompt" >"$stdout_file" 2>"$stderr_file"
   code=$?
   set -e
-  record_live_stats reply "reply-$major" "$stdout_file"
+  record_live_stats reply reply-2 "$stdout_file"
 
   # The proof is this run's own import and setup lines. plugin list on
   # OpenCode 2.x loads the plugin without emitting them.
@@ -327,16 +302,13 @@ run_major() {
 import os, sys
 path, code = sys.argv[1], sys.argv[2]
 key = os.environ.get("CURSOR_API_KEY", "")
-auth = os.environ.get("OPENCODE_AUTH_CONTENT", "")
 text = open(path, encoding="utf-8", errors="replace").read()
 if key:
     text = text.replace(key, "[REDACTED]")
-if auth:
-    text = text.replace(auth, "[REDACTED]")
 print(f"opencode_exit={code}")
 print(text[-2000:])
 PY
-    major_failed=1
+    live_failed=1
     return 0
   fi
   echo "PLUGIN_LOADED=$marker"
@@ -351,7 +323,7 @@ PY
   status=$?
   set -e
   if [[ "$status" -ne 0 ]]; then
-    major_failed=1
+    live_failed=1
   fi
   return 0
 }
@@ -373,7 +345,7 @@ record_live_stats() {
     --role "$role" \
     --model "$model" \
     --call "$call" \
-    --label "major=$major"
+    --label "major=2"
 }
 
 print_live_stats() {
@@ -388,10 +360,9 @@ print_live_stats() {
 
 # shellcheck source=scripts/lib/plugin-proof.sh
 source "$SCRIPT_ROOT/scripts/lib/plugin-proof.sh"
-run_major 2 opencode "$env_opencode2"
-run_major 1 opencode1 "$env_opencode1"
+run_live
 print_live_stats
-if [[ "$major_failed" -ne 0 ]]; then
+if [[ "$live_failed" -ne 0 ]]; then
   exit 1
 fi
 exit 0

@@ -1,7 +1,7 @@
 /**
  * How this local package identifies itself to its hosts and to other copies
  * of itself in one process. Host behavior this cannot observe offline (OpenCode
- * 2.x keeping the first of two plugins with one id, the 1.x loaders) is stated
+ * 2.x keeping the first of two plugins with one id) is stated
  * where a test relies on it.
  */
 import { afterEach, describe, expect, it } from "bun:test"
@@ -12,7 +12,7 @@ import { cursorUsageRpc } from "../src/opencode2/usage-rpc.js"
 import { PACKAGE_NAME, sharedStateKey } from "../src/package-identity.js"
 import { isCursorPackage, ownEntryUrls } from "../src/plugin-core.js"
 import plugin from "../src/plugin-opencode2.js"
-import pluginV2 from "../src/plugin-v2.js"
+import rootPlugin from "../src/index.js"
 import { processShared } from "../src/process-shared.js"
 import { CURSOR_PROVIDER_ID } from "../src/shared.js"
 import { withTempHostCache } from "./host-cache.js"
@@ -28,7 +28,7 @@ describe("the aisdk packages this provider claims", () => {
   it("claims the cursor provider id, this package's exact name, and this build's own entry", () => {
     expect(isCursorPackage("anything", CURSOR_PROVIDER_ID, own)).toBe(true)
     for (const pkg of [
-      PACKAGE_NAME, `aisdk:${PACKAGE_NAME}`, `${PACKAGE_NAME}@0.10.0`, `${PACKAGE_NAME}@0.10.1`, `aisdk:${PACKAGE_NAME}@latest`,
+      PACKAGE_NAME, `aisdk:${PACKAGE_NAME}`, `${PACKAGE_NAME}@0.11.0`, `${PACKAGE_NAME}@1.2.3`, `aisdk:${PACKAGE_NAME}@latest`,
       "file:///checkout/dist/index.js", "aisdk:file:///checkout/dist/index.js",
     ]) expect(isCursorPackage(pkg, "custom", own), pkg).toBe(true)
   })
@@ -42,12 +42,11 @@ describe("the aisdk packages this provider claims", () => {
     ]) expect(isCursorPackage(pkg, "custom", own), pkg).toBe(false)
   })
 
-  it("knows its entry as OpenCode 1.x classic config names it and as the 2.x catalog publishes it", () => {
+  it("knows its entry beside this module and as the 2.x catalog publishes it", () => {
     const urls = ownEntryUrls(pathToFileURL(path.join(ROOT, "dist", "plugin-core.js")).href, "aisdk:file:///published/dist/index.js")
     expect(urls.has(pathToFileURL(path.join(ROOT, "dist", "index.js")).href)).toBe(true)
     expect(urls.has("file:///published/dist/index.js")).toBe(true)
-    // `plugin.ts` publishes `new URL("./index.js", import.meta.url)` as the 1.x provider `npm`;
-    // `plugin-core.ts` sits beside it, so the default set holds that URL too.
+    // `plugin-core.ts` sits beside the root entry, so the default set holds its URL too.
     expect(isCursorPackage(new URL("../src/index.js", import.meta.url).href, "custom")).toBe(true)
   })
 })
@@ -99,7 +98,7 @@ describe("plugin identity", () => {
     // second one before its setup (Duplicate plugin ID), so this package and
     // the upstream one, which also uses `cursor.provider`, never both run in one Location.
     expect(plugin.id).toBe("cursor.provider")
-    expect(pluginV2.id).toBe("cursor.provider")
+    expect(rootPlugin).toBe(plugin)
     expect(CURSOR_PROVIDER_ID).toBe("cursor")
     expect(cursorUsageRpc.id).toBe("cursor.usage")
   })
@@ -109,7 +108,7 @@ describe("plugin identity", () => {
     const usageBefore = globals[usage]
     const renewals = processShared("auth-renewal.session-states.v1", () => new Map<string, unknown>())
     const renewalsBefore = renewals.size
-    for (const entry of ["plugin-opencode2.ts", "plugin.ts", "plugin-v2.ts", "index.ts"]) {
+    for (const entry of ["plugin-opencode2.ts", "index.ts"]) {
       // A fresh module copy each; test/preload.ts refuses any network access.
       await import(`../src/${entry}?import-only=${Date.now()}`)
     }

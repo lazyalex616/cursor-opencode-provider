@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Ask for a choice through each OpenCode major's native question flow and
-check that the explanation before it is visible text, traced to its wire block."""
+"""Ask for a choice through OpenCode 2.x's native question flow and check that
+the explanation before it is visible text, traced to its wire block."""
 
 from functools import partial
 import runpy
@@ -14,7 +14,6 @@ import re
 import secrets
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import time
@@ -82,8 +81,7 @@ def defer_interrupts():
 
 
 class Server(HOST["LocalServer"]):
-    def __init__(self, major, binary, tree, root, key, model, variant):
-        self.major = major
+    def __init__(self, binary, tree, root, key, model, variant):
         self.binary = binary
         self.tree = tree
         self.root = root
@@ -96,15 +94,9 @@ class Server(HOST["LocalServer"]):
         shutil.copytree(FIXTURES, self.workspace)
         self.evidence = root / "wire"
         self.evidence.touch()
-        self.env = HOST["configured_environment"](SCRIPTS, root, tree, major)
+        self.env = HOST["configured_environment"](SCRIPTS, root, tree)
         self.env["CURSOR_API_KEY"] = key
-        if major == 2:
-            self.env["OPENCODE_PTY_SOCKET_DIR"] = str(root)
-        else:
-            self.env["OPENCODE_SERVER_PASSWORD"] = self.password
-            self.env["OPENCODE_AUTH_CONTENT"] = json.dumps({
-                "cursor": {"type": "api", "key": key, "metadata": {"apiKey": key}},
-            })
+        self.env["OPENCODE_PTY_SOCKET_DIR"] = str(root)
         config = Path(self.env["OPENCODE_CONFIG_DIR"]) / "opencode.json"
         data = json.loads(config.read_text(encoding="utf-8"))
         # Look, ask, then edit inside the workspace. No shell, web or subagents.
@@ -114,43 +106,35 @@ class Server(HOST["LocalServer"]):
         node = shutil.which("node")
         require(node, "node is required to install the wire observer")
         subprocess.run([node, str(SCRIPTS / "narration-eval.mjs"), "instrument-question", self.env["OPENCODE_CONFIG_DIR"],
-                        str(major), str(tree), str(self.evidence)],
+                        str(tree), str(self.evidence)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
     def start(self):
         self.stdout = self.root / "server.out"
         self.stderr = self.root / "server.err"
-        port = 0
-        if self.major == 1:
-            # Classic treats --port 0 as a request to try its default port first.
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
-        command = [self.binary, "serve", "--hostname", "127.0.0.1", "--port", str(port), "--print-logs"]
-        if self.major == 2:
-            command.append("--service")
+        command = [self.binary, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs", "--service"]
         with self.stdout.open("wb") as output, self.stderr.open("wb") as errors, defer_interrupts():
             self.process = subprocess.Popen(command, cwd=self.workspace, env=self.env, stdin=subprocess.DEVNULL,
                                             stdout=output, stderr=errors, start_new_session=True)
 
         match = wait_for(self.listen, BOOT_TIMEOUT, "OpenCode did not start listening")
         self.base = f"http://127.0.0.1:{match[1]}"
-        if self.major == 2:
-            # The poll returns where the password is, so the shared wait_for never carries the secret.
-            def registered(file):
-                with contextlib.suppress(OSError, ValueError):
-                    registration = json.loads(file.read_text(encoding="utf-8"))
-                    if str(registration.get("url", "")).rstrip("/") == self.base:
-                        return registration
-                return None
 
-            def registration_file():
-                return next((file for file in Path(self.env["XDG_STATE_HOME"]).rglob("service*.json")
-                             if (registered(file) or {}).get("password")), None)
+        # The poll returns where the password is, so the shared wait_for never carries the secret.
+        def registered(file):
+            with contextlib.suppress(OSError, ValueError):
+                registration = json.loads(file.read_text(encoding="utf-8"))
+                if str(registration.get("url", "")).rstrip("/") == self.base:
+                    return registration
+            return None
 
-            found = wait_for(registration_file, BOOT_TIMEOUT, "Managed service registration missing")
-            self.password = (registered(found) or {}).get("password")
-            require(self.password, "Managed service registration missing")
+        def registration_file():
+            return next((file for file in Path(self.env["XDG_STATE_HOME"]).rglob("service*.json")
+                         if (registered(file) or {}).get("password")), None)
+
+        found = wait_for(registration_file, BOOT_TIMEOUT, "Managed service registration missing")
+        self.password = (registered(found) or {}).get("password")
+        require(self.password, "Managed service registration missing")
 
     def prove_plugin(self):
         plugin = self.env["CURSOR_REVIEW_PLUGIN_PATH"]
@@ -171,7 +155,7 @@ class Server(HOST["LocalServer"]):
         if self.process is None:
             return
         try:
-            if self.major == 2 and self.process.poll() is None and self.base:
+            if self.process.poll() is None and self.base:
                 # The daemon can close the connection before its reply is complete.
                 with contextlib.suppress(Failure, OSError, ValueError, http.client.HTTPException):
                     self.request("POST", f"{DAEMON_API}/shutdown", timeout=2)
@@ -188,7 +172,7 @@ class Server(HOST["LocalServer"]):
             os.killpg(self.process.pid, signal.SIGKILL)
         self.process.wait(timeout=2)
 
-        # Wait for the group too. The 2.x daemon can be outside it, identified
+        # Wait for the group too. The process daemon can be outside it, identified
         # by its private runtime directory. Zombies can no longer write.
         def remaining():
             table = subprocess.check_output(["ps", "-axww", "-o", "pid=,pgid=,stat=,command="],
@@ -199,7 +183,7 @@ class Server(HOST["LocalServer"]):
                 if len(row) < 3 or not row[0].isdigit() or not row[1].isdigit() or row[2].startswith("Z"):
                     continue
                 pid, pgid = int(row[0]), int(row[1])
-                daemon = self.major == 2 and len(row) == 4 and f"--runtime-dir {self.root}/" in row[3]
+                daemon = len(row) == 4 and f"--runtime-dir {self.root}/" in row[3]
                 if pgid == self.process.pid or daemon:
                     owned.append(pid)
             return owned
@@ -217,42 +201,21 @@ class Server(HOST["LocalServer"]):
 
     def create_session(self):
         provider, model = self.model.split("/", 1)
-        if self.major == 2:
-            ref = {"providerID": provider, "id": model, **({"variant": self.variant} if self.variant else {})}
-            # A managed service's default session directory is not its working directory.
-            return self.request("POST", "/api/session", {
-                "title": "Narration before a question", "model": ref, "agent": "build",
-                "location": {"directory": str(self.workspace)},
-            })["data"]["id"]
-        return self.request("POST", "/session", {"title": "Narration before a question"}, timeout=BOOT_TIMEOUT)["id"]
+        ref = {"providerID": provider, "id": model, **({"variant": self.variant} if self.variant else {})}
+        # A managed service's default session directory is not its working directory.
+        return self.request("POST", "/api/session", {
+            "title": "Narration before a question", "model": ref, "agent": "build",
+            "location": {"directory": str(self.workspace)},
+        })["data"]["id"]
 
     def prompt(self, session):
-        if self.major == 2:
-            self.request("POST", f"/api/session/{session}/prompt", {"text": PROMPT})
-            return
-        provider, model = self.model.split("/", 1)
-        self.request("POST", f"/session/{session}/prompt_async", {
-            "model": {"providerID": provider, "modelID": model},
-            **({"variant": self.variant} if self.variant else {}),
-            "parts": [{"type": "text", "text": PROMPT}],
-        }, timeout=BOOT_TIMEOUT)
+        self.request("POST", f"/api/session/{session}/prompt", {"text": PROMPT})
 
     def pending(self, session):
-        if self.major == 2:
-            return self.request("GET", f"/api/session/{session}/form")["data"]
-        return [request for request in self.request("GET", "/question") if request.get("sessionID") == session]
+        return self.request("GET", f"/api/session/{session}/form")["data"]
 
     def answer(self, session, request):
         """Pick the first option of every question. Returns the chosen labels."""
-        if self.major == 1:
-            labels = []
-            for question in request.get("questions", []):
-                options = question.get("options") or []
-                require(options, "A question offered no options")
-                labels.append([options[0]["label"]])
-            require(labels, "The question request held no questions")
-            self.request("POST", f"/question/{request['id']}/reply", {"answers": labels})
-            return labels
         labels, answer = [], {}
         for field in request.get("fields", []):
             options = field.get("options") or []
@@ -267,42 +230,28 @@ class Server(HOST["LocalServer"]):
         return labels
 
 
-def finished_after(major, messages, start):
+def finished_after(messages, start):
     """True once the turn ends after messages[start]. A failed turn raises."""
     for message in messages[start + 1:]:
-        if major == 2:
-            if message.get("type") == "idle":
-                require(message.get("outcome") == "succeeded", "The turn ended without success")
-                return True
-            continue
-        info = message.get("info", {})
-        if info.get("role") != "assistant":
-            continue
-        require(not info.get("error"), "The turn ended with a host error")
-        if info.get("finish") == "stop":
+        if message.get("type") == "idle":
+            require(message.get("outcome") == "succeeded", "The turn ended without success")
             return True
     return False
 
 
-def host_parts(major, messages):
+def host_parts(messages):
     """Assistant text, reasoning and tool parts in host order, with the message index."""
     parts = []
     for index, message in enumerate(messages):
-        if major == 2:
-            if message.get("type") != "assistant":
-                continue
-            items, name = message.get("content") or [], "name"
-        else:
-            if message.get("info", {}).get("role") != "assistant":
-                continue
-            items, name = message.get("parts") or [], "tool"
-        for item in items:
+        if message.get("type") != "assistant":
+            continue
+        for item in message.get("content") or []:
             kind = item.get("type")
             if kind in ("text", "reasoning") and not item.get("synthetic") and not item.get("ignored"):
                 parts.append({"kind": kind, "text": item.get("text") or "", "message": index})
             elif kind == "tool":
                 state = item.get("state") or {}
-                parts.append({"kind": "tool", "tool": item.get(name), "status": state.get("status"),
+                parts.append({"kind": "tool", "tool": item.get("name"), "status": state.get("status"),
                               "answers": (state.get("metadata") or {}).get("answers"), "message": index})
     return parts
 
@@ -432,33 +381,33 @@ def question_turn(server, record):
         found = server.pending(session)
         if found:
             return found
-        require(not finished_after(server.major, server.messages(session), -1),
+        require(not finished_after(server.messages(session), -1),
                 "The turn ended without a question")
         return None
 
     request = wait_for(asked, TURN_TIMEOUT, "No question within the turn deadline")[0]
     server.prove_plugin()
-    pending = host_parts(server.major, server.messages(session))
+    pending = host_parts(server.messages(session))
     untouched = record["untouched"] = (server.workspace / "loader.py").read_bytes() == original
     labels = record["labels"] = server.answer(session, request)
     answered = {request["id"]}
 
     def settled():
         transcript = server.messages(session)
-        questions = [part["message"] for part in host_parts(server.major, transcript)
+        questions = [part["message"] for part in host_parts(transcript)
                      if part["kind"] == "tool" and part["tool"] == "question"]
         # Later questions only need an answer so the turn can finish. The first one is graded.
         later = [found for found in server.pending(session) if found["id"] not in answered]
         for found in later:
             server.answer(session, found)
             answered.add(found["id"])
-        return transcript if questions and not later and finished_after(server.major, transcript, questions[0]) else None
+        return transcript if questions and not later and finished_after(transcript, questions[0]) else None
 
     transcript = record["transcript"] = wait_for(settled, TURN_TIMEOUT, "The turn did not finish after the answer")
     # The answer can trigger another provider step. Check its setup too.
     server.prove_plugin()
     changed = record["changed"] = (server.workspace / "loader.py").read_bytes() != original
-    parts = host_parts(server.major, transcript)
+    parts = host_parts(transcript)
     wire = read_wire(server.evidence)
     result, reason = grade(parts, wire, labels, untouched, changed, pending)
     return result, reason, ",".join(value if kind == "question" else kind for kind, value, _ in wire) or "-", shape(parts)
@@ -491,38 +440,37 @@ def main():
     if out and Path(out).exists() and (not Path(out).is_dir() or any(Path(out).iterdir())):
         print("NARRATION_QUESTION=failed (NARRATION_QUESTION_OUT must be a new or empty directory)", flush=True)
         return 1
-    # The 2.x process daemon puts a Unix socket under the run root.
+    # The process daemon puts a Unix socket under the run root.
     scratch = os.environ.get("OPENCODE_REVIEW_SHELL_TMP") or "/tmp"
     failed = False
-    for major, name in ((2, "opencode"), (1, "opencode1")):
-        counts = dict.fromkeys(RESULTS, 0)
-        binary = shutil.which(name)
-        for run in range(1, int(runs) + 1):
-            detail = ""
+    counts = dict.fromkeys(RESULTS, 0)
+    binary = shutil.which("opencode")
+    for run in range(1, int(runs) + 1):
+        detail = ""
+        try:
+            require(binary, "OpenCode 2.x binary is unavailable")
+            server = None
+            directory = tempfile.mkdtemp(prefix="", dir=scratch)
             try:
-                require(binary, f"OpenCode {major}.x binary is unavailable")
-                server = None
-                directory = tempfile.mkdtemp(prefix="", dir=scratch)
-                try:
-                    server = Server(major, binary, tree, Path(directory).resolve(), key, model, variant)
-                    server.start()
-                    keep = Path(out) / f"opencode{major}-run{run}" if out else None
-                    result, reason, wire, host = run_once(server, keep)
-                    detail = f" wire={wire} host={host}"
-                finally:
-                    release(server, directory)
-            except Failure as error:
-                result, reason = "failed", str(error)
-            except (OSError, ValueError, KeyError, TypeError, IndexError,
-                    http.client.HTTPException, subprocess.SubprocessError) as error:
-                # Requests and process logs can contain credentials.
-                result, reason = "failed", type(error).__name__
-            counts[result] += 1
-            failed = failed or result in ("failed", "inconclusive")
-            print(f"NARRATION_QUESTION_RUN major={major} run={run} result={result} reason={reason!r}{detail}",
-                  flush=True)
-        print(f"NARRATION_QUESTION_{major} model={model}{'#' + variant if variant else ''} runs={runs} "
-              + " ".join(f"{result}={count}" for result, count in counts.items()), flush=True)
+                server = Server(binary, tree, Path(directory).resolve(), key, model, variant)
+                server.start()
+                keep = Path(out) / f"opencode2-run{run}" if out else None
+                result, reason, wire, host = run_once(server, keep)
+                detail = f" wire={wire} host={host}"
+            finally:
+                release(server, directory)
+        except Failure as error:
+            result, reason = "failed", str(error)
+        except (OSError, ValueError, KeyError, TypeError, IndexError,
+                http.client.HTTPException, subprocess.SubprocessError) as error:
+            # Requests and process logs can contain credentials.
+            result, reason = "failed", type(error).__name__
+        counts[result] += 1
+        failed = failed or result in ("failed", "inconclusive")
+        print(f"NARRATION_QUESTION_RUN major=2 run={run} result={result} reason={reason!r}{detail}",
+              flush=True)
+    print(f"NARRATION_QUESTION_2 model={model}{'#' + variant if variant else ''} runs={runs} "
+          + " ".join(f"{result}={count}" for result, count in counts.items()), flush=True)
     print(f"NARRATION_QUESTION={'failed' if failed else 'passed'}", flush=True)
     return int(failed)
 

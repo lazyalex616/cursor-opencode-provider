@@ -1,8 +1,9 @@
 import { createSdk } from "./plugin-core.js"
-import { CursorPlugin } from "./plugin.js"
+import plugin from "./plugin-opencode2.js"
 import type { CursorContinuationOptions } from "./session.js"
 import type { HostToolDialect } from "./protocol/tools.js"
 import type { AccessTokenProvider } from "./auth-renewal.js"
+import type { NativeMediaOptions } from "./native-media.js"
 
 export type CursorRetryOptions = {
   /** Optional total attempt ceiling (including the initial request), across host retries. */
@@ -37,6 +38,11 @@ export type CreateCursorOptions = {
   telemetryEnabled?: boolean
   /** Also save Cursor's automatic copies of input images in cache assets. Off by default. */
   copyInputImages?: boolean
+  /**
+   * Grok Build attachment and output capabilities for this factory. Off when
+   * absent here; the OpenCode 2 plugin passes its defaults (`DEFAULT_NATIVE_MEDIA`).
+   */
+  nativeMedia?: NativeMediaOptions
   /** OpenCode project / worktree directory for request_context collectors. */
   workspaceRoot?: string
   /**
@@ -49,7 +55,7 @@ export type CreateCursorOptions = {
   continuation?: CursorContinuationOptions
   /** Run retry policy. Defaults: 10 transport / 3 server retries, 500ms base, 8000ms delay cap. */
   retry?: CursorRetryOptions
-  /** Fallback host dialect when schemas are omitted or ambiguous. Default: OpenCode 1.x. */
+  /** Fallback host dialect when schemas are omitted or ambiguous. Default: OpenCode 2. */
   defaultDialect?: HostToolDialect
 }
 
@@ -57,16 +63,10 @@ export function createCursor(options: CreateCursorOptions) {
   return createSdk(options)
 }
 
-export { CursorPlugin }
 export type { CursorContinuationOptions, CursorContinuationPolicy } from "./session.js"
-export default CursorPlugin
 
-// Keep root runtime exports plugin-safe. OpenCode's legacy plugin loader
-// treats package-root exports as potential plugins, so extra public runtime
-// APIs belong on subpaths such as "cursor-for-opencode/errors".
-//
-// CursorPluginV2 is NOT re-exported here — see plugin-v2.ts.
-// OpenCode's legacy plugin loader (getLegacyPlugins) iterates all exports
-// and calls getServerPlugin on each; the v2 define() return is not a
-// function, causing "Plugin export is not a function". Load it via
-// the separate "cursor-for-opencode/plugin/v2" export path.
+// The root serves two OpenCode 2 roles: the AI SDK package (`createCursor`)
+// and, as its default export, the same `{ id, setup }` plugin as `./server`,
+// so a bare package spec also loads the plugin. Other runtime APIs stay on
+// subpaths such as "opencode-grokbuild-provider/errors".
+export default plugin

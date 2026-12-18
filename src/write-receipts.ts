@@ -74,17 +74,18 @@ export function imageSaveOutcome(input: {
   if (input.interrupted) return { kind: "failed", reason: "the save was interrupted" }
   if (input.refusal) return { kind: "failed", reason: "the save was refused" }
   if (receipt) return { kind: "saved", receipt }
-  return { kind: "failed", reason: "no image was saved by this provider's saver" }
+  const label = typeof input.imageId === "string" && input.imageId.startsWith("cursor-artifact-") ? "artifact" : "image"
+  return { kind: "failed", reason: `no ${label} was saved by this provider's saver` }
 }
 
-export function imageSaveResultFrame(execId: number, outcome: ImageSaveOutcome): Uint8Array {
+export function imageSaveResultFrame(execId: number, outcome: ImageSaveOutcome, label: "image" | "artifact" = "image"): Uint8Array {
   switch (outcome.kind) {
     case "saved":
       return writeSuccessFrame(execId, { path: outcome.receipt.path, bytes: outcome.receipt.bytes, lines: 0 })
     case "denied":
       return writePermissionDeniedFrame(execId, outcome.reason)
     case "failed":
-      return writeErrorFrame(execId, `The image was not saved: ${outcome.reason}`)
+      return writeErrorFrame(execId, `The ${label} was not saved: ${outcome.reason}`)
   }
 }
 

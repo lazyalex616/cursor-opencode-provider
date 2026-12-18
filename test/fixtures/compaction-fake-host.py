@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline OpenCode JSON and SQLite fixture for the live eval driver."""
+"""Offline OpenCode 2.x JSON and SQLite fixture for the live eval driver."""
 
 import json
 import os
@@ -19,7 +19,6 @@ def emit(kind, **part):
 
 
 args = sys.argv[1:]
-major = "2" if "--standalone" in args else "1"
 if args == ["--version"]:
     print("fixture")
     raise SystemExit(0)
@@ -27,31 +26,25 @@ if args[:2] == ["plugin", "list"]:
     print("fixture plugin")
     raise SystemExit(0)
 
+assert "--standalone" in args
 prompt = args[-1]
 model = args[args.index("--model") + 1]
 config = json.loads((Path(os.environ["OPENCODE_CONFIG_DIR"]) / "opencode.json").read_text())
 debug = Path(os.environ["CURSOR_PROVIDER_DEBUG_FILE"])
-plugin = Path(os.environ["OPENCODE_CONFIG_ROOT"]).resolve() / "dist" / (
-    "plugin-opencode2.js" if major == "2" else "plugin.js"
-)
+plugin = Path(os.environ["OPENCODE_CONFIG_ROOT"]).resolve() / "dist" / "plugin-opencode2.js"
 print(f"CURSOR_REVIEW_PLUGIN={plugin} version=fixture", file=sys.stderr)
 print(f"CURSOR_REVIEW_PLUGIN_INIT count=1 path={plugin}", file=sys.stderr)
 call_log = Path(os.environ["COMP_FAKE_CALLS"])
 with call_log.open("a") as log:
     print("grade" if model == "cursor/grok-4.7" else prompt.split()[0], file=log)
 if model == "cursor/grok-4.7":
-    agents = config["agents" if major == "2" else "agent"]
-    grade_agent = agents["build"]
+    grade_agent = config["agents"]["build"]
     assert Path.cwd().name == "work" and Path.cwd().parent.name.startswith("grader-")
     assert config["permission"] == {"*": "deny"}
-    if major == "2":
-        assert config["permissions"] == grade_agent["permissions"] == [
-            {"action": "*", "resource": "*", "effect": "deny"},
-        ]
-        assert grade_agent["request"]["body"]["temperature"] == 0
-    else:
-        assert grade_agent["permission"] == {"*": "deny"}
-        assert grade_agent["temperature"] == 0
+    assert config["permissions"] == grade_agent["permissions"] == [
+        {"action": "*", "resource": "*", "effect": "deny"},
+    ]
+    assert grade_agent["request"]["body"]["temperature"] == 0
     assert "--auto" not in args and args[args.index("--agent") + 1] == "build"
     assert "OPENCODE_CONFIG" not in os.environ
     assert "OPENCODE_CONFIG_CONTENT" not in os.environ
@@ -72,45 +65,27 @@ if start and os.environ.get("COMP_FAKE_FAIL_PLANT") == "1":
 db = Path(os.environ["XDG_DATA_HOME"]) / "opencode/opencode.db"
 db.parent.mkdir(parents=True, exist_ok=True)
 connection = sqlite3.connect(db)
-if major == "2":
-    connection.execute("create table if not exists session_message (session_id text, type text, data text, seq integer)")
-    table = "session_message"
-else:
-    connection.execute("create table if not exists message (id text, session_id text, time_created integer, data text)")
-    connection.execute("create table if not exists part (id text, message_id text, time_created integer, data text)")
-    table = "message"
-seq = connection.execute(f"select count(*) from {table}").fetchone()[0] + 1
+connection.execute("create table if not exists session_message (session_id text, type text, data text, seq integer)")
+seq = connection.execute("select count(*) from session_message").fetchone()[0] + 1
 emit("step_start", type="step-start")
 compaction = config.get("compaction", {})
-if prompt.startswith("Summarize") or compaction.get("buffer", compaction.get("reserved", 0)) > 0:
+if prompt.startswith("Summarize") or compaction.get("buffer", 0) > 0:
     with debug.open("a") as log:
         if Path(os.environ["XDG_CACHE_HOME"]).name == "compaction-import":
             print("summarize: importing host history first reason=no-checkpoint", file=log)
         print("summarize: done conversationId=fixture-conversation", file=log)
     # The provider trace predates the durable host summary.
     time.sleep(0.35)
-    if major == "2":
-        connection.execute("insert into session_message values (?, 'compaction', ?, ?)",
-                           (SESSION, json.dumps({"status": "completed", "summary": SUMMARY}), seq))
-    else:
-        message = f"msg_{seq}"
-        connection.execute("insert into message values (?, ?, ?, ?)",
-                           (message, SESSION, seq,
-                            json.dumps({"role": "assistant", "mode": "compaction", "summary": True, "finish": "stop"})))
-        connection.execute("insert into part values (?, ?, ?, ?)",
-                           (f"part_{seq}", message, seq, json.dumps({"type": "text", "text": SUMMARY})))
+    connection.execute("insert into session_message values (?, 'compaction', ?, ?)",
+                       (SESSION, json.dumps({"status": "completed", "summary": SUMMARY}), seq))
     connection.commit()
     raise SystemExit(0)
 
 tokens = {"input": 10000, "total": 10000}
 with debug.open("a") as log:
     print(f"cache diagnosis: sessionKey={SESSION} conversationId=fixture-conversation coldReason=-", file=log)
-if major == "2":
-    connection.execute("insert into session_message values (?, 'assistant', ?, ?)",
-                       (SESSION, json.dumps({"tokens": tokens}), seq))
-else:
-    connection.execute("insert into message values (?, ?, ?, ?)",
-                       (f"msg_{seq}", SESSION, seq, json.dumps({"role": "assistant", "tokens": tokens})))
+connection.execute("insert into session_message values (?, 'assistant', ?, ?)",
+                   (SESSION, json.dumps({"tokens": tokens}), seq))
 connection.commit()
 reply = "REL-2041 src/parser.ts BUG-17" if prompt.startswith("What are") else "ACK"
 emit("text", type="text", text=reply)

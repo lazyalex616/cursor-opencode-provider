@@ -185,14 +185,14 @@ const plugin = {
         gap: 1,
         onMouseDown: () => {
           void updateSettings((draft) => { draft.open = draft.open === false })
-            .catch((error: unknown) => console.error("Failed to persist Cursor usage sidebar state", error))
+            .catch((error: unknown) => console.error("Failed to persist Grok Build usage sidebar state", error))
         },
         children: [
           node("text", { get fg() { return ctx.theme.text.base }, children: () => open() ? "▼" : "▶" }),
           node("text", {
             get fg() { return ctx.theme.text.base },
             children: [
-              node("b", { children: "Cursor Usage" }),
+              node("b", { children: "Grok Build Usage" }),
               node("span", {
                 get style() { return { fg: open() ? ctx.theme.text.muted : color(view().summaryTone ?? "muted") } },
                 children: () => {
@@ -250,24 +250,24 @@ const plugin = {
       commands: [
         {
           id: "cursor.usage.toggle",
-          title: enabled() ? "Hide Cursor usage" : "Show Cursor usage",
-          group: "Cursor",
+          title: enabled() ? "Hide Grok Build usage" : "Show Grok Build usage",
+          group: "Grok Build",
           palette: true,
           slash: { name: "cursor-usage" },
           run: toggle,
         },
         {
           id: "cursor.usage.refresh",
-          title: "Refresh Cursor usage",
-          group: "Cursor",
+          title: "Refresh Grok Build usage",
+          group: "Grok Build",
           palette: true,
           enabled: enabled,
           run: () => load(true),
         },
         {
           id: "cursor.usage.details",
-          title: "Toggle Cursor usage details",
-          group: "Cursor",
+          title: "Toggle Grok Build usage details",
+          group: "Grok Build",
           palette: true,
           enabled: enabled,
           run: () => updateSettings(draft => { draft.details = !draft.details }),

@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-18
+
+### Breaking Changes
+
+- OpenCode 1.x is no longer supported. The classic `./plugin` and 1.18 `./plugin/v2` entrypoints, the `@opencode-ai/plugin` peer dependency and the classic `custom_websearch` tool are removed. The package root now default-exports the OpenCode 2 plugin beside `createCursor`.
+- The package is published to npm as `opencode-grokbuild-provider` (formerly the local-only `cursor-for-opencode`). The provider id `cursor`, model ids `cursor/...`, plugin id `cursor.provider`, `cursor.usage` RPC, tool names, slash commands, options and environment variables are unchanged.
+
+### Added
+
+- OpenCode 2: original PDF delivery, [Grok Build Rust page reading](00_Native-PDF/README.md), on-demand paths for pasted images and inline Gemini video. [Native media options](docs/opencode-2.md#native-media) also cover generation commands, permission-checked document uploads and correlated MP4 saves.
+- The PDF page reader ships per platform under `dist/pdf-reader/<platform>-<arch>/`, with its third-party crate notices. A platform without its reader sends the original PDF only.
+
+### Changed
+
+- Native media is on by default: original PDFs for `gpt-6.3-astra*` and `gemini-*`, PDF page reading when the reader is installed, image paths, inline video for `gemini-*`, generated video and the `/cursor-imagine` commands. Model lists accept a trailing `*` prefix. Set `nativeMedia: false` to turn it off, or override single fields.
+- User-facing names follow Cursor's rename to Grok Build: the provider and integration name, login and API-key labels, the usage sidebar, its commands and lanes, and error messages (for example `Grok Build API error`).
+- Without advertised tool schemas, `createCursor` falls back to the OpenCode 2 tool names (`path`, `shell`).
+- `auto-smart` advertises image input after a live probe.
+
+### Fixed
+
+- Keep earlier video observations usable as text when switching to a Cursor model without video input. A failed media request no longer prevents a new text-only turn.
+- A text-only PDF written by Cursor is saved as binary only when it targets the provider's `uploads/*.pdf`; other PDF-named text writes stay ordinary text writes.
+- Only a media request this provider rejected locally is dropped from the next request's history; network, rate-limit and cancellation failures keep the user's message.
+- Switching away from a video checkpoint reuses the rebuilt checkpoint or reseeds from history once, and a resumed tool step no longer restarts a generation's bookkeeping.
+- On Windows, saving a conversation snapshot or cache file no longer fails with `EPERM` while another copy of the provider is reading it, so the session keeps its checkpoint instead of rebuilding from full history on the next turn.
+
 ## [0.10.1]
 
 `refined` uses its own version for local builds of `cursor-for-opencode`.

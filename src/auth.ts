@@ -139,7 +139,7 @@ export async function exchangeApiKey(
           : res.status === 401 || res.status === 403 ? "rejected" : "transient"
         throw new AuthExchangeError(
           kind === "policy"
-            ? `API key exchange blocked by Cursor sign-in policy (${SIGN_IN_POLICY_VIOLATION})`
+            ? `API key exchange blocked by Grok Build sign-in policy (${SIGN_IN_POLICY_VIOLATION})`
             : `API key exchange failed: ${res.status} ${res.statusText}`,
           undefined,
           kind,
@@ -218,8 +218,8 @@ export async function refreshCursorSession(
         const body = await res.json().catch(() => undefined) as Record<string, unknown> | undefined
         if (body?.shouldLogout === true) {
           return body.error === SIGN_IN_POLICY_VIOLATION
-            ? { ok: false, kind: "policy", status: res.status, message: `session blocked by Cursor sign-in policy (${SIGN_IN_POLICY_VIOLATION})` }
-            : { ok: false, kind: "logout", status: res.status, message: "Cursor ended the session (shouldLogout)" }
+            ? { ok: false, kind: "policy", status: res.status, message: `session blocked by Grok Build sign-in policy (${SIGN_IN_POLICY_VIOLATION})` }
+            : { ok: false, kind: "logout", status: res.status, message: "Grok Build ended the session (shouldLogout)" }
         }
         // The IDE would store an empty token here; treat it as a failed attempt.
         if (typeof body?.access_token !== "string" || body.access_token === "") {

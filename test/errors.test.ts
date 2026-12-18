@@ -87,7 +87,7 @@ describe("Cursor provider errors", () => {
         }],
       },
     }))
-    const message = "Cursor API error (code=invalid_argument): Request blocked by Anthropic " +
+    const message = "Grok Build API error (code=invalid_argument): Request blocked by Anthropic " +
       "We are unable to complete this request because it was blocked under Anthropic's Usage Policy."
     expect(failure).toMatchObject({ message, code: "invalid_argument", transient: false, retryable: false })
 
@@ -146,7 +146,7 @@ describe("Cursor provider errors", () => {
     expect(opencode1Retries(host.message)).toBe(false)
     expect(host.message.toLowerCase()).not.toMatch(/exhausted|unavailable/)
     expect(host.message.replaceAll("\u2060", "")).toBe(
-      "Cursor API error (code=capacity_limit): You've hit your usage limit " +
+      "Grok Build API error (code=capacity_limit): You've hit your usage limit " +
         "Saved $1500 on the 500k tier. Rate limit: try again later.",
     )
     expect(sanitizeHostTerminalMessage("Request blocked by Anthropic")).toBe("Request blocked by Anthropic")
@@ -246,14 +246,14 @@ describe("Cursor provider errors", () => {
       error: { code: "failed_precondition", details: [{ type: "aiserver.v1.ErrorDetails", value }] },
     }))
     expect(failure).toMatchObject({
-      message: "Cursor API error (code=failed_precondition): Busy",
+      message: "Grok Build API error (code=failed_precondition): Busy",
       transient: true,
       retryable: true,
     })
     expect(hostFacingError(failure)).toBe(failure)
 
     const plain = connectFrameError(JSON.stringify({ error: { code: "invalid_argument" } }))
-    expect(plain).toMatchObject({ message: "Cursor API error (code=invalid_argument)", transient: false })
+    expect(plain).toMatchObject({ message: "Grok Build API error (code=invalid_argument)", transient: false })
     expect(plain.retryable).toBeUndefined()
     expect(hostFacingError(plain)).toBe(plain)
   })
@@ -262,12 +262,12 @@ describe("Cursor provider errors", () => {
     const failure = connectFrameError(JSON.stringify({
       error: { code: "internal", details: [{ type: "aiserver.v1.ErrorDetails", value: "EgX/" }] },
     }))
-    expect(failure).toMatchObject({ message: "Cursor API error (code=internal)", transient: true })
+    expect(failure).toMatchObject({ message: "Grok Build API error (code=internal)", transient: true })
     expect(failure.retryable).toBeUndefined()
   })
 
   it("preserves structured server diagnostics without exposing a cause message", () => {
-    const failure = new CursorServerError("Cursor API error (code=unavailable)", {
+    const failure = new CursorServerError("Grok Build API error (code=unavailable)", {
       transient: true,
       replaySafe: true,
       code: "unavailable",
@@ -279,14 +279,14 @@ describe("Cursor provider errors", () => {
   })
 
   it("strips OpenCode SessionRetry trigger words from terminal host messages", () => {
-    expect(sanitizeHostTerminalMessage("Cursor API error (code=unavailable)")).toBe(
-      "Cursor API error (code=capacity_limit)",
+    expect(sanitizeHostTerminalMessage("Grok Build API error (code=unavailable)")).toBe(
+      "Grok Build API error (code=capacity_limit)",
     )
     expect(sanitizeHostTerminalMessage("resource_exhausted / overloaded")).toBe(
       "capacity_limit / capacity_limit",
     )
 
-    const last = new CursorServerError("Cursor API error (code=unavailable)", {
+    const last = new CursorServerError("Grok Build API error (code=unavailable)", {
       transient: true,
       replaySafe: true,
       code: "unavailable",

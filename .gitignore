@@ -3,11 +3,13 @@ node_modules/
 
 # Build
 dist/
+00_Native-PDF/target/
+# Private session handoff (evaluation notes, costs)
+HANDOFF.md
 *.tsbuildinfo
 
 # Generated local OpenCode config (absolute paths)
 .opencode-local/
-.opencode-local-1/
 
 # Environment / secrets
 .env

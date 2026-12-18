@@ -41,7 +41,7 @@ export async function reopenAfterTurn(session: CursorSession, input: {
     return { kind, before }
   } catch (error) {
     if (kind === "steer") throw new CursorTransportError(
-      `Cursor did not take a message sent during this turn, and sending it again failed: ${(error as Error).message}`,
+      `Grok Build did not take a message sent during this turn, and sending it again failed: ${(error as Error).message}`,
       { transient: false, replaySafe: false, cause: error },
     )
     trace(`progress-only: continuation failed, finishing original turn: ${(error as Error).message}`)

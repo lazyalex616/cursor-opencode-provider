@@ -1,8 +1,8 @@
 # OpenCode general lessons
 
-[Index](../lessons.md) · [1.x](opencode-1.md) · [2.x](opencode-2.md) · [Pricing](pricing.md)
+[Index](../lessons.md) · [2.x](opencode-2.md) · [Pricing](pricing.md)
 
-These are failure lessons shared by both hosts, not a replacement for
+These are general OpenCode failure lessons, not a replacement for
 [AGENTS.md](../../AGENTS.md). Host-specific details live in the linked files.
 
 ## Investigation and evidence
@@ -398,7 +398,7 @@ These are failure lessons shared by both hosts, not a replacement for
   history rewrite closes a Run still waiting on tools, then imports the
   rewritten history. OpenCode 1.x counts completed summaries and skips earlier
   tool results after a Cursor failure without tools (`summarizeForHostCompaction`,
-  `compactionFacts`, `test/native-compaction.test.ts`, `test/plugin.test.ts`).
+  `compactionFacts`, `test/native-compaction.test.ts`).
   A dropped import's fresh retry must seed the same transcript and send the
   import acknowledgment as its action (#223). Its discarded reply does not
   block replay, and its discarded finish cannot settle usage. The hook cannot
@@ -576,8 +576,7 @@ These are failure lessons shared by both hosts, not a replacement for
   (`test/create-plan.test.ts`). A plan-path allow does not clear `*`. A plan-agent
   catalog that merely omits edit still asks (`sessionRulesDenyEdits`,
   `resolveCreatePlanBridge`, `test/session-edits.test.ts`,
-  `test/create-plan.test.ts`, `test/plugin.test.ts`,
-  `test/plugin-opencode2.test.ts`). Read native 1.x `permission` rules as well
+  `test/create-plan.test.ts`, `test/plugin-opencode2.test.ts`). Read native 1.x `permission` rules as well
   as 2.x `permissions`; retry before evaluating and reuse that payload for the
   plan path. A failed lookup is not an empty ruleset: carry unknown evidence
   to CreatePlan and implementing SwitchMode instead of aborting ordinary
@@ -730,7 +729,7 @@ These are failure lessons shared by both hosts, not a replacement for
   ([#96](https://github.com/oakimov/cursor-opencode-provider/issues/96)).
   Check the host projections before the encoder too: secondary display cleanup
   must respect the captured native exit, and failed shell streams must retain
-  partial stdout (`test/plugin.test.ts`, `test/plugin-opencode2.test.ts`,
+  partial stdout (`test/plugin-opencode2.test.ts`,
   `test/continuation-session.test.ts`). A failed host tool's single text is
   both `output` and `error`; sending both put it in stdout and stderr
   ([#101](https://github.com/oakimov/cursor-opencode-provider/issues/101)).
@@ -790,8 +789,8 @@ These are failure lessons shared by both hosts, not a replacement for
   module that spawns, and `test/architecture.test.ts` (`only the subprocess
   module starts child processes`) keeps it so; `test/subprocess.test.ts` pins
   the options and the released Windows device-id derivation (`REG_SZ<guid>`).
-  Unit tests run on Linux only, so CI's `Windows child processes` job runs it
-  natively: a detached, console-less parent checks that its hidden children
+  CI's `Windows full test suite` job runs it natively with the rest of the
+  suite: a detached, console-less parent checks that its hidden children
   get no console window while a plain control child does.
 - **A diagnostic cap must retain the incident.** Erasing the whole debug log
   at its cap, including on restart, lost the preceding failure (#160).
@@ -846,6 +845,14 @@ These are failure lessons shared by both hosts, not a replacement for
 - **Exercise Node and Bun filesystem edges.** Descriptor ownership, disappearing
   directory entries and either-side rename failures differ
   (`test/conversation-maintenance.test.ts`).
+- **Windows cannot replace a name another handle holds open.** POSIX `rename`
+  swaps the name under a reader; Windows (`MoveFileEx`) fails with `EPERM`, so
+  one module copy reading a snapshot failed another copy's save and dropped its
+  checkpoint. Replace through `src/fs-replace.ts` (bounded win32 retry, one
+  rename elsewhere) and, on win32 only, close snapshot handles once read
+  instead of pinning them (`PIN_SNAPSHOTS`; NTFS ids carry a reuse sequence).
+  Mode bits do not exist there either: guard only the mode assertion
+  (`test/fs-replace.test.ts`, `test/host-history-rewrite.test.ts`, `test/debug.test.ts`).
 - **Shared state needs a real second module graph.** Query-string imports did
   not duplicate dependencies under Bun. Assert distinct exports; global records
   must be plain data (`test/process-shared.test.ts`).
@@ -952,7 +959,8 @@ These are failure lessons shared by both hosts, not a replacement for
   ([#212](https://github.com/oakimov/cursor-opencode-provider/issues/212)).
 - **Keep secrets out of serializable SDK options.** OpenCode exposes provider
   options. Resolve credentials on demand, persist only unchanged credentials,
-  and hash secrets only for private lookup keys (`test/plugin.test.ts`).
+  and hash secrets only for private lookup keys (`test/auth-renewal.test.ts`,
+  `test/plugin-opencode2.test.ts`).
 - **Discovery failures need explicit outcomes.** Silent legacy-host fallback
   misrouted regional accounts; deadlines must include body reads, and telemetry
   remains opt-in (`test/agent-url.test.ts`).
@@ -1011,7 +1019,7 @@ These are failure lessons shared by both hosts, not a replacement for
   `chat.params` marks the missing key; an effort hint the model lacks would
   run the default effort. Both, and a stale pick, are final 400s that ask for
   a pick (a retryable protocol error let OpenCode 2 retry a stale pick)
-  (`test/plugin.test.ts`, `test/model-selection-run.test.ts`).
+  (`test/model-selection-run.test.ts`).
   Compare accepted discovery tuples against each catalog independently.
   Object-key collisions can drop a choice before either host sees it.
   Preserve the wire id and tuple when escaping a key, and use own properties

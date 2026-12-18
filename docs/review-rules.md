@@ -31,7 +31,7 @@ or outdated anchor is not evidence that a defect is fixed.
 
 - A new path logs, persists, fixtures, or sends a token, API key, refresh token, or device identifier.
 - Device-id or client-identity derivation changes.
-- The package entrypoint contract breaks. `CursorPluginV2` stays off the root export. The 1.18 plugin uses `./plugin/v2`. OpenCode 2.x loads the local build's `./server` or a wrapper for `dist/plugin-opencode2.js`. Direct imports use `./plugin/opencode2`. Never install this fork by a registry spec.
+- The package entrypoint contract breaks. OpenCode 2.x loads `./server` (or a wrapper for `dist/plugin-opencode2.js`); the root default export is the same `{ id, setup }` plugin beside `createCursor`. Direct imports use `./plugin/opencode2`. No OpenCode 1.x entrypoint returns. Install specs name `opencode-grokbuild-provider` or a local build, never the upstream package or a subpath spec.
 - `src/`, tests, package metadata, the lockfile, or published `dist/` import a compatibility package, detect another host, or alias another provider. Unknown advertised tool names may pass through. Recognizing another host's tool, schema, or result is a blocker.
 - Protocol encode or decode changes without an independent fixture or captured wire bytes. A test that only round-trips through the same schema is not evidence.
 - The change widens what the provider can execute or access without an explicit documented option.
@@ -48,7 +48,7 @@ or outdated anchor is not evidence that a defect is fixed.
 - The pull-request description does not match the diff.
 - A user-facing behavior change has no `CHANGELOG.md` line under `## [Unreleased]` (pure docs/test/CI corrections are exempt).
 - A version bump, tag, or publish is present without a successful pricing generation and changelog finalization in the same change.
-- A runtime fix leaves an unmet requirement in OpenCode 1.x or OpenCode 2.x. Verify both majors' consumed representations on base and head; a major that already satisfies the contract may correctly remain unchanged. Missing edits or an ignored shared field alone do not establish an incomplete fix. An inaccurate PR claim is a separate finding from a runtime defect.
+- A runtime fix leaves an unmet requirement in OpenCode 2.x. Verify the consumed representations on base and head. Missing edits or an ignored shared field alone do not establish an incomplete fix. An inaccurate PR claim is a separate finding from a runtime defect.
 - A bug fix remints a sticky conversation or rewrites frozen RequestContext bytes without a stated reason. Read [docs/cache-log-runbook.md](cache-log-runbook.md) before calling a cache result.
 
 ## Nits

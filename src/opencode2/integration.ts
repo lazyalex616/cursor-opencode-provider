@@ -23,11 +23,9 @@ import type {
 } from "./types.js"
 
 /**
- * Integration registration for the OpenCode 2.0 plugin — the replacement for the
- * classic plugin's `auth` hook (`methods` + `loader`).
- *
- * Unlike the 1.18 v2 API (where OAuth registration is Effect-valued), 2.0 takes
- * plain Promises, so the PKCE flow from `src/auth.ts` ports across unchanged.
+ * Integration registration for the OpenCode 2.0 plugin: `/connect` methods and
+ * the per-Run credential. 2.0 takes plain Promises, so the PKCE flow from
+ * `src/auth.ts` is used unchanged.
  */
 
 export const CURSOR_OAUTH_METHOD_ID = "oauth"
@@ -53,7 +51,7 @@ async function authorizeOAuth() {
 
   return {
     url,
-    instructions: "Open this URL in a browser to sign in to Cursor",
+    instructions: "Open this URL in a browser to sign in to Grok Build",
     mode: "auto" as const,
     callback: pollForTokens(params.uuid, params.verifier, apiBaseURL).then(
       (result): CredentialOAuth => ({
@@ -102,7 +100,7 @@ export async function refreshOAuth(credential: CredentialOAuth): Promise<Credent
 export function applyCursorIntegration(draft: IntegrationDraft): void {
   draft.update(CURSOR_INTEGRATION_ID, (integration) => {
     integration.id = CURSOR_INTEGRATION_ID
-    integration.name = "Cursor"
+    integration.name = "Grok Build"
   })
 
   draft.method.update({
@@ -110,7 +108,7 @@ export function applyCursorIntegration(draft: IntegrationDraft): void {
     method: {
       id: CURSOR_OAUTH_METHOD_ID,
       type: "oauth",
-      label: "Cursor account (browser login)",
+      label: "Grok Build account (browser login)",
     },
     authorize: authorizeOAuth,
     refresh: refreshOAuth,
@@ -118,7 +116,7 @@ export function applyCursorIntegration(draft: IntegrationDraft): void {
 
   draft.method.update({
     integrationID: CURSOR_INTEGRATION_ID,
-    method: { type: "key", label: "API key (cursor.com/settings)" },
+    method: { type: "key", label: "Grok Build API key (cursor.com/settings)" },
   })
 
   draft.method.update({
@@ -152,7 +150,7 @@ export async function accessTokenFromCredential(
     if (!isExchangeableApiKey(credential.key)) return credential.key
     return (await resolveApiKeyToken(credential.key, { baseUrl: cursorApiBaseURL(), force })).accessToken
   }
-  throw new CursorAuthError("No Cursor login found; connect Cursor first", { code: "no_credential" })
+  throw new CursorAuthError("No Grok Build login found; connect Grok Build first", { code: "no_credential" })
 }
 
 /**
@@ -170,7 +168,7 @@ export async function requireCursorAccessToken(
   } catch (error) {
     // The host's resolve runs our refreshOAuth; keep its classified error.
     if (error instanceof CursorProviderError) throw error
-    throw new CursorAuthError(`Cursor login could not be loaded (${errorMessage(error)})`, { cause: error })
+    throw new CursorAuthError(`Grok Build login could not be loaded (${errorMessage(error)})`, { cause: error })
   }
   return accessTokenFromCredential(credential, request)
 }

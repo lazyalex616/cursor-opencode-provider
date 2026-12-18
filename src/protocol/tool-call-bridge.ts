@@ -60,6 +60,7 @@ const VARIANT_TO_OPENCODE: Record<string, string> = {
   web_fetch_tool_call: "webfetch",
   switch_mode_tool_call: "plan_enter",
   generate_image_tool_call: "generateimage",
+  generate_video_tool_call: "generatevideo",
   await_tool_call: "await",
   get_mcp_tools_tool_call: "get_mcp_tools",
   pi_read_tool_call: "read",

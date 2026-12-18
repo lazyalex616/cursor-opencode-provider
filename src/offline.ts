@@ -64,7 +64,7 @@ export async function waitOffline(wait: OfflineWait, failure: CursorProviderErro
 function offlineWindowError(failure: CursorProviderError, wait: OfflineWait, windowMs: number): CursorRetryExhaustedError {
   const minutes = Math.max(1, Math.round(windowMs / 60_000))
   return new CursorRetryExhaustedError(wait.attempts, new CursorTransportError(
-    `Cursor stayed unreachable for ${minutes} ${minutes === 1 ? "minute" : "minutes"}`,
+    `Grok Build stayed unreachable for ${minutes} ${minutes === 1 ? "minute" : "minutes"}`,
     { transient: true, replaySafe: true, code: failure.code, cause: failure },
   ))
 }

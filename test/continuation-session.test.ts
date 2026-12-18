@@ -13,6 +13,8 @@ import { decodeMessage } from "../src/protocol/messages.js"
 import { buildMcpStateResult, editReadIdentity } from "../src/protocol/tools.js"
 import { getActiveCursorMode, setActiveCursorMode } from "../src/protocol/switch-mode.js"
 import { runHistoryImages } from "../src/protocol/sent-history-images.js"
+import { nativeRunMedia, uploadKey } from "../src/native-output.js"
+import { imageContentHash } from "../src/image-bytes.js"
 import {
   captureCursorShellResult,
   captureCursorShellFailure,
@@ -386,6 +388,54 @@ describe("extractTrailingToolResults", () => {
 })
 
 describe("decodeTrailingToolImages", () => {
+  it("delivers a detached PDF only to the pending native read that owns it", async () => {
+    const live = fakeSession("native-pdf")
+    const pdf = Buffer.from("%PDF-1.7\n%%EOF\n")
+    const target = path.resolve("uploads", "a.pdf")
+    const media = live.nativeMedia = nativeRunMedia({ pdf: true, video: false, generatedVideo: false }, undefined, undefined)
+    sessionManager.registerPending(1, live, "read_result", "read", false, { path: target })
+    const toolCallId = `cursor_${live.sessionId}_1`
+    const results = extractTrailingToolResults([
+      { role: "tool", content: [{ type: "tool-result", toolName: "read", toolCallId,
+        output: { type: "text", value: "PDF read successfully" } }] },
+      { role: "user", content: [{ type: "text", text: "Attached media from tool result:" },
+        { type: "file", data: pdf, mediaType: "application/pdf", filename: "a.pdf" }] },
+    ])
+    expect(results).toHaveLength(1)
+    const result = results[0]!
+    const decode = async (item = result, limit?: number) => (await decodeTrailingToolImages(live, [item], undefined, limit))[0]!
+    expect((await decode({ ...result, sessionId: "other" })).pdfData).toBeUndefined()
+    expect((await decode({ ...result, refusal: "permission_denied" })).pdfData).toBeUndefined()
+    expect((await decode({ ...result, toolName: "other" })).error).toBeDefined()
+    expect((await decode({ ...result, media: [] })).error).toBeDefined()
+    expect((await decode({ ...result, media: [], output: "Video read successfully" })).error).toContain("inline video")
+    expect((await decode(result, pdf.length - 1)).error).toBeDefined()
+    media.uploads.set(uploadKey(target), { hash: imageContentHash(pdf), saved: false })
+    expect((await decode()).error).toBeDefined()
+    media.uploads.set(uploadKey(target), { hash: "mismatch", saved: true })
+    expect((await decode()).error).toBeDefined()
+    media.uploads.set(uploadKey(target), { hash: imageContentHash(pdf), saved: true })
+    const read = await decode()
+    expect(read.pdfData).toEqual(pdf)
+    const writes: Uint8Array[] = []
+    live.stream.write = frame => { writes.push(frame) }
+    await deliverContinuationResults(live, [read])
+    const reply = writes.map(w => decodeMessage<any>("AgentClientMessage", w).exec_client_message).find(m => m?.read_result)
+    expect(Buffer.from(reply.read_result.success.data)).toEqual(pdf)
+    expect(reply.read_result.success.content).toBeUndefined()
+  })
+
+  it("keeps PDF data out of the MCP image result", async () => {
+    const live = fakeSession("pdf-mcp")
+    live.nativeMedia = nativeRunMedia({ pdf: true, video: false, generatedVideo: false }, undefined, undefined)
+    sessionManager.registerPending(1, live, "mcp_result", "reader")
+    const [result] = await decodeTrailingToolImages(live, [{ sessionId: live.sessionId, toolCallId: "cursor_pdf-mcp_1",
+      execId: 1, toolName: "reader", output: "notes", media: [{ type: "file-data", mediaType: "application/pdf", data: "JVBERi0=" }] }])
+    expect(result?.pdfData).toBeUndefined()
+    expect(result?.images).toHaveLength(0)
+    expect(result?.output).toContain("PDF bytes unavailable")
+  })
+
   it("shares a byte budget across pending results and reports omitted images", async () => {
     const live = fakeSession("bounded-images")
     sessionManager.registerPending(1, live, "mcp_result", "badge_a")

@@ -71,6 +71,7 @@ export type HostProviderRecord = {
 
 export type HostToolContext = {
   readonly sessionID: string
+  readonly signal: AbortSignal
   readonly agent: string
   readonly messageID: string
   readonly id: string
@@ -147,6 +148,20 @@ export type HostRpcRegistration<D extends HostRpcDefinition> = HostRegistration 
 }
 
 export type HostPluginContext = {
+  readonly options: Readonly<Record<string, unknown>>
+  readonly command: {
+    readonly transform: HostTransform<{
+      add(definition: {
+        readonly name: string
+        readonly description?: string
+        readonly execute: (input: {
+          readonly sessionID: string
+          readonly prompt: { readonly text: string; readonly files?: readonly unknown[] }
+          readonly delivery: "steer" | "queue"
+        }) => Promise<void>
+      }): void
+    }>
+  }
   readonly rpc: {
     readonly register: <const D extends HostRpcDefinition>(
       definition: D,
@@ -243,6 +258,7 @@ export type HostPluginContext = {
     }>
     readonly get: (input: { sessionID: string }) => Promise<{
       readonly id: string
+      readonly agent?: string
       readonly location: { readonly directory: string }
       readonly model?: { readonly providerID: string; readonly id: string; readonly variant?: string }
       readonly permissions?: readonly {
@@ -260,7 +276,9 @@ export type HostPluginContext = {
       delivery?: "steer" | "queue"
       resume?: boolean
     }) => Promise<unknown>
-    readonly prompt: (input: { sessionID: string; text: string }) => Promise<unknown>
+    readonly prompt: (input: {
+      sessionID: string; text: string; metadata?: Record<string, unknown>; delivery?: "steer" | "queue"
+    }) => Promise<unknown>
   }
   readonly shell: {
     readonly hook: HostHooks<{

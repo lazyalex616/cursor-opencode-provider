@@ -42,7 +42,7 @@ const url = (file: string) => pathToFileURL(file).href
 const localSpec = (entry: string) => `aisdk:${pathToFileURL(fs.realpathSync(entry)).href}`
 /** What an unverified layout publishes: a file beside the catalog module that no build writes. */
 const unverifiedSpec = (module: string) =>
-  `aisdk:${pathToFileURL(path.join(path.dirname(module), "cursor-for-opencode-unverified-entry.js")).href}`
+  `aisdk:${pathToFileURL(path.join(path.dirname(module), `${PACKAGE_NAME}-unverified-entry.js`)).href}`
 
 describe("resolveAiSdkPackageSpec", () => {
   it("publishes a built checkout's own dist/index.js, whatever the checkout directory is called", () => {
@@ -120,7 +120,7 @@ describe("resolveAiSdkPackageSpec", () => {
     const declarations: unknown[] = [
       { name: PACKAGE_NAME, exports: "./dist/index.js" },
       { name: PACKAGE_NAME, exports: { import: "./dist/index.js" } },
-      { name: PACKAGE_NAME, exports: { ".": "./dist/index.js", "./plugin": "./dist/plugin.js" } },
+      { name: PACKAGE_NAME, exports: { ".": "./dist/index.js", "./server": "./dist/plugin-opencode2.js" } },
       { name: PACKAGE_NAME, exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } } },
       { name: PACKAGE_NAME, main: "dist/index.js" },
     ]
@@ -153,7 +153,7 @@ describe("resolveAiSdkPackageSpec", () => {
       { ...repoManifest, name: `${PACKAGE_NAME}-fork` },
       { name: PACKAGE_NAME, exports: { ".": "./lib/index.js" } },
       // A defined `exports` replaces `main`, so this one exports no root entry.
-      { name: PACKAGE_NAME, main: "./dist/index.js", exports: { "./plugin": "./dist/plugin.js" } },
+      { name: PACKAGE_NAME, main: "./dist/index.js", exports: { "./server": "./dist/plugin-opencode2.js" } },
       { name: PACKAGE_NAME, exports: { ".": { require: "./dist/index.js" } } },
       { name: PACKAGE_NAME, exports: { ".": { default: "./lib/index.js", import: "./dist/index.js" } } },
       { name: PACKAGE_NAME, exports: { ".": { bun: "./lib/index.js", import: "./dist/index.js" } } },
@@ -168,7 +168,7 @@ describe("resolveAiSdkPackageSpec", () => {
     }
 
     for (const moduleUrl of ["https://example.com/dist/opencode2/catalog.js", "not a url", ""]) {
-      expect(resolveAiSdkPackageSpec(moduleUrl, {}), moduleUrl).toBe("aisdk:file:///cursor-for-opencode-unverified-entry.js")
+      expect(resolveAiSdkPackageSpec(moduleUrl, {}), moduleUrl).toBe(`aisdk:file:///${PACKAGE_NAME}-unverified-entry.js`)
     }
   })
 

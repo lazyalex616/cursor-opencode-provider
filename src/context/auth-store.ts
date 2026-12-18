@@ -21,7 +21,7 @@ export type StoredAuth =
 
 function debugAuthStore(message: string): void {
   if (resolveDebugLevel() === 0) return
-  console.debug(`[cursor-for-opencode] auth-store: ${message}`)
+  console.debug(`[opencode-grokbuild-provider] auth-store: ${message}`)
 }
 
 /**

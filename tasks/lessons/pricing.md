@@ -1,6 +1,6 @@
 # Pricing lessons
 
-[Index](../lessons.md) · [General](opencode.md) · [1.x](opencode-1.md) · [2.x](opencode-2.md)
+[Index](../lessons.md) · [General](opencode.md) · [2.x](opencode-2.md)
 
 The generator is `scripts/generate-cursor-pricing.ts`. Guards are
 `test/pricing.test.ts` and `test/selectable-pricing.test.ts`.

@@ -1,10 +1,7 @@
 /**
  * Commit a staged Cursor image to disk, gated by OpenCode's own permission.
  *
- * Host-neutral on purpose: `./image-save-tool.ts` performs the `tool()` value
- * import from `@opencode-ai/plugin`, which the OpenCode 2.0 entrypoint must not
- * pull in (see the note in `./web-search-tool.ts`). Only that file may import
- * the plugin package; this module is safe on every graph.
+ * Host-neutral on purpose: this module imports no host plugin package.
  */
 
 import { imageContentHash } from "./image-bytes.js"
@@ -35,6 +32,7 @@ export const IMAGE_PERMISSION_DENIED_PREFIX = "CursorImagePermissionDenied:"
 export type ImageSaveToolContext = {
   worktree: string
   directory: string
+  signal?: AbortSignal
   /** Host session running the tool; an image staged for another session is not this caller's to save. */
   sessionID?: string
   /**
@@ -153,12 +151,25 @@ export async function executeCursorImageSave(
 ): Promise<ImageSaveResult> {
   const imageId = typeof args.image_id === "string" ? args.image_id : ""
   if (!imageId) throw new Error("No image id was provided, so there is nothing to save.")
+  return commitStaged(imageId, ctx, false)
+}
 
+export async function executeCursorArtifactSave(
+  args: { artifact_id?: unknown }, ctx: ImageSaveToolContext,
+): Promise<ImageSaveResult> {
+  if (!ctx.sessionID || typeof ctx.ask !== "function" || typeof args.artifact_id !== "string") {
+    throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} A native artifact needs a host session and permission check.`)
+  }
+  return commitStaged(args.artifact_id, ctx, true)
+}
+
+async function commitStaged(imageId: string, ctx: ImageSaveToolContext, artifact: boolean): Promise<ImageSaveResult> {
   // Expired, already committed, never existed, or staged for another session.
   // Identical response for all: nothing here should confirm whether an id was
   // ever valid, and a caller of the wrong session must not burn the handle.
-  const missing = () => new Error("No pending Cursor image matches that id. It may have already been saved or expired.")
+  const missing = () => new Error(`No pending Cursor ${artifact ? "artifact" : "image"} matches that id. It may have already been saved or expired.`)
   const staged = peekPendingCursorImage(imageId)
+  if (Boolean(staged?.artifact) !== artifact) throw missing()
   if (staged?.sessionId && staged.sessionId !== ctx.sessionID) throw missing()
   const image = takePendingCursorImage(imageId)
   if (!image) throw missing()
@@ -203,11 +214,15 @@ function holdsBytes(target: string, data: Uint8Array): boolean {
  * file another writer put at the name.
  */
 async function commitCursorImage(image: PendingCursorImage, ctx: ImageSaveToolContext): Promise<ImageSaveResult> {
+  assertStillRequested(image, ctx)
   const workspace = ctx.worktree || ctx.directory
   const allowedRoots = [image.projectDir, workspace].filter((root): root is string => !!root)
   // Staging retains a mutable view, so the dispatch digest is not proof of these bytes.
   const hash = imageContentHash(image.data)
-  for (let attempt = 0; attempt <= MAX_DISTINCT_IMAGE_NAMES; attempt++) {
+  // Cursor's upload path is fixed before the write. A renamed document would
+  // direct its next read to someone else's file. A generated asset can be renamed.
+  const attempts = image.artifact === "document" ? 0 : MAX_DISTINCT_IMAGE_NAMES
+  for (let attempt = 0; attempt <= attempts; attempt++) {
     const candidate = distinctImageName(image.path, hash, attempt)
     if (reservedByOtherImage(candidate, image.data, image.id)) continue
     const saved = await saveAtCandidate(image, ctx, candidate, allowedRoots, workspace)
@@ -221,7 +236,12 @@ async function commitCursorImage(image: PendingCursorImage, ctx: ImageSaveToolCo
     })
     return saved.result
   }
-  throw new Error(`No free name for the image beside ${image.path}; nothing was overwritten.`)
+  throw new Error(`No free name for the ${image.artifact ?? "image"} beside ${image.path}; nothing was overwritten.`)
+}
+
+function assertStillRequested(image: PendingCursorImage, ctx: ImageSaveToolContext) {
+  ctx.signal?.throwIfAborted()
+  if (image.artifact && image.receiptReleased) throw new Error("Cursor withdrew this artifact write.")
 }
 
 async function saveAtCandidate(
@@ -238,7 +258,11 @@ async function saveAtCandidate(
   const contained = resolveContainedImagePath(candidate, allowedRoots)
   if ("error" in contained) {
     trace(`image save: refused path=${JSON.stringify(candidate)} reason=${contained.error}`)
-    throw new Error(`Refusing to save the generated image: ${contained.error}.`)
+    throw new Error(`Refusing to save the ${image.artifact ?? "generated image"}: ${contained.error}.`)
+  }
+  if ((image.artifact || image.inputPath) && (!image.projectDir || contained.path !== path.join(realRoot(image.projectDir),
+    image.artifact === "document" ? "uploads" : "assets", path.basename(candidate)))) {
+    throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} Unexpected resolved artifact path.`)
   }
 
   // Mirror what OpenCode's own `write` tool does, in the same order: an
@@ -259,6 +283,7 @@ async function saveAtCandidate(
           always: [glob],
           metadata: { filepath: contained.path, parentDir },
         })
+        assertStillRequested(image, ctx)
       }
       await ctx.ask({
         permission: "edit",
@@ -268,10 +293,12 @@ async function saveAtCandidate(
           filepath: contained.path,
           mime: image.mime,
           bytes: image.data.length,
-          source: "cursor-generate-image",
+          source: image.inputPath ? "cursor-image-path" : image.artifact === "document" ? "cursor-upload-pdf"
+            : image.artifact === "video" ? "cursor-generate-video" : "cursor-generate-image",
         },
       })
     } catch (error) {
+      assertStillRequested(image, ctx)
       const reason = errorMessage(error)
       trace(`image save: permission refused path=${JSON.stringify(contained.path)} reason=${reason}`)
       throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} ${reason}`)
@@ -289,9 +316,10 @@ async function saveAtCandidate(
 
   // Permission may wait on the user. Re-resolve afterward so a directory
   // replaced during that wait cannot redirect the authorized write.
+  assertStillRequested(image, ctx)
   const current = resolveContainedImagePath(candidate, allowedRoots)
   if ("error" in current || current.path !== contained.path) {
-    throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} The image target changed while permission was pending.`)
+    throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} The ${image.artifact ?? "image"} target changed while permission was pending.`)
   }
 
   // Cursor writes generated images into an `assets/` subdirectory that will not
@@ -304,7 +332,7 @@ async function saveAtCandidate(
     const reason = errorMessage(error)
     trace(`image save: write failed path=${JSON.stringify(contained.path)} reason=${reason}`)
     return new Error(
-      `Could not save the generated image to ${contained.path}: ${reason}. `
+      `Could not save the ${image.artifact ?? "generated image"} to ${contained.path}: ${reason}. `
       + `Check that ${directory} is a writable directory.`,
     )
   }
@@ -318,7 +346,7 @@ async function saveAtCandidate(
     fd = fs.openSync(
       contained.path,
       fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
-      0o666,
+      image.inputPath || image.artifact ? 0o600 : 0o666,
     )
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw failure(error)
@@ -365,8 +393,8 @@ function savedResult(editPattern: string, savedPath: string, image: PendingCurso
   // held-Run contract intact; the file is on disk and Cursor holds the image
   // server-side already.
   return {
-    title: editPattern,
-    output: `Saved image to ${savedPath} (${image.data.length} bytes).`,
+    title: image.artifact || image.inputPath ? savedPath : editPattern,
+    output: `Saved ${image.artifact ?? "image"} to ${savedPath} (${image.data.length} bytes).`,
     bytes: image.data.length,
   }
 }

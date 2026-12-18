@@ -40,7 +40,7 @@ const BACKOFF_MAX_MS = 15 * 60_000
 /** Remember at most this many in-process session renewals. */
 const MAX_SESSION_SUCCESSORS = 32
 
-const SIGN_IN_AGAIN = "sign in to Cursor again"
+const SIGN_IN_AGAIN = "sign in to Grok Build again"
 
 // ── Token timing ──
 
@@ -225,8 +225,8 @@ export async function renewSessionIfDue(
       } else {
         state.terminal = {
           message: result.kind === "policy"
-            ? `Cursor sign-in policy blocks this login (sign_in_policy_violation); ${SIGN_IN_AGAIN} with an allowed account`
-            : `Cursor ended this login session; ${SIGN_IN_AGAIN}`,
+            ? `Grok Build sign-in policy blocks this login (sign_in_policy_violation); ${SIGN_IN_AGAIN} with an allowed account`
+            : `Grok Build ended this login session; ${SIGN_IN_AGAIN}`,
           code: result.kind === "policy" ? "sign_in_policy_violation" : "session_logout",
           ...(result.status !== undefined ? { statusCode: result.status } : {}),
         }
@@ -250,7 +250,7 @@ export async function renewSessionIfDue(
   if (state.terminal) throw terminalError(state.terminal)
   if (!isUsable(base.accessToken, Date.now())) {
     throw new CursorAuthError(
-      `Cursor login expired and could not be renewed (${sanitizeHostTerminalMessage(state.lastFailure ?? "no renewal attempt allowed yet")}); ${SIGN_IN_AGAIN}`,
+      `Grok Build login expired and could not be renewed (${sanitizeHostTerminalMessage(state.lastFailure ?? "no renewal attempt allowed yet")}); ${SIGN_IN_AGAIN}`,
       { code: "session_expired" },
     )
   }
@@ -281,7 +281,7 @@ export async function resolveApiKeyToken(
   options: { baseUrl?: string; seed?: string; force?: boolean } = {},
 ): Promise<ApiKeyToken> {
   if (!isExchangeableApiKey(apiKey)) {
-    throw new CursorAuthError("Cursor API key must start with crsr_ or grok_")
+    throw new CursorAuthError("Grok Build API key must start with crsr_ or grok_")
   }
   const baseUrl = options.baseUrl ?? API_BASE
   const state = stateFor(apiKeyStates, `${baseUrl}\0${apiKey}`) as RenewalState & { token?: string }
@@ -319,8 +319,8 @@ export async function resolveApiKeyToken(
           const status = error instanceof AuthExchangeError ? error.status : undefined
           state.terminal = {
             message: kind === "policy"
-              ? "Cursor sign-in policy blocks this API key (sign_in_policy_violation); use an allowed account"
-              : `Cursor rejected the API key${status ? ` (HTTP ${status})` : ""}; create a new key and sign in with it`,
+              ? "Grok Build sign-in policy blocks this API key (sign_in_policy_violation); use an allowed account"
+              : `Grok Build rejected the API key${status ? ` (HTTP ${status})` : ""}; create a new key and sign in with it`,
             code: kind === "policy" ? "sign_in_policy_violation" : "api_key_rejected",
             ...(status ? { statusCode: status } : {}),
           }
@@ -337,7 +337,7 @@ export async function resolveApiKeyToken(
   if (state.token && isUsable(state.token, Date.now())) return result(state.token)
   if (state.terminal) throw terminalError(state.terminal)
   throw new CursorServerError(
-    `Cursor API key exchange failed (${sanitizeHostTerminalMessage(state.lastFailure ?? "waiting before the next attempt")}); it is retried automatically`,
+    `Grok Build API key exchange failed (${sanitizeHostTerminalMessage(state.lastFailure ?? "waiting before the next attempt")}); it is retried automatically`,
     { transient: true, replaySafe: true },
   )
 }
@@ -374,12 +374,12 @@ export async function resolveBearerToken(input: {
       ? (await resolveApiKeyToken(input.apiKey, { baseUrl: input.baseUrl, force: input.forceRefresh })).accessToken
       : input.apiKey
   } else {
-    throw new CursorAuthError("Cursor provider: no access token or API key provided")
+    throw new CursorAuthError("Grok Build provider: no access token or API key provided")
   }
-  if (!token) throw new CursorAuthError(`Cursor provider: no access token available; ${SIGN_IN_AGAIN}`)
+  if (!token) throw new CursorAuthError(`Grok Build provider: no access token available; ${SIGN_IN_AGAIN}`)
   if (isExchangeableApiKey(token)) {
     // A raw key is never a valid Bearer token; Cursor answers 401.
-    throw new CursorAuthError("Cursor provider: a raw API key was supplied as an access token; pass it as apiKey")
+    throw new CursorAuthError("Grok Build provider: a raw API key was supplied as an access token; pass it as apiKey")
   }
   return token
 }

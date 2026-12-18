@@ -31,7 +31,7 @@ def wait_for(check, seconds, message, *, interval):
     raise Failure(message)
 
 
-def configured_environment(scripts, root, tree, major):
+def configured_environment(scripts, root, tree):
     home = root / "home"
     home.mkdir()
     env = {
@@ -43,8 +43,7 @@ def configured_environment(scripts, root, tree, major):
     }
     subprocess.run(["bash", str(scripts / "configure-opencode.sh")], env=env,
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-    env_name = "env-opencode1" if major == 1 else "env"
-    for line in (root / env_name).read_text(encoding="utf-8").splitlines():
+    for line in (root / "env").read_text(encoding="utf-8").splitlines():
         name, value = line.removeprefix("export ").split("=", 1)
         env[name] = shlex.split(value)[0]
     return env
@@ -84,7 +83,4 @@ class LocalServer:
         return re.search(r"server listening on http://127\.0\.0\.1:(\d+)", output)
 
     def messages(self, session):
-        path = f"/session/{session}/message"
-        if self.major == 2:
-            return self.request("GET", "/api" + path + "?order=asc&limit=200")["data"]
-        return self.request("GET", path)
+        return self.request("GET", f"/api/session/{session}/message?order=asc&limit=200")["data"]

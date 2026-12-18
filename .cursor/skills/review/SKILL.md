@@ -191,7 +191,7 @@ the diagnostic `unresolved`, leave a completion pass false and the outcome
 not establish the cause of an earlier run without its execution evidence.
 
 Match each public finding's affected consumers and evidence to the actual
-experiment. A shared rule id does not prove both majors fail. State synthetic
+experiment. A shared rule id does not prove every consumer fails. State synthetic
 metadata provenance in the public finding; do not imply it was observed in a
 live catalog.
 
@@ -497,7 +497,7 @@ For a diff that touches background shells, the check prints `LIVE_SHELL_DIFF`
 and runs the live shell scenario without a flag once the same trust variables
 are set. `LIVE_SHELL=skipped` after a `LIVE_SHELL_DIFF` path means it is still
 needed. Pass `--live-shell` to run it for any other diff. Record completion delivery across
-restart, for parallel jobs, and during compaction on both majors, and native
+restart, for parallel jobs, and during compaction, and native
 job visibility, Stop, and the hard deadline on OpenCode 2.x. See
 [the native shell lifecycle scenario](../../../docs/review-harness.md#native-shell-lifecycle).
 

@@ -46,7 +46,7 @@ Pricing: map any new Cursor display name in `scripts/generate-cursor-pricing.ts`
 
 Regenerate until `bun run generate:pricing` exits 0 and the offline pricing tests pass. Commit this mapping with commit 1, before the version bump (`publish.yml` requires the mapping on main before the version commit).
 
-Live test: `bash scripts/live-test.sh` runs the pong smoke test against the built plugin with the latest OpenCode, for both majors. `--narration` is the only flag; do not pass `--live` (this script ignores it; `--live` belongs to `scripts/isolated-check.sh`). Require `PLUGIN_INIT_COUNT=1`, a passing `LIVE_TEST`, and per-call token stats by category plus a total.
+Live test: `bash scripts/live-test.sh` runs the pong smoke test against the built plugin with the latest OpenCode 2.x. `--narration` is the only flag; do not pass `--live` (this script ignores it; `--live` belongs to `scripts/isolated-check.sh`). Require `PLUGIN_INIT_COUNT=1`, a passing `LIVE_TEST`, and per-call token stats by category plus a total.
 
 Push commit 1 to `main` and wait until CI on that commit is green before commit 2. If CI fails, fix with another pre-release commit and wait again. Do not bump the version until that CI is green.
 

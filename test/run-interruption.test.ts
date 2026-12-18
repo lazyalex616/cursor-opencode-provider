@@ -511,7 +511,7 @@ describe("interrupted Cursor Run handling", () => {
         controller: controller([]),
         retryPolicy: { maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 1 },
         recover: async () => { opens++; throw offline() },
-      })).rejects.toThrow("Cursor Run failed after 3 attempts")
+      })).rejects.toThrow("Grok Build Run failed after 3 attempts")
       expect(opens).toBe(2)
     } finally {
       setOfflineClockForTests(undefined)
@@ -527,7 +527,7 @@ describe("interrupted Cursor Run handling", () => {
         controller: controller([]),
         retryPolicy: { baseDelayMs: 1, maxDelayMs: 1 },
         recover: async () => { opens++; throw offline() },
-      })).rejects.toThrow("Cursor stayed unreachable")
+      })).rejects.toThrow("Grok Build stayed unreachable")
       expect(opens).toBe(2)
     } finally {
       setOfflineClockForTests(undefined)

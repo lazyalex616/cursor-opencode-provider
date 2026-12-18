@@ -6,7 +6,6 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { APICallError } from "@ai-sdk/provider"
 import plugin from "../src/plugin-opencode2.js"
-import { CursorPlugin } from "../src/plugin.js"
 import { sessionActivity } from "../src/activity.js"
 import { notifyHostInterrupt, onHostInterrupt } from "../src/host-interrupt.js"
 import { hydrateConversationState, persistConversationState } from "../src/protocol/conversation-state.js"
@@ -46,7 +45,7 @@ import { createManagedTerminal } from "../src/terminal-runner.js"
 import { listenForHostSteers, matchEarlySteers, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
 import { nativeShellView, registerNativeBackgroundedShell, resetNativeShellViews } from "../src/shell-native.js"
 import { toolResultFailure } from "../src/opencode2/tool-results.js"
-import { stageCursorImage } from "../src/image-staging.js"
+import { discardPendingCursorImage, stageCursorImage } from "../src/image-staging.js"
 import { hostPlansDir, opencode2PlanDir, setHostCacheDirOverride, setNativePlansDir } from "../src/context/paths.js"
 import { hostSkillFiles, resetHostSkillFilesForTests } from "../src/context/skills.js"
 import { readCache, writeCache } from "../src/models.js"
@@ -659,7 +658,7 @@ describe("opencode2 integration", () => {
     const { draft, refs, methods } = fakeIntegrationDraft()
     applyCursorIntegration(draft)
 
-    expect(refs.get("cursor")?.name).toBe("Cursor")
+    expect(refs.get("cursor")?.name).toBe("Grok Build")
     const types = methods.map((m) => m.method.type)
     expect(types).toContain("oauth")
     expect(types).toContain("key")
@@ -840,7 +839,7 @@ describe("opencode2 plugin shape", () => {
   test("default export is a 2.0 plugin definition", () => {
     expect(plugin.id).toBe("cursor.provider")
     expect(typeof plugin.setup).toBe("function")
-    expect(plugin.server).toBe(CursorPlugin)
+    expect(Object.keys(plugin).sort()).toEqual(["id", "setup"])
   })
 })
 
@@ -886,6 +885,7 @@ function fakeContext(events: readonly unknown[] = []) {
     app: { name: "opencode", version: "2.0", channel: "latest" },
     location: { directory: "/workspace" },
     options: {},
+    command: transformDomain("command"),
     aisdk: hookDomain("aisdk"),
     event: {
       subscribe: () => events.length
@@ -1187,6 +1187,8 @@ describe("opencode2 setup", () => {
     expect(registered).toContain("session.title")
     expect(registered).toContain("shell.create.before")
     expect(registered).toContain("websearch.transform")
+    // Native media and its commands are on by default.
+    expect(registered).toContain("command.transform")
     expect(registered).not.toContain("mcp.transform")
     expect(typeof cleanup).toBe("function")
 
@@ -1196,9 +1198,92 @@ describe("opencode2 setup", () => {
       options?: { codemode?: boolean }
     }> = []
     transforms.get("tool")!({ add: (tool: { name: string; output?: unknown; options?: { codemode?: boolean } }) => tools.push(tool) })
-    expect(tools.map((tool) => tool.name)).toEqual(["cursor_image_save"])
-    expect(tools[0]?.options?.codemode).toBe(false)
-    expect(tools[0]?.output).toBeDefined()
+    // cursor_image_path needs the host's session context and permission.assert, which this fake lacks.
+    expect(tools.map((tool) => tool.name)).toEqual(["cursor_image_save", "cursor_artifact_save"])
+    for (const tool of tools) {
+      expect(tool.options?.codemode).toBe(false)
+      expect(tool.output).toBeDefined()
+    }
+    const commands: string[] = []
+    transforms.get("command")!({ add: (c: { name: string }) => { commands.push(c.name) } })
+    expect(commands).toEqual(["cursor-imagine", "cursor-imagine-video"])
+    await cleanup()
+  })
+
+  test("nativeMedia: false registers no media tool or command", async () => {
+    const { ctx, registered, transforms } = fakeContext()
+    ctx.options = { nativeMedia: false }
+    const cleanup = await setupPlugin(ctx)
+    expect(registered).not.toContain("command.transform")
+    const tools: string[] = []
+    transforms.get("tool")!({ add: (tool: { name: string }) => tools.push(tool.name) })
+    expect(tools).toEqual(["cursor_image_save"])
+    await cleanup()
+  })
+
+  test("mediaCommands: false keeps the media tools and drops only the commands", async () => {
+    const { ctx, registered, transforms } = fakeContext()
+    ctx.options = { mediaCommands: false }
+    ctx.session.context = async () => []
+    ctx.permission = { assert: async () => {} }
+    const cleanup = await setupPlugin(ctx)
+    expect(registered).not.toContain("command.transform")
+    const tools: string[] = []
+    transforms.get("tool")!({ add: (tool: { name: string }) => tools.push(tool.name) })
+    expect(tools).toEqual(["cursor_image_save", "cursor_image_path", "cursor_artifact_save"])
+    await cleanup()
+  })
+
+  test("default native media leaves other providers' requests and attachments alone", async () => {
+    const { ctx, hooks, transforms } = fakeContext()
+    const cleanup = await setupPlugin(ctx)
+    const tools: Record<string, any> = { read: { description: "Read", input: { type: "object", properties: { path: {} } } } }
+    transforms.get("tool")!({ add: (tool: any) => { tools[tool.name] = tool } })
+    const pdf = { type: "media", media: { mediaType: "application/pdf" } }
+    const video = { type: "media", media: { mediaType: "video/mp4" } }
+    const messages = [{ id: "u1", role: "user", content: [{ type: "text", text: "Read these." }, pdf, video] }]
+    const event: any = { sessionID: "foreign-default", agent: "build", model: { providerID: "other", id: "gemini-4-neon" },
+      messages, tools: { ...tools }, options: {} }
+    await hooks.get("session.context")!(event)
+    expect(Object.keys(event.tools)).toEqual(["read"])
+    expect(event.tools.read).toBe(tools.read)
+    expect(event.messages[0].content).toEqual([{ type: "text", text: "Read these." }, pdf, video])
+    expect(event.options).toEqual({})
+    await cleanup()
+  })
+
+  test("opted-in native commands queue the original prompt and keep the private saver off foreign turns", async () => {
+    const { ctx, transforms, hooks, disposed } = fakeContext()
+    const calls: any[] = []
+    const model = { providerID: "cursor", id: "gpt-6.3-astra-1m" }
+    ctx.options = { nativeMedia: { pdfModels: ["gpt-6.3-astra"], generatedVideo: true }, mediaCommands: true }
+    ctx.session.get = async () => ({ id: "media", location: ctx.location, agent: "build", model })
+    ctx.session.prompt = async (input: unknown) => { calls.push(input) }
+    const cleanup = await setupPlugin(ctx)
+    const commands = new Map<string, (input: unknown) => Promise<void>>()
+    transforms.get("command")!({ add: (c: any) => { commands.set(c.name, c.execute) } })
+    expect([...commands.keys()]).toEqual(["cursor-imagine", "cursor-imagine-video"])
+    const files = [{ uri: "data:image/png;base64,iVBORw0KGgo=" }]
+    const input = { sessionID: "media", prompt: { text: "lake", files }, delivery: "steer" }
+    await commands.get("cursor-imagine-video")!(input)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ sessionID: "media", delivery: "queue", files, metadata: { cursorNativeGeneration: "video" } })
+    expect(calls[0].text).toStartWith("lake\n\n")
+    expect(calls[0].text).toContain("GenerateVideo")
+    expect(calls[0].text).toContain("CallDynamicTool")
+    model.providerID = "other"
+    await expect(commands.get("cursor-imagine")!(input)).rejects.toThrow("writable Grok Build")
+    expect(calls).toHaveLength(1)
+    const tools: Record<string, any> = {}
+    transforms.get("tool")!({ add: (tool: any) => { tools[tool.name] = tool } })
+    expect(tools.cursor_artifact_save.options).toEqual({ codemode: false, permission: "edit" })
+    const event = { sessionID: "foreign", agent: "build", model, messages: [], tools, options: {} }
+    await hooks.get("session.context")!(event)
+    expect(event.tools.cursor_artifact_save).toBeUndefined()
+    expect(event.tools.cursor_image_save).toBeUndefined()
+    expect(event.options).toEqual({})
+    await cleanup()
+    expect(disposed).toContain("command.transform")
   })
 
   test("registers cursor_image_save and leaves web search to the host tool", async () => {
@@ -1211,8 +1296,7 @@ describe("opencode2 setup", () => {
         ? { id: "websearch", name: "websearch", description: "", input: {}, execute: async () => ({}) }
         : undefined,
     })
-    expect(tools.map((t) => t.name)).toEqual(["cursor_image_save"])
-    expect(tools[0]?.options).toEqual({ codemode: false, permission: "edit" })
+    expect(tools.find((t) => t.name === "cursor_image_save")?.options).toEqual({ codemode: false, permission: "edit" })
     expect(tools.map((t) => t.name)).not.toContain("custom_websearch")
   })
 
@@ -1260,8 +1344,8 @@ describe("opencode2 setup", () => {
         context: { sessionID: string },
       ) => Promise<{ output: { bytes: number }; content: string }>
     } | undefined
-    transforms.get("tool")!({ add: (tool: typeof registered) => {
-      registered = tool
+    transforms.get("tool")!({ add: (tool: typeof registered & { name: string }) => {
+      if (tool.name === "cursor_image_save") registered = tool
     } })
     const workspace = mkdtempSync(join(tmpdir(), "oc2-img-ws-"))
     const projectDir = mkdtempSync(join(tmpdir(), "oc2-img-proj-"))
@@ -1295,7 +1379,7 @@ describe("opencode2 setup", () => {
       let execute!: (input: { image_id: string }, context: {
         sessionID: string; agent: string; messageID: string; id: string;
       }) => Promise<unknown>
-      transforms.get("tool")!({ add: (tool: { execute: typeof execute }) => { execute = tool.execute } })
+      transforms.get("tool")!({ add: (tool: { name: string; execute: typeof execute }) => { if (tool.name === "cursor_image_save") execute = tool.execute } })
       const workspace = mkdtempSync(join(tmpdir(), "oc2-img-deny-"))
       sessionLocations.set("ses_img_deny", workspace)
       const refusal = new Error(outcome)
@@ -1320,6 +1404,8 @@ describe("opencode2 setup", () => {
           agent: "plan", action: "edit", resources: ["assets/denied.png"],
         })
       } finally {
+        // A refused save keeps its staged bytes for a retry; do not leak them into later files.
+        discardPendingCursorImage(image_id)
         rmSync(workspace, { recursive: true, force: true })
       }
     },
@@ -1334,7 +1420,7 @@ describe("opencode2 setup", () => {
         permission: string; patterns: string[]; always: string[]; metadata: Record<string, unknown>
       }) => Promise<void>
     }) => Promise<{ output: { path: string } }>
-    transforms.get("tool")!({ add: (tool: { execute: typeof execute }) => { execute = tool.execute } })
+    transforms.get("tool")!({ add: (tool: { name: string; execute: typeof execute }) => { if (tool.name === "cursor_image_save") execute = tool.execute } })
     const workspace = mkdtempSync(join(tmpdir(), "oc2-img-ask-ws-"))
     const projectDir = mkdtempSync(join(tmpdir(), "oc2-img-ask-proj-"))
     sessionLocations.set("ses_img_ask", workspace)
@@ -1362,7 +1448,7 @@ describe("opencode2 setup", () => {
     let execute!: (input: { image_id: string }, context: {
       sessionID: string; agent: string; messageID: string; id: string;
     }) => Promise<unknown>
-    transforms.get("tool")!({ add: (tool: { execute: typeof execute }) => { execute = tool.execute } })
+    transforms.get("tool")!({ add: (tool: { name: string; execute: typeof execute }) => { if (tool.name === "cursor_image_save") execute = tool.execute } })
     const workspace = mkdtempSync(join(tmpdir(), "oc2-img-staging-failure-"))
     sessionLocations.set("ses_missing_image", workspace)
     let assertions = 0
@@ -2976,16 +3062,22 @@ describe("opencode2 setup", () => {
     expect(queueHostAgentModeSwitch({ sessionID: "s-reload", targetModeID: "agent" })).toBe(false)
   })
 
+  const windows = process.platform === "win32"
+
   test("shell create.before preserves the approved command and selected shell grammar", async () => {
     const { ctx, hooks } = fakeContext()
     await setupPlugin(ctx)
     const executionID = "cursor_shell_env"
+    const cwd = windows ? "C:\\work\\project" : "/tmp"
+    const shell = windows ? "pwsh.exe" : "/bin/bash"
+    // Exercise the fallback spawn adapter on POSIX and the host's own background flag on Windows.
     registerCursorShellCall(executionID, {
+      native_opencode2: windows,
       background_shell_spawn: true,
       command: "echo hello",
-      working_directory: "/tmp",
+      working_directory: cwd,
     })
-    const input = { command: "echo hello" }
+    const input = { command: "echo hello", ...(windows ? { background: true } : {}) }
     await hooks.get("tool.execute.before")!({
       tool: "shell",
       sessionID: "session",
@@ -2994,15 +3086,22 @@ describe("opencode2 setup", () => {
       id: executionID,
       input,
     })
-    const event = { command: "echo hello", cwd: "/tmp", timeout: 0, shell: "/bin/bash", env: {} as Record<string, string | undefined> }
+    const event = { command: input.command, cwd, timeout: 0, shell, env: { PRESERVED: "yes" } }
     await hooks.get("shell.create.before")!(event)
     expect(event.command).toBe("echo hello")
-    expect(event.shell.endsWith("/bash")).toBe(true)
-    expect(event.shell).not.toBe("/bin/bash")
-    // The payload shell and its options ride as wrapper arguments, never in the environment.
-    expect(readFileSync(event.shell, "utf8")).toContain("'/bin/bash' \"$@\"")
-    expect(readFileSync(event.shell, "utf8")).not.toContain("CURSOR_SHELL_EXECUTABLE")
-    expect(event.env).toEqual({})
+    expect(event.env).toEqual({ PRESERVED: "yes" })
+    if (windows) {
+      expect(input).toEqual({ command: "echo hello", background: true })
+      expect(event).toMatchObject({ shell, cwd, timeout: 0 })
+      expect(cursorShellEnvForCall(executionID)).toBeUndefined()
+    } else {
+      expect(event.shell.endsWith("/bash")).toBe(true)
+      expect(event.shell).not.toBe(shell)
+      // The payload shell and its options ride as wrapper arguments, never in the environment.
+      const adapter = readFileSync(event.shell, "utf8")
+      expect(adapter).toContain("'/bin/bash' \"$@\"")
+      expect(adapter).not.toContain("CURSOR_SHELL_EXECUTABLE")
+    }
   })
 
   test("a shell whose command a later hook rewrote does not hold back identical shells", async () => {
@@ -3240,52 +3339,96 @@ describe("opencode2 setup", () => {
     expect(consumeCursorShellResult(executionID, '{"error":{"type":"permission.rejected","message":"Permission denied: shell"},"content":[]}').error).toBe("Permission denied: shell")
   })
 
+  // Windows cannot create a POSIX supervisor. Reproduce only the unclaimed files
+  // that releaseUnstartedTerminal owns, without installing or running a launcher.
+  function reservationFiles(root: string, shellId: number) {
+    const job = crypto.randomUUID()
+    const jobs = join(root, "terminals", ".jobs")
+    const directory = join(jobs, job)
+    const file = join(root, "terminals", `${shellId}.txt`)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(file, "", { flag: "wx" })
+    writeFileSync(join(directory, "owner.json"), JSON.stringify({ shellId, file, workspace: root }))
+    writeFileSync(join(jobs, `${shellId}.json`), JSON.stringify({ shellId, job }), { flag: "wx" })
+    return { shellId, directory, file }
+  }
+
+  function reserveShell(root: string, callID: string, shellId: number) {
+    const policy = { command: "true", workingDirectory: root, timeoutMs: 0, timeoutBehavior: 0, backgroundSpawn: true }
+    const terminal = windows ? reservationFiles(root, shellId) : createManagedTerminal(policy, root)
+    registerCursorShellCall(callID, {
+      background_shell_spawn: true, command: policy.command, working_directory: root,
+      managed_job_directory: terminal.directory,
+      ...("command" in terminal ? { managed_command: terminal.command } : {}),
+    })
+    return { ...terminal, index: join(root, "terminals", ".jobs", `${terminal.shellId}.json`) }
+  }
+
+  function expectReservation(terminal: ReturnType<typeof reserveShell>, present: boolean) {
+    for (const path of [terminal.file, terminal.directory, terminal.index]) expect(existsSync(path), path).toBe(present)
+  }
+
+  const setupAt = async (bus: ReturnType<typeof fakeEventBus>, directory = "/workspace", implementation = plugin) => {
+    const fake = fakeContext()
+    fake.ctx.location = { directory }
+    fake.ctx.event.subscribe = bus.subscribe
+    return { ...fake, cleanup: await setupPlugin(fake.ctx, implementation) }
+  }
+
+  const permissionAsked = (sessionID: string, id: string, callID: string) => ({
+    type: "permission.asked", data: { id, sessionID, source: { type: "tool", id: callID, messageID: "m" } },
+  })
+
   test.each(["reject", "failed", "deleted", "disconnected"])("releases unstarted reservations on %s without execute.after or a next turn", async kind => {
     const root = mkdtempSync(join(tmpdir(), "cursor-rejected-tool-"))
-    const callID = "cursor_reject_cleanup_1"
-    const terminal = createManagedTerminal({ command: "true", workingDirectory: root, timeoutMs: 0, timeoutBehavior: 0, backgroundSpawn: true }, root)
-    registerCursorShellCall(callID, { background_shell_spawn: true, command: "true", working_directory: root, managed_command: terminal.command, managed_job_directory: terminal.directory })
-    const asked = { type: "permission.asked", data: { id: "per_cleanup", sessionID: "s-cleanup", source: { type: "tool", id: callID, messageID: "m" } } }
-    const end = kind === "reject" ? { type: "permission.replied", data: { requestID: "per_cleanup", sessionID: "s-cleanup", reply: "reject" } }
-      : kind === "failed" ? { type: "session.tool.failed", data: { id: callID, sessionID: "s-cleanup", error: { type: "aborted", message: "Interrupted" } } }
-      : { type: "session.deleted", data: { sessionID: "s-cleanup" } }
     try {
-      const { ctx } = fakeContext(kind === "disconnected" ? [asked] : [asked, end])
-      await setupPlugin(ctx)
-      for (let i = 0; i < 50 && existsSync(terminal.file); i++) await Bun.sleep(1)
-      expect(existsSync(terminal.file)).toBe(false)
-      expect(existsSync(terminal.directory)).toBe(false)
-      expect(existsSync(join(root, "terminals", ".jobs", `${terminal.shellId}.json`))).toBe(false)
+      const callID = `cursor_cleanup_${kind}`
+      const sessionID = `s-cleanup-${kind}`
+      const terminal = reserveShell(root, callID, 1234)
+      const asked = permissionAsked(sessionID, "per_cleanup", callID)
+      expectReservation(terminal, true)
+      if (kind === "disconnected") {
+        await setupPlugin(fakeContext([asked]).ctx)
+        await until(() => !existsSync(terminal.file))
+      } else {
+        // Ending the stream would release every pending ask and mask a missing event handler.
+        const bus = fakeEventBus()
+        await setupAt(bus)
+        await bus.publish(asked)
+        expectReservation(terminal, true)
+        await bus.publish(kind === "reject"
+          ? { type: "permission.replied", data: { requestID: asked.data.id, sessionID, reply: "reject" } }
+          : kind === "failed"
+            ? { type: "session.tool.failed", data: { id: callID, sessionID, error: { type: "aborted", message: "Interrupted" } } }
+            : { type: "session.deleted", data: { sessionID } })
+      }
+      expectReservation(terminal, false)
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   test("a rejected permission also releases the session's other pending shell reservations", async () => {
     const root = mkdtempSync(join(tmpdir(), "cursor-rejected-siblings-"))
-    const first = createManagedTerminal({ command: "true", workingDirectory: root, timeoutMs: 0, timeoutBehavior: 0, backgroundSpawn: true }, root)
-    const second = createManagedTerminal({ command: "true", workingDirectory: root, timeoutMs: 0, timeoutBehavior: 0, backgroundSpawn: true }, root)
-    registerCursorShellCall("cursor_reject_a", { background_shell_spawn: true, command: "true", working_directory: root, managed_command: first.command, managed_job_directory: first.directory })
-    registerCursorShellCall("cursor_reject_b", { background_shell_spawn: true, command: "true", working_directory: root, managed_command: second.command, managed_job_directory: second.directory })
-    const asked = (id: string, callID: string) => ({ type: "permission.asked", data: { id, sessionID: "s-siblings", source: { type: "tool", id: callID, messageID: "m" } } })
     try {
-      const { ctx } = fakeContext([
-        asked("per_a", "cursor_reject_a"),
-        asked("per_b", "cursor_reject_b"),
-        { type: "permission.replied", data: { requestID: "per_a", sessionID: "s-siblings", reply: "reject" } },
-      ])
-      await setupPlugin(ctx)
-      for (let i = 0; i < 50 && (existsSync(first.file) || existsSync(second.file)); i++) await Bun.sleep(1)
-      expect(existsSync(first.file)).toBe(false)
-      expect(existsSync(second.file)).toBe(false)
+      const bus = fakeEventBus()
+      const { cleanup } = await setupAt(bus)
+      const first = reserveShell(root, "cursor_reject_a", 1234)
+      const second = reserveShell(root, "cursor_reject_b", 1235)
+      const other = reserveShell(root, "cursor_other_session", 1236)
+      await bus.publish(permissionAsked("s-siblings", "per_a", "cursor_reject_a"))
+      await bus.publish(permissionAsked("s-siblings", "per_b", "cursor_reject_b"))
+      await bus.publish(permissionAsked("s-other", "per_other", "cursor_other_session"))
+      for (const terminal of [first, second, other]) expectReservation(terminal, true)
+
+      await bus.publish({ type: "permission.replied", data: { requestID: "per_a", sessionID: "s-siblings", reply: "reject" } })
+      expectReservation(first, false)
+      expectReservation(second, false)
+      expectReservation(other, true)
+      await cleanup()
+      expectReservation(other, false)
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   describe("pending shell asks across Locations", () => {
-    const setupAt = async (bus: ReturnType<typeof fakeEventBus>, directory: string, implementation = plugin) => {
-      const fake = fakeContext()
-      fake.ctx.location = { directory }
-      fake.ctx.event.subscribe = bus.subscribe
-      return { ...fake, cleanup: await setupPlugin(fake.ctx, implementation) }
-    }
     const askShell = async (
       bus: ReturnType<typeof fakeEventBus>,
       hooks: Map<string, (input: any) => any>,
@@ -3293,15 +3436,33 @@ describe("opencode2 setup", () => {
       cwd: string,
     ) => {
       const command = `echo ran-${callID}`
+      // A native Windows shell has no disposable adapter. Attach an inert
+      // reservation to observe exactly when the permission observer releases it.
+      const reservation = windows ? reservationFiles(cwd, 1234) : undefined
       registerCursorShellCall(callID, {
-        shell_stream: true, command, working_directory: cwd, timeout_ms: 5_000, timeout_behavior: CURSOR_TIMEOUT_BACKGROUND,
+        native_opencode2: true, shell_stream: true, command, working_directory: cwd,
+        timeout_ms: 5_000, timeout_behavior: CURSOR_TIMEOUT_BACKGROUND, hard_timeout_ms: 10_000,
+        managed_job_directory: reservation?.directory,
       })
-      await hooks.get("tool.execute.before")!({ tool: "shell", sessionID: `ses_${callID}`, agent: "build", messageID: "m", id: callID, input: { command } })
-      const create = { command, cwd, timeout: 0, shell: "/bin/sh", env: {} as Record<string, string | undefined> }
+      const input = { command, timeout: 5_000, workdir: cwd }
+      await hooks.get("tool.execute.before")!({ tool: "shell", sessionID: `ses_${callID}`, agent: "build", messageID: "m", id: callID, input })
+      expect(input).toEqual({ command, timeout: 5_000, workdir: cwd })
+      const shell = windows ? "powershell.exe" : "/bin/sh"
+      const create = { command: input.command, cwd, timeout: input.timeout, shell, env: { PRESERVED: "yes" } }
       await hooks.get("shell.create.before")!(create)
-      expect(create.shell).not.toBe("/bin/sh")
-      await bus.publish({ type: "permission.asked", data: { id: `per_${callID}`, sessionID: `ses_${callID}`, source: { type: "tool", id: callID, messageID: "m" } } })
-      return { command, shell: create.shell, sessionID: `ses_${callID}`, requestID: `per_${callID}` }
+      expect(create).toMatchObject({ command, cwd, timeout: 5_000 })
+      expect(create.env).toEqual({ PRESERVED: "yes" })
+      if (windows) {
+        expect(create.shell).toBe(shell)
+        expect(cursorShellEnvForCall(callID)).toBeUndefined()
+      } else {
+        expect(create.shell).not.toBe(shell)
+        expect(create.shell.endsWith("/sh")).toBe(true)
+      }
+      const resource = reservation?.directory ?? create.shell
+      await bus.publish(permissionAsked(`ses_${callID}`, `per_${callID}`, callID))
+      expect(existsSync(resource)).toBe(true)
+      return { command: create.command, shell: create.shell, resource, sessionID: `ses_${callID}`, requestID: `per_${callID}` }
     }
 
     test("disposing another Location's setup keeps a pending ask's shell, which runs once approved", async () => {
@@ -3313,14 +3474,16 @@ describe("opencode2 setup", () => {
         const ask = await askShell(bus, a.hooks, "cursor_pending_a", cwd)
 
         await b.cleanup()
+        expect(existsSync(ask.resource)).toBe(true)
         await bus.publish({ type: "permission.replied", data: { requestID: ask.requestID, sessionID: ask.sessionID, reply: "once" } })
 
-        expect(existsSync(ask.shell)).toBe(true)
-        const ran = Bun.spawnSync([ask.shell, "-c", ask.command], { cwd })
+        expect(existsSync(ask.resource)).toBe(true)
+        const args = windows ? ["-NoProfile", "-NonInteractive", "-Command"] : ["-c"]
+        const ran = Bun.spawnSync([ask.shell, ...args, ask.command], { cwd, windowsHide: true })
         expect(ran.exitCode).toBe(0)
-        expect(ran.stdout.toString()).toContain("ran-cursor_pending_a")
+        expect(ran.stdout.toString().trim()).toBe("ran-cursor_pending_a")
         await a.hooks.get("tool.execute.after")!({ tool: "shell", id: "cursor_pending_a", status: "completed", input: { command: ask.command }, result: { output: ran.stdout.toString(), metadata: {} } })
-        expect(existsSync(ask.shell)).toBe(false)
+        expect(existsSync(ask.resource)).toBe(false)
       } finally { rmSync(cwd, { recursive: true, force: true }) }
     })
 
@@ -3334,10 +3497,10 @@ describe("opencode2 setup", () => {
         // OpenCode closes the old activation before it loads the replacement.
         await first.cleanup()
         const reloaded = await setupAt(bus, "/project")
-        expect(existsSync(rejected.shell)).toBe(true)
+        expect(existsSync(rejected.resource)).toBe(true)
 
         await bus.publish({ type: "permission.replied", data: { requestID: rejected.requestID, sessionID: rejected.sessionID, reply: "reject" } })
-        expect(existsSync(rejected.shell)).toBe(false)
+        expect(existsSync(rejected.resource)).toBe(false)
         const event: any = { sessionID: rejected.sessionID, agent: "build", model: { providerID: "cursor" }, options: {}, messages: [{ role: "tool", content: [{ type: "tool-result", id: "cursor_reload_rejected", name: "shell", result: { type: "error", value: { error: { type: "aborted", message: "Interrupted" }, content: [] } } }] }] }
         reloaded.sessionLocations.set(rejected.sessionID, "/project")
         await reloaded.hooks.get("session.context")!(event)
@@ -3345,9 +3508,9 @@ describe("opencode2 setup", () => {
 
         const abandoned = await askShell(bus, reloaded.hooks, "cursor_reload_abandoned", cwd)
         await other.cleanup()
-        expect(existsSync(abandoned.shell)).toBe(true)
+        expect(existsSync(abandoned.resource)).toBe(true)
         await reloaded.cleanup()
-        expect(existsSync(abandoned.shell)).toBe(false)
+        expect(existsSync(abandoned.resource)).toBe(false)
       } finally { rmSync(cwd, { recursive: true, force: true }) }
     })
 
@@ -3360,10 +3523,12 @@ describe("opencode2 setup", () => {
         await setupAt(bus, "/project-other")
         const ask = await askShell(bus, first.hooks, "cursor_reload_gap", cwd)
         await first.cleanup()
+        expect(existsSync(ask.resource)).toBe(true)
         await bus.publish({ type: "permission.replied", data: { requestID: ask.requestID, sessionID: ask.sessionID, reply: "reject" } })
+        expect(existsSync(ask.resource)).toBe(false)
         const graph = mkdtempSync(join(cwd, "cursor-module-graph-"))
         cpSync(resolve(import.meta.dir, "../src"), join(graph, "src"), { recursive: true })
-        symlinkSync(resolve(import.meta.dir, "../node_modules"), join(graph, "node_modules"), "dir")
+        symlinkSync(resolve(import.meta.dir, "../node_modules"), join(graph, "node_modules"), windows ? "junction" : "dir")
         const copy: typeof import("../src/plugin-opencode2.js") = await import(pathToFileURL(join(graph, "src/plugin-opencode2.ts")).href)
         expect(copy.default.setup).not.toBe(plugin.setup)
         const replacement = await setupAt(bus, "/project", copy.default)
@@ -3393,7 +3558,7 @@ describe("opencode2 setup", () => {
         const active = await setupAt(bus, "/project")
         const ask = await askShell(bus, active.hooks, "cursor_failed_observer", cwd)
         await active.cleanup()
-        expect(existsSync(ask.shell)).toBe(false)
+        expect(existsSync(ask.resource)).toBe(false)
       } finally { rmSync(cwd, { recursive: true, force: true }) }
     })
   })

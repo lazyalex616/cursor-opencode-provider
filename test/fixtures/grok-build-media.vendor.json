@@ -1,0 +1,29 @@
+{
+  "source": "Grok Build agent host 2.0.21, xai-grok-agent-host.cjs, SHA-256 6fefd9dd7386cd88e5cb817828d9c468e4a610c32fc3992b2d80475b6c558d19",
+  "definitions": [
+    "SelectedContext|1 selected_images #0*|23 selected_videos #21*|25 selected_documents #23*",
+    "SelectedDocument|1 blob_id 12 data_or_blob_id|8 data 12 data_or_blob_id|9 blob_id_with_data #0 data_or_blob_id|2 uuid 9|3 filename 9|4 mime_type 9|7 path 9",
+    "SelectedVideo|1 blob_id 12 data_or_blob_id|8 data 12 data_or_blob_id|9 blob_id_with_data #0 data_or_blob_id|2 uuid 9|3 path 9|4 fps 2?|7 mime_type 9|10 filename 9|12 materialize_to_filesystem 8",
+    "GenerateImageArgs|1 description 9|2 file_path 9?|5 reference_image_paths 9*|6 aspect_ratio 9?",
+    "GenerateImageRequestQuery|1 args #0|2 tool_call_id 9",
+    "ToolCall|28 generate_image_tool_call #21 tool|81 generate_video_tool_call #59 tool",
+    "GenerateVideoKeyframe|1 image_path 9|2 timestamp_seconds 1",
+    "GenerateVideoArgs|1 prompt 9|2 file_path 9?|3 image_path 9?|4 reference_image_paths 9*|5 duration_seconds 13?|6 aspect_ratio 9?|7 resolution 9?|8 last_frame_path 9?|9 keyframes #0*",
+    "GenerateVideoToolCall|1 args #0|2 result #1",
+    "GenerateVideoResult|1 success #0 result|2 error #1 result|1000 uploaded #2 result",
+    "GenerateVideoSuccess|1 file_path 9|2 duration_seconds 13",
+    "GenerateVideoUploaded|2 duration_seconds 13",
+    "GenerateVideoError|1 error 9",
+    "WriteArgs|1 path 9|5 file_bytes 12",
+    "ReadSuccess|5 data 12 output"
+  ],
+  "note": "Selected clauses only. Synthetic protobuf bytes assembled independently with integer tags, wire types, lengths and a little-endian double. The MP4 box fixture is structural, with no playable track. No online traffic.",
+  "imageQuery": "0a1a0a046c616b651205612e706e672a05692e706e67320431363a391205696d672d31",
+  "videoCall": "8a05440a420a046c616b651205612e6d70341a05692e706e672205722e706e672804320431363a393a043732307042057a2e706e674a100a056b2e706e6711000000000000e03f",
+  "completed": "8a050d120b0a090a05612e6d70341004",
+  "error": "8a0508120612040a026e6f",
+  "uploaded": "8a05181216c23e130a0f6e6f742d666f722d646973706c61791004",
+  "pdfWrite": "0a05612e7064662a0f255044462d312e340a2525454f460a",
+  "mp4Shape": "000000106674797069736f6d000000010000000c6d6f6f76303030300000000c6d64617441424344",
+  "videoBlobAndDocumentBlob": "1a0eba01030a0176ca01054a030a0164"
+}

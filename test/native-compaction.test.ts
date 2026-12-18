@@ -432,7 +432,7 @@ describe("native compaction", () => {
       expect(stale.options?.[CURSOR_COMPACTION_HOOK_OPTION]).toBe("failed")
       expect(stale.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("model-resolution")
       await expect(compaction([user("Summarize")], stale.options)).rejects.toMatchObject({
-        message: "Cursor compaction could not resolve the selected model and variant",
+        message: "Grok Build compaction could not resolve the selected model and variant",
         isRetryable: false,
         responseHeaders: { "x-should-retry": "false" },
       })
@@ -458,7 +458,7 @@ describe("native compaction", () => {
       await compact(failed)
       expect(failed.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("summary-run")
       await expect(compaction([user("Summarize")], failed.options)).rejects.toMatchObject({
-        message: "Cursor compaction could not complete its summary Run",
+        message: "Grok Build compaction could not complete its summary Run",
         isRetryable: false,
         responseHeaders: { "x-should-retry": "false" },
       })

@@ -228,6 +228,7 @@ export type ToolOptions = {
 /** Public OpenCode 2 tool context. It deliberately has no permission `ask`. */
 export type ToolExecutionContext = {
   readonly sessionID: string
+  readonly signal: AbortSignal
   readonly agent: string
   readonly messageID: string
   readonly id: string
@@ -353,6 +354,7 @@ export type SessionHooks = {
 /** Fields this plugin reads from `session.get`. */
 export type SessionInfo = {
   readonly id: string
+  readonly agent?: string
   readonly location: { readonly directory: string }
   /** The session's selected model; absent until one is chosen. */
   readonly model?: { readonly providerID: string; readonly id: string; readonly variant?: string }
@@ -372,7 +374,8 @@ export type SessionDomain = {
   readonly get: (input: { sessionID: string }) => Promise<SessionInfo>
   /**
    * The session's current context messages (stored `SessionMessage.Info`).
-   * Read only for their `id`, `type`, `model.providerID`, `tokens` and `error`.
+   * Used for turn metadata. An explicit image path request may also use
+   * user-submitted files in this session before the requesting message.
    */
   readonly context?: (input: { sessionID: string }) => Promise<readonly unknown[]>
   readonly switchAgent?: (input: { sessionID: string; agent: string }) => Promise<void>
@@ -384,7 +387,7 @@ export type SessionDomain = {
     delivery?: "steer" | "queue"
     resume?: boolean
   }) => Promise<unknown>
-  readonly prompt?: (input: { sessionID: string; text: string }) => Promise<unknown>
+  readonly prompt?: (input: { sessionID: string; text: string; delivery?: "queue" | "steer"; metadata?: Record<string, string> }) => Promise<unknown>
 }
 
 // ── Events ──
@@ -473,6 +476,16 @@ export type RpcDomain = {
 }
 
 export type PluginContext = {
+  readonly options?: Readonly<Record<string, unknown>>
+  readonly command?: {
+    readonly transform: Transform<{
+      add(definition: {
+        name: string
+        description: string
+        execute(input: { sessionID: string; prompt: { text: string }; delivery: "queue" | "steer" }): Promise<void>
+      }): void
+    }>
+  }
   readonly aisdk: AISDKDomain
   readonly event: EventDomain
   readonly integration: IntegrationDomain

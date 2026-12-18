@@ -178,7 +178,7 @@ function lanes(planUsage: Json | undefined): UsageLane[] {
     : lane("total", "Total", included, limit > 0 ? limit : undefined, totalPercent)
   const cursor = lane(
     "cursor",
-    "Cursor",
+    "Grok Build",
     num(field(planUsage, "autoSpend", "auto_spend")),
     num(field(planUsage, "autoLimit", "auto_limit")),
     num(field(planUsage, "autoPercentUsed", "auto_percent_used")),
@@ -312,7 +312,7 @@ function summaryLanes(summary: Json): UsageLane[] {
     const limit = num(plan.limit)
     const planLanes = [
       lane("total", "Total", num(plan.used), limit !== undefined && limit > 0 ? limit : undefined, num(plan.totalPercentUsed)),
-      lane("cursor", "Cursor", undefined, undefined, num(plan.autoPercentUsed)),
+      lane("cursor", "Grok Build", undefined, undefined, num(plan.autoPercentUsed)),
       lane("thirdParty", "Third Party", undefined, undefined, num(plan.apiPercentUsed)),
     ].filter((entry): entry is UsageLane => entry !== undefined)
     if (planLanes.length > 0) return planLanes

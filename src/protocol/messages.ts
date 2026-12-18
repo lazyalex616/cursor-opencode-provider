@@ -398,6 +398,7 @@ export function createMessageTypes(): protobuf.Root {
     { id: 1, name: "description", type: "string" },
     { id: 2, name: "file_path", type: "string" },
     { id: 5, name: "reference_image_paths", type: "string", repeated: true },
+    { id: 6, name: "aspect_ratio", type: "string" },
   ])
   // Cursor generates the image server-side and returns it on the display
   // tool_call frame. `image_data` is a base64 string, not bytes.
@@ -419,6 +420,40 @@ export function createMessageTypes(): protobuf.Root {
   addType(root, "GenerateImageRequestQuery", [
     { id: 1, name: "args", type: "GenerateImageToolArgs" },
     { id: 2, name: "tool_call_id", type: "string" },
+  ])
+
+  // Grok Build 2.0.21 agent.v1: GenerateVideo is a display event. Output
+  // bytes arrive in WriteArgs; there is no video interaction to approve.
+  addType(root, "GenerateVideoKeyframe", [
+    { id: 1, name: "image_path", type: "string" },
+    { id: 2, name: "timestamp_seconds", type: "double" },
+  ])
+  addType(root, "GenerateVideoArgs", [
+    { id: 1, name: "prompt", type: "string" },
+    { id: 2, name: "file_path", type: "string" },
+    { id: 3, name: "image_path", type: "string" },
+    { id: 4, name: "reference_image_paths", type: "string", repeated: true },
+    { id: 5, name: "duration_seconds", type: "uint32" },
+    { id: 6, name: "aspect_ratio", type: "string" },
+    { id: 7, name: "resolution", type: "string" },
+    { id: 8, name: "last_frame_path", type: "string" },
+    { id: 9, name: "keyframes", type: "GenerateVideoKeyframe", repeated: true },
+  ])
+  addType(root, "GenerateVideoSuccess", [
+    { id: 1, name: "file_path", type: "string" },
+    { id: 2, name: "duration_seconds", type: "uint32" },
+  ])
+  // Skip uploaded.url (#1): the provider never downloads or logs signed locations.
+  addType(root, "GenerateVideoUploaded", [{ id: 2, name: "duration_seconds", type: "uint32" }])
+  addType(root, "GenerateVideoError", [{ id: 1, name: "error", type: "string" }])
+  addType(root, "GenerateVideoResult", [
+    { id: 1, name: "success", type: "GenerateVideoSuccess" },
+    { id: 2, name: "error", type: "GenerateVideoError" },
+    { id: 1000, name: "uploaded", type: "GenerateVideoUploaded" },
+  ], [{ name: "result", fields: ["success", "error", "uploaded"] }])
+  addType(root, "GenerateVideoToolCall", [
+    { id: 1, name: "args", type: "GenerateVideoArgs" },
+    { id: 2, name: "result", type: "GenerateVideoResult" },
   ])
 
   addType(
@@ -443,6 +478,7 @@ export function createMessageTypes(): protobuf.Root {
       { id: 24, name: "fetch_tool_call", type: "FetchToolCall" },
       { id: 25, name: "switch_mode_tool_call", type: "SwitchModeToolCall" },
       { id: 28, name: "generate_image_tool_call", type: "GenerateImageToolCall" },
+      { id: 81, name: "generate_video_tool_call", type: "GenerateVideoToolCall" },
       { id: 37, name: "web_fetch_tool_call", type: "WebFetchToolCall" },
       { id: 42, name: "await_tool_call", type: "AwaitToolCall" },
       { id: 44, name: "get_mcp_tools_tool_call", type: "GetMcpToolsToolCall" },
@@ -463,6 +499,7 @@ export function createMessageTypes(): protobuf.Root {
         "mcp_tool_call", "create_plan_tool_call", "web_search_tool_call", "task_tool_call",
         "ask_question_tool_call", "fetch_tool_call", "switch_mode_tool_call",
         "generate_image_tool_call", "web_fetch_tool_call", "await_tool_call", "get_mcp_tools_tool_call",
+        "generate_video_tool_call",
         "pi_read_tool_call", "pi_bash_tool_call", "pi_edit_tool_call",
         "pi_write_tool_call", "pi_grep_tool_call", "pi_find_tool_call", "pi_ls_tool_call",
       ],
@@ -1767,8 +1804,32 @@ export function createMessageTypes(): protobuf.Root {
     ],
     [{ name: "data_or_blob_id", fields: ["blob_id", "data", "blob_id_with_data"] }],
   )
+  // The CLI uses the same #1/#8/#9 oneof for all three attachment types.
+  // Only inline bytes are submitted. Upload references and signed URLs stay out.
+  addType(root, "SelectedDocument", [
+    { id: 1, name: "blob_id", type: "bytes" },
+    { id: 8, name: "data", type: "bytes" },
+    { id: 9, name: "blob_id_with_data", type: "SelectedImageBlobIdWithData" },
+    { id: 2, name: "uuid", type: "string" },
+    { id: 3, name: "filename", type: "string" },
+    { id: 4, name: "mime_type", type: "string" },
+    { id: 7, name: "path", type: "string" },
+  ], [{ name: "data_or_blob_id", fields: ["blob_id", "data", "blob_id_with_data"] }])
+  addType(root, "SelectedVideo", [
+    { id: 1, name: "blob_id", type: "bytes" },
+    { id: 8, name: "data", type: "bytes" },
+    { id: 9, name: "blob_id_with_data", type: "SelectedImageBlobIdWithData" },
+    { id: 2, name: "uuid", type: "string" },
+    { id: 3, name: "path", type: "string" },
+    { id: 4, name: "fps", type: "float" },
+    { id: 7, name: "mime_type", type: "string" },
+    { id: 10, name: "filename", type: "string" },
+    { id: 12, name: "materialize_to_filesystem", type: "bool" },
+  ], [{ name: "data_or_blob_id", fields: ["blob_id", "data", "blob_id_with_data"] }])
   addType(root, "SelectedContext", [
     { id: 1, name: "selected_images", type: "SelectedImage", repeated: true },
+    { id: 23, name: "selected_videos", type: "SelectedVideo", repeated: true },
+    { id: 25, name: "selected_documents", type: "SelectedDocument", repeated: true },
   ])
 
   // agent.v1.AgentMode — the client's current mode, sent on every user message.

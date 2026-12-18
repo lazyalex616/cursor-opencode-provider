@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { posixOnly } from "./platform.js"
 
 const root = path.resolve(import.meta.dir, "..")
 const scorer = path.join(root, "scripts/compaction-eval-score.py")
@@ -292,7 +293,7 @@ test("a compact turn that never summarizes is a harness failure", () => {
   }
 })
 
-test("the grader is rejected only when it is the model under test", () => {
+test.skipIf(posixOnly)("the grader is rejected only when it is the model under test", () => {
   // The import model is held at cursor/gpt-5.5. The default import model is
   // cursor/composer-2.5, which is the live model in several of these cases.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-grader-"))
@@ -321,7 +322,6 @@ test("the grader is rejected only when it is the model under test", () => {
           OPENCODE_COMPACTION_GRADER_MODEL: item.grader,
           OPENCODE_EVAL_OTHER_MODEL: "cursor/gpt-5.5",
           EVAL_COMPACTION_RUNS: "3",
-          EVAL_COMPACTION_MAJORS: "2|compaction-eval-missing-bin",
           CURSOR_PROVIDER_DEBUG: "",
           CURSOR_PROVIDER_DEBUG_FILE: "",
           OPENCODE_EVAL_HOME: "",
@@ -336,11 +336,11 @@ test("the grader is rejected only when it is the model under test", () => {
       if (item.reject) {
         expect(result.status, output).toBe(1)
         expect(output).toContain(`EVAL_COMPACTION grader=rejected model=${item.grader} subject=${item.live}`)
-        expect(output).not.toContain("missing=compaction-eval-missing-bin")
+        expect(output).not.toContain("missing=opencode")
       } else {
         expect(result.status, output).toBe(1)
         expect(output).not.toContain("grader=rejected")
-        expect(output).toContain("EVAL_COMPACTION major=2 missing=compaction-eval-missing-bin")
+        expect(output).toContain("EVAL_COMPACTION major=2 missing=opencode")
       }
     }
     const source = fs.readFileSync(path.join(root, "scripts/compaction-eval.sh"), "utf8")
@@ -352,7 +352,7 @@ test("the grader is rejected only when it is the model under test", () => {
   }
 })
 
-test("the import model is rejected when it is the model under test", () => {
+test.skipIf(posixOnly)("the import model is rejected when it is the model under test", () => {
   // Provider prefix and a # or @ variant are the same id. -fast stays a
   // different id. cursor/auto is not cursor/default.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-other-"))
@@ -379,12 +379,12 @@ test("the import model is rejected when it is the model under test", () => {
       if (item.reject) {
         expect(result.status, output).toBe(1)
         expect(output).toContain(`EVAL_COMPACTION other=rejected model=${item.other} subject=${item.live}`)
-        expect(output).not.toContain("missing=compaction-eval-missing-bin")
+        expect(output).not.toContain("missing=opencode")
       } else {
         expect(result.status, output).toBe(1)
         expect(output).not.toContain("other=rejected")
         expect(output).not.toContain("grader=rejected")
-        expect(output).toContain("EVAL_COMPACTION major=2 missing=compaction-eval-missing-bin")
+        expect(output).toContain("EVAL_COMPACTION major=2 missing=opencode")
       }
     }
   } finally {
@@ -392,7 +392,7 @@ test("the import model is rejected when it is the model under test", () => {
   }
 })
 
-test("the default model ids are distinct spellings", () => {
+test.skipIf(posixOnly)("the default model ids are distinct spellings", () => {
   // cursor/default, cursor/composer-2.5, and cursor/grok-4.7 differ as ids.
   // The check does not ask what cursor/default routes to. Another setup is
   // selected with the three env overrides.
@@ -405,7 +405,7 @@ test("the default model ids are distinct spellings", () => {
     expect(defaultsOutput).not.toContain("grader=rejected")
     expect(defaultsOutput).not.toContain("other=rejected")
     expect(defaultsOutput).not.toContain("default-wire=")
-    expect(defaultsOutput).toContain("missing=compaction-eval-missing-bin")
+    expect(defaultsOutput).toContain("EVAL_COMPACTION major=2 missing=opencode")
     expect(fs.readdirSync(tmp), defaultsOutput).toEqual([])
 
     const sameDefault = runEval(tmp, {
@@ -417,7 +417,7 @@ test("the default model ids are distinct spellings", () => {
     expect(sameDefault.status, sameOutput).toBe(1)
     expect(sameOutput).toContain("EVAL_COMPACTION grader=rejected model=cursor/default#high subject=cursor/default")
     expect(sameOutput).toContain("EVAL_COMPACTION other=rejected model=default subject=cursor/default")
-    expect(sameOutput).not.toContain("missing=compaction-eval-missing-bin")
+    expect(sameOutput).not.toContain("missing=opencode")
     expect(fs.readdirSync(tmp), sameOutput).toEqual([])
 
     for (const name of ["live-test.sh", "live-compaction.sh", "compaction-eval.sh"]) {
@@ -582,7 +582,6 @@ function runEval(tmp: string, extra: Record<string, string>) {
       TMPDIR: tmp,
       CURSOR_API_KEY: "not-a-real-key",
       EVAL_COMPACTION_RUNS: "3",
-      EVAL_COMPACTION_MAJORS: "2|compaction-eval-missing-bin",
       EVAL_COMPACTION_SCENARIOS: "s1 s2 s3 s4",
       CURSOR_PROVIDER_DEBUG: "",
       CURSOR_PROVIDER_DEBUG_FILE: "",
@@ -601,7 +600,7 @@ function runEval(tmp: string, extra: Record<string, string>) {
 function pathWithoutOpenCode(): string {
   return (process.env.PATH ?? "")
     .split(":")
-    .filter((dir) => dir && !fs.existsSync(path.join(dir, "opencode")) && !fs.existsSync(path.join(dir, "opencode1")))
+    .filter((dir) => dir && !fs.existsSync(path.join(dir, "opencode")))
     .join(":")
 }
 
@@ -629,19 +628,18 @@ function fakeHost(tmp: string, names: string[]): string {
   // shares that bin (e.g. MacPorts /opt/local/bin). Keep bun for harness helpers.
   const bun = resolveBun()
   if (bun && !fs.existsSync(path.join(bin, "bun"))) fs.symlinkSync(bun, path.join(bin, "bun"))
-  for (const name of ["index.js", "plugin.js", "plugin-opencode2.js"]) {
+  for (const name of ["index.js", "plugin-opencode2.js"]) {
     fs.writeFileSync(path.join(dist, name), "export {}\n")
   }
   return `${bin}:${pathWithoutOpenCode()}`
 }
 
-test.each(["1", "2"])("the OpenCode %s eval imports a durable summary and grades without tools", (major) => {
+test.skipIf(posixOnly)("the eval imports a durable summary and grades without tools", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-driver-"))
   try {
     const calls = path.join(tmp, "calls")
     const options = {
-      PATH: fakeHost(tmp, ["fixture-host"]),
-      EVAL_COMPACTION_MAJORS: `${major}|fixture-host`,
+      PATH: fakeHost(tmp, ["opencode"]),
       EVAL_COMPACTION_SCENARIOS: "s4",
       OPENCODE_CONFIG_ROOT: tmp,
       OPENCODE_CONFIG: path.join(tmp, "operator-config.json"),
@@ -653,7 +651,7 @@ test.each(["1", "2"])("the OpenCode %s eval imports a durable summary and grades
     const ok = runEval(tmp, options)
     const output = ok.stdout + ok.stderr
     expect(ok.status, `${ok.error ?? ""}\n${output.slice(-8000)}`).toBe(0)
-    expect(output).toContain(`scenario=s4 major=${major} result=passed`)
+    expect(output).toContain("scenario=s4 major=2 result=passed")
     expect(fs.readFileSync(calls, "utf8").match(/^grade$/gm)).toHaveLength(3)
     expect(fs.readdirSync(tmp).some((name) => name.startsWith("compaction-eval."))).toBe(false)
 
@@ -667,7 +665,7 @@ test.each(["1", "2"])("the OpenCode %s eval imports a durable summary and grades
   }
 }, 65_000)
 
-test("the live harness requires two durable summaries and recall on the planted conversation on both majors", () => {
+test.skipIf(posixOnly)("the live harness requires two durable summaries and recall on the planted conversation", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-live-driver-"))
   try {
     const result = spawnSync("bash", ["scripts/live-compaction.sh"], {
@@ -676,7 +674,7 @@ test("the live harness requires two durable summaries and recall on the planted 
       timeout: 55_000,
       env: {
         ...process.env,
-        PATH: fakeHost(tmp, ["opencode", "opencode1"]),
+        PATH: fakeHost(tmp, ["opencode"]),
         TMPDIR: tmp,
         CURSOR_API_KEY: "not-a-real-key",
         OPENCODE_AUTH_CONTENT: "",
@@ -688,10 +686,8 @@ test("the live harness requires two durable summaries and recall on the planted 
     })
     const output = result.stdout + result.stderr
     expect(result.status, output).toBe(0)
-    for (const major of ["1", "2"]) {
-      expect(output).toContain(`LIVE_COMPACTION major=${major} second_summarize_count=1 conversation=fixture-conversation`)
-      expect(output).toContain(`LIVE_COMPACTION major=${major} recalled=REL-2041 src/parser.ts BUG-17`)
-    }
+    expect(output).toContain("LIVE_COMPACTION major=2 second_summarize_count=1 conversation=fixture-conversation")
+    expect(output).toContain("LIVE_COMPACTION major=2 recalled=REL-2041 src/parser.ts BUG-17")
     expect(output).not.toContain("not-a-real-key")
     expect(fs.readdirSync(tmp).sort()).toEqual(["bin", "calls", "dist"])
   } finally {
@@ -699,12 +695,12 @@ test("the live harness requires two durable summaries and recall on the planted 
   }
 }, 65_000)
 
-test("an empty new compaction cannot reuse a previous summary or another session's summary", () => {
+test.skipIf(posixOnly)("an empty new compaction cannot reuse a previous summary or another session's summary", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-state-"))
   try {
     const db = path.join(tmp, "session?#.db")
     const query = (operation: string, value: string) => spawnSync("bash", [
-      "scripts/live-compaction.sh", "summary-state", db, "2", operation, value,
+      "scripts/live-compaction.sh", "summary-state", db, operation, value,
     ], { cwd: root, encoding: "utf8" })
     const sql = (statement: string) => {
       const result = spawnSync("python3", [
@@ -730,7 +726,7 @@ test("an empty new compaction cannot reuse a previous summary or another session
   }
 })
 
-test("EVAL_COMPACTION_RUNS other than 3 exits before a home or a model call", () => {
+test.skipIf(posixOnly)("EVAL_COMPACTION_RUNS other than 3 exits before a home or a model call", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-runs-"))
   try {
     const result = spawnSync("bash", [path.join(root, "scripts/compaction-eval.sh")], {
@@ -759,7 +755,7 @@ test("EVAL_COMPACTION_RUNS other than 3 exits before a home or a model call", ()
   }
 })
 
-test("default compaction homes are removed and a supplied home stays", () => {
+test.skipIf(posixOnly)("default compaction homes are removed and a supplied home stays", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-home-"))
   const supplied = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-supplied-"))
   const hostless = pathWithoutOpenCode()
@@ -841,11 +837,11 @@ test("default compaction homes are removed and a supplied home stays", () => {
   }
 })
 
-test("the live plugin check matches configure-opencode.sh's marker", () => {
+test.skipIf(posixOnly)("the live plugin check matches configure-opencode.sh's marker", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-marker-"))
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "compaction-marker-src-"))
   fs.mkdirSync(path.join(project, "dist"), { recursive: true })
-  for (const name of ["index.js", "plugin.js", "plugin-opencode2.js"]) {
+  for (const name of ["index.js", "plugin-opencode2.js"]) {
     fs.writeFileSync(path.join(project, "dist", name), "export {}\n")
   }
   try {
@@ -861,37 +857,30 @@ test("the live plugin check matches configure-opencode.sh's marker", () => {
       },
     })
     expect(configured.status, configured.stdout + configured.stderr).toBe(0)
-    const classic = fs.readFileSync(path.join(home, "config/opencode1/cursor-review.mjs"), "utf8")
-    const modern = fs.readFileSync(path.join(home, "config/opencode2/plugins/cursor/index.js"), "utf8")
-    const prefixFor = (major: string) => {
-      const result = spawnSync(path.join(root, "scripts/live-compaction.sh"), ["marker-prefix", project, major], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          CURSOR_API_KEY: "",
-          CURSOR_PROVIDER_DEBUG: "",
-          PYTHONDONTWRITEBYTECODE: "1",
-        },
-      })
-      expect(result.status, result.stderr).toBe(0)
-      return result.stdout.trim()
-    }
-    const classicPrefix = prefixFor("1")
-    const modernPrefix = prefixFor("2")
-    expect(classicPrefix.endsWith("/dist/plugin.js version=")).toBe(true)
-    expect(modernPrefix.endsWith("/dist/plugin-opencode2.js version=")).toBe(true)
-    expect(classic).toContain(classicPrefix)
-    expect(modern).toContain(modernPrefix)
-    expect(classic).not.toContain("CURSOR_REVIEW_PLUGIN path=")
+    const wrapper = fs.readFileSync(path.join(home, "config/opencode2/plugins/cursor/index.js"), "utf8")
+    const result = spawnSync(path.join(root, "scripts/live-compaction.sh"), ["marker-prefix", project], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CURSOR_API_KEY: "",
+        CURSOR_PROVIDER_DEBUG: "",
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
+    })
+    expect(result.status, result.stderr).toBe(0)
+    const prefix = result.stdout.trim()
+    expect(prefix.endsWith("/dist/plugin-opencode2.js version=")).toBe(true)
+    expect(wrapper).toContain(prefix)
+    expect(wrapper).not.toContain("CURSOR_REVIEW_PLUGIN path=")
     const script = fs.readFileSync(path.join(root, "scripts/live-compaction.sh"), "utf8")
     expect(script).toContain("grep -F")
     expect(script).not.toContain("CURSOR_REVIEW_PLUGIN path=")
     const sample = path.join(home, "plant.err")
-    const decoy = `CURSOR_REVIEW_PLUGIN path=${classicPrefix.slice("CURSOR_REVIEW_PLUGIN=".length)}`
-    fs.writeFileSync(sample, `${decoy}\n${classicPrefix}9.9.9\nCURSOR_REVIEW_PLUGIN_INIT count=1 path=${classicPrefix.slice("CURSOR_REVIEW_PLUGIN=".length)}\n`)
-    const found = spawnSync("grep", ["-F", "-h", classicPrefix, sample], { encoding: "utf8" })
+    const decoy = `CURSOR_REVIEW_PLUGIN path=${prefix.slice("CURSOR_REVIEW_PLUGIN=".length)}`
+    fs.writeFileSync(sample, `${decoy}\n${prefix}9.9.9\nCURSOR_REVIEW_PLUGIN_INIT count=1 path=${prefix.slice("CURSOR_REVIEW_PLUGIN=".length)}\n`)
+    const found = spawnSync("grep", ["-F", "-h", prefix, sample], { encoding: "utf8" })
     expect(found.status).toBe(0)
-    expect(found.stdout.trim()).toBe(`${classicPrefix}9.9.9`)
+    expect(found.stdout.trim()).toBe(`${prefix}9.9.9`)
     // git checks out an executable as 0700 under umask 077; the owner's bit is what git records.
     for (const name of ["compaction-eval.sh", "live-compaction.sh"]) {
       expect(fs.statSync(path.join(root, "scripts", name)).mode & 0o100).toBe(0o100)

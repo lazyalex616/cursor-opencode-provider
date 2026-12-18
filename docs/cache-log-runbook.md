@@ -89,9 +89,8 @@ diagnostic artifacts.
 
 This follows [OpenCode 2.2.5's logger](https://github.com/anomalyco/opencode/blob/v2.2.5/packages/util/src/observability/logging.ts):
 append to the same file, compact its tail in place above 50 MiB to roughly
-25 MiB, and check hourly. OpenCode 1.18.31's [logger](https://github.com/anomalyco/opencode/blob/v1.18.31/packages/core/src/observability/logging.ts)
-uses append mode but has no recycling in that module. The provider applies the
-same retention policy on both host majors, without importing a host logger.
+25 MiB, and check hourly. The provider applies the same retention policy to
+its own log, without importing a host logger.
 
 The provider retains its existing default and override paths and 0700 managed
 directory / 0600 file modes. A 64 KiB buffer bounds compaction memory. In-place
@@ -342,7 +341,7 @@ prefix was recorded:
 |---|---|
 | `step=estimate` | A tool-call step billed as one model call: the previous step's context as cache read, the rest new input. |
 | `step=turn-end` | The turn's last step, billed what is outstanding after `billing: turn real=…` added the catalog-priced aggregate cost. |
-| `stepUsd` | What this step bills on both hosts (OpenCode 2 from its tokens, OpenCode 1.x from `copilot.totalNanoAiu`). |
+| `stepUsd` | What this step bills, from the step's tokens. |
 | `sessionRealUsd` / `sessionBilledUsd` | Confirmed catalog-priced cost and accepted host charges for the OpenCode session (in memory, since provider start). |
 | `sessionEstimatedUsd` | Unconfirmed charges owned by Runs that have not supplied terminal counters. Only the matching Run's counters replace its estimates; interrupted Runs do not create credits against later Runs. |
 | `stepOutput` | Output accepted by this finish: a characters / 4 estimate on tool steps, or outstanding measured output at turn-end, bounded to occupancy with a one-token display minimum. Reasoning is estimated separately and reconciled within its owning Run. |

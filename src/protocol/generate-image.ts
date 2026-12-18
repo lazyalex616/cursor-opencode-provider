@@ -36,6 +36,7 @@ export type DecodedGenerateImageQuery = {
   /** Target path as Cursor asked for it; may be relative or empty. */
   filePath: string
   referenceImagePaths: string[]
+  aspectRatio?: string
   toolCallId: string
 }
 
@@ -73,6 +74,7 @@ export function decodeGenerateImageQuery(
   return {
     description,
     filePath: str(args.file_path),
+    ...(str(args.aspect_ratio) ? { aspectRatio: str(args.aspect_ratio) } : {}),
     referenceImagePaths: Array.isArray(args.reference_image_paths)
       ? args.reference_image_paths.filter((item): item is string => typeof item === "string")
       : [],

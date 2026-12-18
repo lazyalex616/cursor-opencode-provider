@@ -192,7 +192,7 @@ describe("cursor.usage RPC", () => {
     h.token = undefined
     await registerCursorUsage(h.ctx, { cacheRoot: await root() })
     expect(await h.handlers().get({}, { signal: new AbortController().signal }))
-      .toEqual({ snapshot: null, error: "Connect Cursor to see its usage" })
+      .toEqual({ snapshot: null, error: "Connect Grok Build to see its usage" })
   })
 
   it("reports a login that cannot be loaded", async () => {
@@ -374,7 +374,7 @@ describe("cursor.usage RPC", () => {
     expect(h.emitted).toHaveLength(1)
 
     h.token = undefined
-    expect(await get()).toEqual({ snapshot: null, error: "Connect Cursor to see its usage" })
+    expect(await get()).toEqual({ snapshot: null, error: "Connect Grok Build to see its usage" })
     await write(Date.now() + 120_000)
     // Past the watch's 2 s re-read.
     await new Promise((resolve) => setTimeout(resolve, 2_500))

@@ -132,37 +132,6 @@ await check("provisional-field", async () => {
   }
 })
 
-await check("classic-entrypoint", async () => {
-  const plugin = await load("src/plugin.ts")
-  const hooks = await plugin.CursorPlugin({
-    directory: subject,
-    client: {
-      session: {
-        promptAsync: async () => {},
-        get: async () => { throw new Error("session unread") },
-      },
-    },
-  })
-  const compact = { options: {} }
-  await hooks["chat.params"]({
-    sessionID: "contract-compact",
-    model: { providerID: shared.CURSOR_PROVIDER_ID },
-    agent: "compaction",
-  }, compact)
-  if (compact.options[shared.CURSOR_COMPACTION_OPTION] !== true) {
-    throw new Error("compaction agent did not set the compaction option")
-  }
-  const build = { options: {} }
-  await hooks["chat.params"]({
-    sessionID: "contract-build",
-    model: { providerID: shared.CURSOR_PROVIDER_ID },
-    agent: "build",
-  }, build)
-  if (build.options[shared.CURSOR_COMPACTION_OPTION] === true) {
-    throw new Error("build agent set the compaction option")
-  }
-})
-
 await check("opencode2-entrypoint", async () => {
   const plugin = await load("src/plugin-opencode2.ts")
   const hooks = new Map()

@@ -181,7 +181,7 @@ export function hostFacingError(error: unknown): Error {
 }
 
 export class CursorLocalCancellationError extends CursorProviderError {
-  constructor(message = "Cursor request cancelled locally", cause?: unknown) {
+  constructor(message = "Grok Build request cancelled locally", cause?: unknown) {
     super(message, {
       origin: "local-cancel",
       transient: false,
@@ -219,7 +219,7 @@ const CONTENT_REFUSAL_TEXT = /\brefused to serve this request based on (?:the|it
 /** The model's provider refused the request for what it says. The credential works, and the same request is refused again. */
 export class CursorContentRefusalError extends CursorServerError {
   constructor(explanation: string, code: string) {
-    super(`Cursor refused the request: ${explanation}`, { transient: false, retryable: false, replaySafe: true, code })
+    super(`Grok Build refused the request: ${explanation}`, { transient: false, retryable: false, replaySafe: true, code })
     this.name = "CursorContentRefusalError"
   }
 
@@ -244,7 +244,7 @@ export class CursorProtocolError extends CursorProviderError {
 
 export class CursorAuthError extends CursorProviderError {
   constructor(
-    message = "Cursor authentication failed; reauthenticate with Cursor",
+    message = "Grok Build authentication failed; reauthenticate with Grok Build",
     options: Partial<CursorErrorDiagnostics> & { cause?: unknown; replaySafe?: boolean } = {},
   ) {
     super(message, {
@@ -334,7 +334,7 @@ export class CursorRetryExhaustedError extends CursorProviderError {
     // Host-facing text must not contain OpenCode SessionRetry trigger words
     // ("unavailable", "exhausted", …). Structured fields keep the real code.
     super(
-      `Cursor Run failed after ${attempts} attempts: ${sanitizeHostTerminalMessage(last.message)}`,
+      `Grok Build Run failed after ${attempts} attempts: ${sanitizeHostTerminalMessage(last.message)}`,
       {
         origin: last.origin,
         transient: false,
@@ -420,7 +420,7 @@ export function cursorHttpError(
     // A rejected credential means the server did no work: replaying with a
     // renewed token is safe unless the attempt already crossed a barrier.
     return new CursorAuthError(
-      `Cursor authentication failed (HTTP ${statusCode}); reauthenticate with Cursor`,
+      `Grok Build authentication failed (HTTP ${statusCode}); reauthenticate with Grok Build`,
       { ...diagnostics, statusCode, replaySafe: statusCode === 401 },
     )
   }
@@ -439,7 +439,7 @@ export function cursorGrpcError(
 ): CursorProviderError {
   if (isAuthGrpcStatus(grpcStatus)) {
     return new CursorAuthError(
-      `Cursor authentication failed (gRPC ${grpcStatus}); reauthenticate with Cursor`,
+      `Grok Build authentication failed (gRPC ${grpcStatus}); reauthenticate with Grok Build`,
       { ...diagnostics, grpcStatus, replaySafe: isUnauthenticatedStatus(grpcStatus) },
     )
   }
@@ -475,13 +475,13 @@ export function toCursorProviderError(
 
   const httpStatus = /\bHTTP\s+(\d{3})\b/i.exec(message)?.[1]
   if (httpStatus) {
-    const failure = cursorHttpError("Cursor request failed with", Number(httpStatus), { code })
+    const failure = cursorHttpError("Grok Build request failed with", Number(httpStatus), { code })
     failure.replaySafe = options.replaySafe && failure.replaySafe
     return failure
   }
 
   if (code && TRANSIENT_NETWORK_CODES.has(code)) {
-    return new CursorTransportError(`Cursor transport failure (${code})`, {
+    return new CursorTransportError(`Grok Build transport failure (${code})`, {
       transient: true,
       replaySafe: options.replaySafe,
       code,
@@ -489,12 +489,12 @@ export function toCursorProviderError(
     })
   }
   if (error instanceof TypeError) {
-    return new CursorProtocolError(options.fallback ?? "Invalid Cursor provider configuration", {
+    return new CursorProtocolError(options.fallback ?? "Invalid Grok Build provider configuration", {
       code,
       cause: error,
     })
   }
-  return new CursorProtocolError(options.fallback ?? `Cursor provider failure (${name})`, {
+  return new CursorProtocolError(options.fallback ?? `Grok Build provider failure (${name})`, {
     code,
     cause: error,
   })
@@ -515,7 +515,7 @@ export function hostRetryError(cause: CursorProviderError, beforeOutput = false)
   return new CursorProviderError(
     beforeOutput
       ? `${cause.message}; the Run could not start and the turn can be sent again`
-      : `${cause.message} after visible output, before Cursor saved a checkpoint; the turn can be sent again`,
+      : `${cause.message} after visible output, before Grok Build saved a checkpoint; the turn can be sent again`,
     {
       origin: cause.origin,
       transient: false,
@@ -533,7 +533,7 @@ export function hostRetryError(cause: CursorProviderError, beforeOutput = false)
  */
 export function noProgressResumeError(cause: CursorProviderError, resumes: number): CursorProviderError {
   return new CursorProviderError(
-    `Cursor Run stopped after ${resumes} resume attempts made no progress; ` +
+    `Grok Build Run stopped after ${resumes} resume attempts made no progress; ` +
       "send a message to continue from the last saved state",
     {
       origin: cause.origin,

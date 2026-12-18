@@ -2606,7 +2606,13 @@ describe("OpenCode 2 read pages and grounded paths", () => {
     ])
   })
 
-  it("joins OpenCode 2 directory entries onto the listed directory", () => {
+  it.each([
+    ["/workspace/project", "/"],
+    ["C:/workspace/project", "/"],
+    ["C:\\workspace\\project", "\\"],
+    ["\\\\server\\share\\project", "\\"],
+  ])("joins OpenCode 2 directory entries onto the listed directory under %s", (workspaceRoot, sep) => {
+    const directory = `${workspaceRoot}${sep}src`
     const output = ["Read directory src, entries 1-2", "a.ts", "nested/"].join("\n")
     const read = buildTypedExecResult(
       "mcp_result",
@@ -2615,25 +2621,26 @@ describe("OpenCode 2 read pages and grounded paths", () => {
       "read",
       undefined,
       undefined,
-      "/workspace/project",
+      workspaceRoot,
     ) as { success: { content: Array<{ text: { text: string } }> } }
-    const text = read.success.content[0]?.text.text ?? ""
-    expect(text).toContain("Read directory /workspace/project/src, entries 1-2")
-    expect(text).toContain("/workspace/project/src/a.ts")
-    expect(text).toContain(`/workspace/project/src/nested${path.sep}`)
+    expect(read.success.content[0]?.text.text).toBe([
+      `Read directory ${directory}, entries 1-2`,
+      `${directory}${sep}a.ts`,
+      `${directory}${sep}nested${sep}`,
+    ].join("\n"))
 
     const frames = buildExecClientMessages({
       execId: 2,
       resultField: "ls_result",
       output,
-      workspaceRoot: "/workspace/project",
+      workspaceRoot,
     })
     const tree = decodeMessage<any>("AgentClientMessage", frames[0]).exec_client_message
       .ls_result.success.directory_tree_root
-    expect(tree.abs_path).toBe("/workspace/project/src")
+    expect(tree.abs_path).toBe(directory)
     expect(tree.children_files.map((file: { name: string }) => file.name)).toEqual(["a.ts"])
     expect(tree.children_dirs).toEqual([{
-      abs_path: "/workspace/project/src/nested",
+      abs_path: `${directory}${sep}nested`,
       children_dirs: [],
       children_files: [],
       num_files: 0,
@@ -2817,11 +2824,13 @@ describe("OpenCode 2 path and read edge cases", () => {
       undefined,
       root,
     ) as { success: { content: Array<{ text: { text: string } }> } }
-    const text = listed.success.content[0]?.text.text ?? ""
-    expect(text).toContain(`${root}/src/a.ts`)
-    expect(text).toContain(`${root}/b.ts`)
-    expect(text).toContain(`${root}/src/nested${path.sep}`)
-    expect(text).toContain("~/keep.ts")
+    expect(listed.success.content[0]?.text.text).toBe([
+      `Read directory ${root}/src, entries 1-4`,
+      `${root}/src/a.ts`,
+      `${root}/b.ts`,
+      `${root}/src/nested/`,
+      "~/keep.ts",
+    ].join("\n"))
 
     const empty = buildTypedExecResult(
       "read_result",

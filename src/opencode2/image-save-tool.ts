@@ -1,6 +1,8 @@
 import path from "node:path"
-import { executeCursorImageSave, IMAGE_PERMISSION_DENIED_PREFIX } from "../image-save.js"
-import { cursorImageSaveTool } from "../image-save-tool.js"
+import { executeCursorArtifactSave, executeCursorImageSave, IMAGE_PERMISSION_DENIED_PREFIX } from "../image-save.js"
+import { ARTIFACT_DESCRIPTION, CURSOR_ARTIFACT_SAVE_TOOL } from "../native-output.js"
+import { CURSOR_IMAGE_PATH_TOOL, IMAGE_PATH_DESCRIPTION, cursorImageSaveTool } from "../image-save-tool.js"
+import { executeImagePath } from "./image-path.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "../protocol/generate-image.js"
 import { getSessionDirectory } from "../session-directory.js"
 import { hostHasTool, OPENCODE2_DIRECT_TOOL_OPTIONS } from "./todo-tools.js"
@@ -64,23 +66,48 @@ async function workspaceForSession(
  * permission.assert checks the actual target with the executing agent/session.
  */
 export function registerCursorImageSaveTool(draft: ToolDraft, ctx: PluginContext): void {
-  if (hostHasTool(draft, CURSOR_IMAGE_SAVE_TOOL)) return
+  registerSaver(draft, ctx, "image")
+}
+
+export function registerCursorArtifactSaveTool(draft: ToolDraft, ctx: PluginContext): void {
+  registerSaver(draft, ctx, "artifact")
+}
+
+export function registerCursorImagePathTool(draft: ToolDraft, ctx: PluginContext): void {
+  if (ctx.session.context && ctx.permission?.assert) registerSaver(draft, ctx, "path")
+}
+
+function registerSaver(draft: ToolDraft, ctx: PluginContext, mode: "image" | "artifact" | "path"): void {
+  const artifact = mode === "artifact"
+  const onDemand = mode === "path"
+  const name = onDemand ? CURSOR_IMAGE_PATH_TOOL : artifact ? CURSOR_ARTIFACT_SAVE_TOOL : CURSOR_IMAGE_SAVE_TOOL
+  if (hostHasTool(draft, name)) return
 
   draft.add({
-    name: CURSOR_IMAGE_SAVE_TOOL,
-    description: cursorImageSaveTool.description,
-    input: IMAGE_SAVE_INPUT_SCHEMA,
+    name,
+    description: onDemand ? IMAGE_PATH_DESCRIPTION : artifact ? ARTIFACT_DESCRIPTION : cursorImageSaveTool.description,
+    input: onDemand ? {
+      type: "object", additionalProperties: false, required: ["index"],
+      properties: { index: { type: "integer", minimum: 1, description: "One-based index in the latest user message with images" } },
+    } : artifact ? {
+      type: "object", additionalProperties: false, required: ["artifact_id"],
+      properties: { artifact_id: { type: "string", description: "Single-use staged Cursor artifact" } },
+    } : IMAGE_SAVE_INPUT_SCHEMA,
     output: IMAGE_SAVE_OUTPUT_SCHEMA,
     options: { ...OPENCODE2_DIRECT_TOOL_OPTIONS, permission: "edit" },
-    execute: async (input: { image_id?: unknown }, context: ToolExecutionContext) => {
+    execute: async (input: { image_id?: unknown; artifact_id?: unknown; index?: unknown }, context: ToolExecutionContext) => {
       const sessionID = context.sessionID
       if (typeof sessionID !== "string" || !sessionID) {
-        throw new Error("OpenCode 2.0 image-save context did not provide a sessionID")
+        throw new Error(`OpenCode 2.0 ${artifact ? "artifact" : "image"}-save context did not provide a sessionID`)
       }
+      if (mode !== "image" && (context.agent === "plan" || context.agent === "ask")) {
+        throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} This agent cannot save native artifacts.`)
+      }
+      const signal = mode !== "image" ? context.signal : undefined
       const directory = await workspaceForSession(ctx, sessionID)
       const assertPermission = ctx.permission?.assert
       const fallbackAsk = toolAsk(context)
-      if (!assertPermission && !fallbackAsk) {
+      if (!assertPermission && (mode !== "image" || !fallbackAsk)) {
         throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} This host did not provide a permission assertion for the write.`)
       }
       let permissionFailure: { error: unknown } | undefined
@@ -98,7 +125,7 @@ export function registerCursorImageSaveTool(draft: ToolDraft, ctx: PluginContext
               await assertToolPermission(ctx, context, {
                 action: request.permission,
                 resources,
-                save: request.always,
+                save: mode !== "image" ? resources : request.always,
                 metadata: request.metadata,
               })
             } catch (error) {
@@ -109,15 +136,10 @@ export function registerCursorImageSaveTool(draft: ToolDraft, ctx: PluginContext
             }
           }
         : fallbackAsk!
-      const result = await executeCursorImageSave(
-        { image_id: input?.image_id },
-        {
-          worktree: directory,
-          directory,
-          sessionID,
-          ask,
-        },
-      ).catch(error => {
+      const save = { worktree: directory, directory, sessionID, ask, signal }
+      const result = await (onDemand ? executeImagePath(input, ctx, context, save) : artifact
+        ? executeCursorArtifactSave({ artifact_id: input?.artifact_id }, save)
+        : executeCursorImageSave({ image_id: input?.image_id }, save)).catch(error => {
         if (permissionFailure) throw permissionFailure.error
         throw error
       })

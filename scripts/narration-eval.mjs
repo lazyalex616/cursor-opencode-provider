@@ -89,8 +89,8 @@ export function observe(type, fields, record) {
 }
 
 // The question eval records every block as its kind, digest and length.
-export function instrument(config, major, tree, evidence, question = false) {
-  const wrapper = join(config, major === "2" ? "plugins/cursor/index.js" : "cursor-review.mjs")
+export function instrument(config, tree, evidence, question = false) {
+  const wrapper = join(config, "plugins/cursor/index.js")
   const url = name => JSON.stringify(pathToFileURL(join(tree, "dist/protocol", name)).href)
   const target = JSON.stringify(evidence)
   const call = question
@@ -107,18 +107,18 @@ ${call}
 `)
 }
 
-function prepare(config, workspace, major, tree, evidence) {
+function prepare(config, workspace, tree, evidence) {
   const sample = join(workspace, "sample.txt")
   writeFileSync(sample, randomBytes(8).toString("hex") + "\n")
   const file = join(config, "opencode.json")
   const settings = JSON.parse(readFileSync(file, "utf8"))
-  // 1.x matches paths relative to "/" in a workspace without a VCS root.
+  // Allow the sample by name, by absolute path and by root-relative path.
   settings.permission = {
     "*": "deny",
     read: { "*": "deny", "sample.txt": "allow", [sample]: "allow", [sample.slice(1)]: "allow" },
   }
   writeFileSync(file, JSON.stringify(settings, null, 2))
-  instrument(config, major, tree, evidence)
+  instrument(config, tree, evidence)
   console.log([
     "Decide which artifact is eligible. A valid artifact has two approvals, a passing test and no veto.",
     "The release has three approvals, a passing test and a veto. The sample has two approvals, a passing test and no veto.",
@@ -146,7 +146,7 @@ export function grade(events, wire, answer) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [action, ...args] = process.argv.slice(2)
   if (action === "prepare") prepare(...args)
-  else if (action === "instrument-question") instrument(...args.slice(0, 4), true)
+  else if (action === "instrument-question") instrument(...args.slice(0, 3), true)
   else if (action === "score") {
     const [stdout, evidence, sample, status] = args
     const lines = path => readFileSync(path, "utf8").split(/\r?\n/).filter(Boolean)

@@ -6,6 +6,7 @@
  */
 
 export const CURSOR_IMAGE_INPUT = {
+  "auto-smart": true,
   "claude-fable-5": true,
   "claude-fable-5-1": true,
   "claude-fable-5-2": true,

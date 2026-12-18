@@ -4,6 +4,15 @@ import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
 const description = "Internal Cursor image save. The provider supplies a single-use image id for a pending binary write. Do not call directly."
 const idDescription = "Id of the pending Cursor image to save"
 
+export const CURSOR_IMAGE_PATH_TOOL = "cursor_image_path"
+export const IMAGE_PATH_DESCRIPTION = "Get a verified path for a user image only when a file is required. " +
+  "Reuse the original file if unchanged; otherwise request permission to save the attachment in cache. " +
+  "For viewing, use the image already in the conversation."
+
+export function isCursorImagePathTool(name: string, desc?: string): boolean {
+  return name === CURSOR_IMAGE_PATH_TOOL && desc === IMAGE_PATH_DESCRIPTION
+}
+
 /** Do not hide a different host tool that happens to use the same name. */
 export function isCursorImageSaveTool(name: string, toolDescription?: string): boolean {
   // A restored tool catalog keeps the exact description from before the upgrade.
@@ -11,21 +20,7 @@ export function isCursorImageSaveTool(name: string, toolDescription?: string): b
     || toolDescription?.startsWith("Save an image that Cursor generated during this session to its target path. ") === true)
 }
 
-/** Build the classic OpenCode image-save tool with the host's own Zod helper. */
-export function createCursorImageSaveTool(factory: {
-  tool: (input: Record<string, unknown>) => Record<string, unknown>
-  schema: { string: () => any }
-}): Record<string, unknown> {
-  return factory.tool({
-    description,
-    args: {
-      image_id: factory.schema.string().describe(idDescription),
-    },
-    execute: executeCursorImageSave,
-  })
-}
-
-/** Host-neutral JSON-schema fallback for hosts with no classic helper. */
+/** Plain JSON-schema definition; the OpenCode 2 plugin registers it with `execute`. */
 export const cursorImageSaveTool = {
   description,
   args: {
