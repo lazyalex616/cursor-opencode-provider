@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -54,6 +54,11 @@ function tempDir(): string {
   tempDirs.push(dir)
   return dir
 }
+
+beforeEach(() => {
+  // Staged images are process-wide; start from none even if an earlier file left one.
+  clearPendingCursorImages()
+})
 
 afterEach(async () => {
   await settleRunSavesForTests()

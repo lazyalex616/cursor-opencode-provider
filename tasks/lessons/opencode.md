@@ -790,8 +790,8 @@ These are failure lessons shared by both hosts, not a replacement for
   module that spawns, and `test/architecture.test.ts` (`only the subprocess
   module starts child processes`) keeps it so; `test/subprocess.test.ts` pins
   the options and the released Windows device-id derivation (`REG_SZ<guid>`).
-  Unit tests run on Linux only, so CI's `Windows child processes` job runs it
-  natively: a detached, console-less parent checks that its hidden children
+  CI's `Windows full test suite` job runs it natively with the rest of the
+  suite: a detached, console-less parent checks that its hidden children
   get no console window while a plain control child does.
 - **A diagnostic cap must retain the incident.** Erasing the whole debug log
   at its cap, including on restart, lost the preceding failure (#160).

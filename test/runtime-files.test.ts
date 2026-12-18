@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isTerminalRecordRead, runtimeExecMessages, runtimeLayout, sweepRuntimeFiles, RUNTIME_FILE_TTL_MS, MAX_RUNTIME_READ_BYTES, MAX_RUNTIME_WRITE_BYTES, MAX_RUNTIME_SPILL_BYTES, MAX_RUNTIME_SPILL_FILES } from "../src/runtime-files.js"
 import { decodeMessageSparse } from "../src/protocol/messages.js"
+import { posixModes } from "./platform.js"
 
 const name = "12345678-1234-1234-1234-123456789abc.txt"
 let root: string
@@ -161,8 +162,10 @@ describe("provider-owned runtime files", () => {
     expect(result(frames, "write_result").success.file_size).toBe(Buffer.byteLength(content))
     expect(fs.readFileSync(file, "utf8")).toBe(content)
     expect(decodeMessageSparse<any>("AgentClientMessage", frames![1]!).exec_client_control_message.stream_close.id).toBe(1)
-    expect(fs.statSync(path.join(root, "agent-tools")).mode & 0o777).toBe(0o700)
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    if (posixModes) {
+      expect(fs.statSync(path.join(root, "agent-tools")).mode & 0o777).toBe(0o700)
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    }
   })
 
   it("serves paginated reads without treating ordinary pagination as truncation", async () => {
@@ -395,7 +398,7 @@ describe("provider-owned runtime files", () => {
   })
 
   it("finalizes a quiet running record whose supervisor no longer exists", async () => {
-    const exited = Bun.spawn(["/bin/sh", "-c", "exit 0"])
+    const exited = Bun.spawn([process.execPath, "-e", ""])
     await exited.exited
     const record = (pid: number) => `---\npid: ${pid}\ncwd: "/w"\ncommand: "serve"\nstatus: running  \nstarted_at: 2026-01-01T00:00:00Z\nrunning_for_ms: 1000           \n---\nlistening\n`
     const lost = path.join(root, "terminals", "1234.txt")
@@ -417,7 +420,7 @@ describe("provider-owned runtime files", () => {
     ["is far longer than one read", () => 100_000],
     ["ends the header across the first read's boundary", (delimiter: number) => 64 * 1024 - 2 - delimiter],
   ])("finalizes a lost record whose command %s", async (_name, commandLength) => {
-    const exited = Bun.spawn(["/bin/sh", "-c", "exit 0"])
+    const exited = Bun.spawn([process.execPath, "-e", ""])
     await exited.exited
     const record = (command: string) => `---\npid: ${exited.pid}\ncwd: "/w"\ncommand: "${command}"\nstatus: running  \nstarted_at: 2026-01-01T00:00:00Z\nrunning_for_ms: 1000           \n---\nlistening\n`
     const file = path.join(root, "terminals", "1234.txt")
@@ -454,7 +457,7 @@ describe("provider-owned runtime files", () => {
   })
 
   it("records a lost-terminal check that cannot patch the header", async () => {
-    const exited = Bun.spawn(["/bin/sh", "-c", "exit 0"])
+    const exited = Bun.spawn([process.execPath, "-e", ""])
     await exited.exited
     const file = path.join(root, "terminals", "1234.txt")
     fs.writeFileSync(file, `---\npid: ${exited.pid}\nstatus: running  \n---\nbody\n`)
@@ -495,7 +498,8 @@ describe("provider-owned runtime files", () => {
       const stat = lstatSync(target)
       if (String(target) !== lock) return stat
       lockStats++
-      if (lockStats === 2) return new Proxy(stat, { get: (inner, prop) => prop === "ino" ? inner.ino + 1 : Reflect.get(inner, prop, inner) })
+      // Windows file ids can exceed 2^53, where `ino + 1` rounds back to `ino`.
+      if (lockStats === 2) return new Proxy(stat, { get: (inner, prop) => prop === "ino" ? (inner.ino === 1 ? 2 : 1) : Reflect.get(inner, prop, inner) })
       return stat
     }) as typeof fs.lstatSync
     try {

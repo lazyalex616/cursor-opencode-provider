@@ -282,6 +282,7 @@ describe("cursorEditReadAnswer", () => {
       ["workspace file through a symlinked root", path.join(rootLink, "inside.txt"), rootLink, "host-complete", true],
       ["outside symlink into the workspace", linkIn, workspace, "host-complete", true],
       ["missing workspace file", path.join(workspace, "new.txt"), workspace, "empty", false],
+      ["missing workspace directories", path.join(workspace, "new", "sub", "new.txt"), workspace, "empty", false],
       ["missing outside file", path.join(outsideDir, "new.txt"), workspace, "empty", false],
       ["existing outside file", outside, workspace, "external", true],
       ["the workspace's parent", path.dirname(workspace), workspace, "external", false],
@@ -291,6 +292,7 @@ describe("cursorEditReadAnswer", () => {
       ["workspace directory", subdir, workspace, "host", false],
       ["file over the edit limit", huge, workspace, "host", true],
       ["path through a file", path.join(inside, "child"), workspace, "host", false],
+      ["nested path through a file", path.join(inside, "child", "nested"), workspace, "host", false],
     ]
     expect(cases.map(([label, target, root, answer, reachesHost]) => ({
       label,

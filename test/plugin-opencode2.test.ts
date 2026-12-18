@@ -46,7 +46,7 @@ import { createManagedTerminal } from "../src/terminal-runner.js"
 import { listenForHostSteers, matchEarlySteers, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
 import { nativeShellView, registerNativeBackgroundedShell, resetNativeShellViews } from "../src/shell-native.js"
 import { toolResultFailure } from "../src/opencode2/tool-results.js"
-import { stageCursorImage } from "../src/image-staging.js"
+import { discardPendingCursorImage, stageCursorImage } from "../src/image-staging.js"
 import { hostPlansDir, opencode2PlanDir, setHostCacheDirOverride, setNativePlansDir } from "../src/context/paths.js"
 import { hostSkillFiles, resetHostSkillFilesForTests } from "../src/context/skills.js"
 import { readCache, writeCache } from "../src/models.js"
@@ -1290,6 +1290,8 @@ describe("opencode2 setup", () => {
           agent: "plan", action: "edit", resources: ["assets/denied.png"],
         })
       } finally {
+        // A refused save keeps its staged bytes for a retry; do not leak them into later files.
+        discardPendingCursorImage(image_id)
         rmSync(workspace, { recursive: true, force: true })
       }
     },

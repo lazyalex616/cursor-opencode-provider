@@ -170,7 +170,7 @@ describe("write target remapping", () => {
 
   it("rebases an unknown absolute target into the project assets folder", () => {
     expect(remapCursorImageWritePath("/somewhere/else/icon.png", roots()))
-      .toBe(path.join("/cache/projects/slug", "assets", "icon.png"))
+      .toBe(path.resolve("/cache/projects/slug/assets/icon.png"))
   })
 
   it("resolves a relative target against the project folder", () => {
@@ -180,9 +180,9 @@ describe("write target remapping", () => {
 
   it("gives an empty or escaping target a real home instead of failing", () => {
     expect(remapCursorImageWritePath("", roots()))
-      .toBe(path.join("/cache/projects/slug", "assets", "generated-image.png"))
+      .toBe(path.resolve("/cache/projects/slug/assets/generated-image.png"))
     expect(remapCursorImageWritePath("../../etc/passwd", roots()))
-      .toBe(path.join("/cache/projects/slug", "assets", "passwd"))
+      .toBe(path.resolve("/cache/projects/slug/assets/passwd"))
   })
 })
 
@@ -480,7 +480,8 @@ describe("committing a staged image", () => {
     // OpenCode's external-directory gate applies first — exactly as its own
     // `write` tool does before asking for `edit`.
     expect(calls.map((c) => c.permission)).toEqual(["external_directory", "edit"])
-    expect(calls[0]!.patterns).toEqual([path.join(fs.realpathSync(path.dirname(target)), "*")])
+    // OpenCode uses slash-separated resource globs even on Windows.
+    expect(calls[0]!.patterns).toEqual([`${fs.realpathSync(path.dirname(target)).replaceAll("\\", "/")}/*`])
     expect((calls[1]!.metadata as any).bytes).toBe(PNG.length)
     expect(new Uint8Array(fs.readFileSync(target))).toEqual(PNG)
     expect(result.output).toContain("logo.png")

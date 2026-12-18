@@ -834,11 +834,28 @@ const MAX_EDIT_SOURCE_BYTES = 50 * 1024 * 1024
  */
 export type CursorEditReadAnswer = "empty" | "host-complete" | "external" | "host"
 
+// Windows may report ENOENT for `file.txt/child` where POSIX reports ENOTDIR.
+// Only a missing target below a directory can be treated as a new, empty file.
+function missingEditTarget(target: string, error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") return false
+  if (process.platform !== "win32") return true
+  try {
+    let parent = path.dirname(target)
+    while (parent !== target) {
+      const stat = fs.statSync(parent, { throwIfNoEntry: false })
+      if (stat) return stat.isDirectory()
+      target = parent
+      parent = path.dirname(target)
+    }
+  } catch { /* Unknown parent: let the host handle the read. */ }
+  return false
+}
+
 export function cursorEditReadAnswer(absolutePath: string, workspaceRoot: string): CursorEditReadAnswer {
   try {
     fs.lstatSync(absolutePath)
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "empty" : "host"
+    return missingEditTarget(absolutePath, error) ? "empty" : "host"
   }
   // Do not bypass OpenCode's external-directory permission boundary.
   let relative: string
