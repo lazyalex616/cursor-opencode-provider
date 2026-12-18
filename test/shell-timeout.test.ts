@@ -285,6 +285,11 @@ describe("Cursor shell timeout translation", () => {
     try {
       prepareCursorShellArgs(id, args, { deferToShellHook: true })
       expect(args).toEqual({ command: "sleep 60", timeout: 500 })
+      // Native Windows hands the deadline to the host; no POSIX wrapper exists to arm.
+      if (process.platform === "win32") {
+        expect(cursorShellEnvForCall(id)).toBeUndefined()
+        return
+      }
       const injector = cursorShellEnvForCall(id)
       const bashEnv = readFileSync(injector!.BASH_ENV!, "utf8")
       const wrapperPath = /exec \/bin\/sh '([^']+)'/.exec(bashEnv)![1]!
