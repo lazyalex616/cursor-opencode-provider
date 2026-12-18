@@ -17,6 +17,7 @@ import { decodeMessageSparse, encodeMessage } from "./messages.js"
 import type { ConversationBlobSnapshot } from "./blob-store.js"
 import type { OpencodeToolDef } from "./tools.js"
 import { trace } from "../debug.js"
+import { replaceFile } from "../fs-replace.js"
 import { readConversationCacheHeader } from "./conversation-cache-header.js"
 
 export type PersistedConversation = {
@@ -100,6 +101,14 @@ const gunzipAsync = promisify(gunzip)
 const gzipAsync = promisify(gzip)
 const MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000
 type FileIdentity = { dev: bigint, ino: bigint }
+/**
+ * POSIX keeps an inspected inode open so its number cannot be reused before
+ * the identity comparison. Windows refuses to replace a name while any handle
+ * is open, so a held snapshot would fail every other copy's save; there, close
+ * each snapshot once its bytes are read. NTFS file ids carry a reuse sequence
+ * number, so identity comparison needs no pin.
+ */
+const PIN_SNAPSHOTS = process.platform !== "win32"
 type LoadedCandidate = PersistedConversationLoad & {
   identity?: FileIdentity
   sourcePath?: string
@@ -610,10 +619,12 @@ async function readConversationFileWithStatus(
   if (!opened) return { status: "missing" }
   const { handle, sourcePath } = opened
   let keepOpen = false
+  let closed = false
   try {
     const stat = await handle.stat({ bigint: true })
     const identity = { dev: stat.dev, ino: stat.ino }
     const discarded = (status: "invalid" | "expired"): LoadedCandidate => {
+      if (!PIN_SNAPSHOTS) return { status, identity, sourcePath }
       keepOpen = true
       return { status, identity, sourcePath, pin: handle }
     }
@@ -627,6 +638,10 @@ async function readConversationFileWithStatus(
       if (header.value.schemaVersion !== CONVERSATION_CACHE_SCHEMA_VERSION) return discarded("invalid")
     }
     const compressed = await handle.readFile()
+    if (!PIN_SNAPSHOTS) {
+      closed = true
+      await handle.close()
+    }
     if (compressed.length > MAX_CONVERSATION_CACHE_BYTES) return discarded("invalid")
     await testHook?.("full-decode", filePath)
     let value: PersistedConversation
@@ -641,7 +656,7 @@ async function readConversationFileWithStatus(
       ? { status: "restored", value, identity, sourcePath }
       : discarded("expired")
   } finally {
-    if (!keepOpen) await handle.close()
+    if (!keepOpen && !closed) await handle.close()
   }
 }
 
@@ -725,7 +740,7 @@ async function writeConversationFile(cacheDir: string, value: PersistedConversat
   await ensureCacheDirectory(directory)
   try {
     await writeFile(tempPath, compressed, { mode: 0o600 })
-    await rename(tempPath, filePath)
+    await replaceFile(tempPath, filePath)
     trace(
       `conversation persistence: snapshot written sessionKey=${value.sessionKey} ` +
         `fileBytes=${compressed.length} protobufBytes=${protobufBytes.length} ` +
@@ -792,7 +807,7 @@ async function invalidateCacheCandidate(filePath: string, identity: FileIdentity
 /** A reader can recover a quarantined copy after the live snapshot disappears. Invalidate those copies too. */
 async function invalidateSessionSnapshots(store: ConversationStore, filePath: string): Promise<void> {
   const invalidate = async (candidate: string) => {
-    let handle
+    let handle: FileHandle | undefined
     try {
       handle = await openSnapshot(candidate)
     } catch (error) {
@@ -803,10 +818,15 @@ async function invalidateSessionSnapshots(store: ConversationStore, filePath: st
       const stat = await handle.stat({ bigint: true })
       const header = await readConversationCacheHeader(handle)
       if (header.status === "metadata" && header.value.sessionKey === store.sessionKey) {
+        if (!PIN_SNAPSHOTS) {
+          const inspected = handle
+          handle = undefined
+          await inspected.close()
+        }
         await invalidateCacheCandidate(candidate, stat)
       }
     } finally {
-      await handle.close()
+      await handle?.close()
     }
   }
   try {
@@ -829,17 +849,23 @@ function queueDelete(store: ConversationStore, expectedConversationId?: string):
       if (expectedConversationId === undefined) return invalidateSessionSnapshots(store, filePath)
       const opened = await openConversationFile(filePath)
       if (!opened) return
+      let handle: FileHandle | undefined = opened.handle
       try {
-        const stat = await opened.handle.stat({ bigint: true })
-        const header = await readConversationCacheHeader(opened.handle)
+        const stat = await handle.stat({ bigint: true })
+        const header = await readConversationCacheHeader(handle)
         if (header.status !== "metadata" || header.value.sessionKey !== store.sessionKey ||
             header.value.conversationId !== expectedConversationId) return
+        if (!PIN_SNAPSHOTS) {
+          const inspected = handle
+          handle = undefined
+          await inspected.close()
+        }
         if (opened.sourcePath === filePath) await discardCacheCandidate(filePath, stat)
         else await unlink(opened.sourcePath).catch((error) => {
           if (errorCode(error) !== "ENOENT") throw error
         })
       } finally {
-        await opened.handle.close()
+        await handle?.close()
       }
     })
   })
@@ -937,7 +963,7 @@ async function pruneConversationDirectory(cacheDir: string, now: number, signal:
     // session's snapshot still expires by its persisted age without restart.
     await maintainEntry(entry.name, signal, () => withFileOperation(filePath, async () => {
       signal.throwIfAborted()
-      let handle
+      let handle: FileHandle | undefined
       try {
         handle = await openSnapshot(filePath)
       } catch (error) {
@@ -954,12 +980,17 @@ async function pruneConversationDirectory(cacheDir: string, now: number, signal:
         else if (header.status === "metadata" && !isFresh(header.value, now)) status = "expired"
         if (!status) return
         signal.throwIfAborted()
+        if (!PIN_SNAPSHOTS) {
+          const inspected = handle
+          handle = undefined
+          await inspected.close()
+        }
         if (await discardCacheCandidate(filePath, identity, signal) === "removed") {
           recordStartupDiscard(cacheDir, entry.name, status)
           trace(`conversation persistence: maintenance discarded ${status} snapshot file=${entry.name}`)
         }
       } finally {
-        await handle.close()
+        await handle?.close()
       }
     }))
   }
