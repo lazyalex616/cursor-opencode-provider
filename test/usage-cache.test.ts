@@ -14,6 +14,7 @@ import {
 import { USAGE_CACHE_DIR } from "../src/shared.js"
 import { USAGE_SNAPSHOT_VERSION, type CursorUsageSnapshot } from "../src/usage-limits.js"
 import { useTempHostCache } from "./host-cache.js"
+import { posixModes } from "./platform.js"
 
 useTempHostCache()
 
@@ -107,7 +108,7 @@ describe("readUsage", () => {
     const text = await readFile(fileA, "utf8")
     expect(text).not.toContain(tokenA)
     expect(text).not.toContain("user-a")
-    expect((await stat(fileA)).mode & 0o777).toBe(0o600)
+    if (posixModes) expect((await stat(fileA)).mode & 0o777).toBe(0o600)
     expect(await readdir(path.join(cacheRoot, USAGE_CACHE_DIR))).toHaveLength(2)
 
     // A second process starts with no memory of its own.

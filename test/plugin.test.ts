@@ -39,6 +39,7 @@ import {
 } from "../src/host-agent-mode.js"
 import { reapBackgroundSpawn } from "./background-spawn.js"
 import { withTempHostCache } from "./host-cache.js"
+import { posixOnly } from "./platform.js"
 import { withHostShellExitNotice } from "../src/shell-timeout.js"
 
 // Characters safeLabel must remove from emitted names/keys (issue #2).
@@ -181,7 +182,7 @@ describe("package root exports", () => {
       await hooks["chat.params"]!({ sessionID: "s", model: { providerID: "cursor" }, agent: "build" } as any, params as any)
       await hooks["chat.params"]!({ sessionID: "s", model: { providerID: "cursor" }, agent: "plan" } as any, params as any)
       expect(seen).toEqual([{ worktree: "/repo", vcs: true, created: 17, slug: "calm-wizard" }])
-      expect(hostPlanFileFor("s")).toBe("/repo/.host/plans/17-calm-wizard.md")
+      expect(hostPlanFileFor("s")).toBe(path.resolve("/repo/.host/plans/17-calm-wizard.md"))
     } finally {
       if (previous === undefined) delete (globalThis as Record<PropertyKey, unknown>)[HOST_PATH_BRIDGE]
       else (globalThis as Record<PropertyKey, unknown>)[HOST_PATH_BRIDGE] = previous
@@ -793,7 +794,7 @@ describe("CursorPlugin shell result hooks", () => {
     expect(original.parts[0]!.state.status).toBe("completed")
   })
 
-  it("releases an unstarted reservation on persisted error state without an after hook or continuation", async () => {
+  it.skipIf(posixOnly)("releases an unstarted reservation on persisted error state without an after hook or continuation", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "cursor-classic-rejected-"))
     try {
       const plugin = await CursorPlugin({ directory: root } as never)
@@ -939,7 +940,7 @@ describe("CursorPlugin shell result hooks", () => {
     expect(injector).toContain("exec /bin/sh")
   }))
 
-  it("replaces background fallback with a short wrapper command for sh", () => withTempHostCache(async () => {
+  it.skipIf(posixOnly)("replaces background fallback with a short wrapper command for sh", () => withTempHostCache(async () => {
     const plugin = await CursorPlugin({ directory: process.cwd() } as never)
     await plugin.config?.({ shell: "/bin/sh" } as never)
     const callID = "cursor_hook_bg_spawn_sh"

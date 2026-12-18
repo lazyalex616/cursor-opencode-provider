@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { sessionManager, type CursorSession } from "../src/session.js"
@@ -575,8 +576,8 @@ describe("deliverContinuationResults", () => {
 
   it("upgrades a host-authorized external edit read to complete content", async () => {
     const writes: Uint8Array[] = []
-    const root = fs.mkdtempSync(path.join("/tmp", "cursor-edit-workspace-"))
-    const externalRoot = fs.mkdtempSync(path.join("/tmp", "cursor-edit-authorized-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-workspace-"))
+    const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-authorized-"))
     const target = path.join(externalRoot, "large.ts")
     const source = `${"export const line = true\n".repeat(3000)}export const tail = true\n`
     fs.writeFileSync(target, source)
@@ -615,7 +616,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["symlink", "replacement"])("does not upgrade an authorized read after a %s swaps its target", async kind => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-swapped-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-swapped-"))
     try {
       const target = path.join(root, "target.txt")
       const secret = path.join(root, "secret.txt")
@@ -645,7 +646,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["permission_denied", "rejected", "interrupted"] as const)("does not upgrade a correlated read marked %s without error text", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-read-status-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-read-status-"))
     const target = path.join(root, "target.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {
@@ -667,7 +668,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["The user denied this read", "read failed", ""])("never upgrades a failed correlated workspace read (%s)", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-denied-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-denied-"))
     const target = path.join(root, "secret.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {
