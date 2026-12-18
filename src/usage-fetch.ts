@@ -77,10 +77,11 @@ async function fetchUsageEvents(
       if (typeof id === "string" && id !== "") events.set(id, event)
       else anonymous.push(event)
     }
-    if (rows.length < EVENTS_PAGE_SIZE) {
-      const all = [...events.values(), ...anonymous]
-      return all.length === expected ? all : undefined
-    }
+    const total = events.size + anonymous.length
+    // Stop as soon as the rows add up, so an exact multiple of the page size
+    // needs no extra call and the page cap keeps a complete final page.
+    if (total === expected) return [...events.values(), ...anonymous]
+    if (rows.length < EVENTS_PAGE_SIZE) return undefined
   }
   return undefined
 }

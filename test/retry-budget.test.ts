@@ -37,6 +37,32 @@ describe("Cursor CLI retry budgets", () => {
     expect(retryTurnKey([...prompt, { role: "user", content: [{ type: "file", data: new Uint8Array([1]), mediaType: "image/png" }] }])).not.toBe(key)
   })
 
+  it("keys attachments by their bytes without expanding them into JSON", () => {
+    const file = (data: Uint8Array): LanguageModelV3Prompt => [{ role: "user", content: [{ type: "file", data, mediaType: "video/mp4" }] }]
+    const big = new Uint8Array(8 * 1024 * 1024).map((_, index) => index % 251)
+    const stringify = JSON.stringify
+    let longest = 0
+    JSON.stringify = ((...args: Parameters<typeof stringify>) => {
+      const text = stringify(...args)
+      longest = Math.max(longest, text?.length ?? 0)
+      return text
+    }) as typeof JSON.stringify
+    let key: string
+    try {
+      key = retryTurnKey(file(big))
+    } finally {
+      JSON.stringify = stringify
+    }
+    expect(longest).toBeLessThan(1_000)
+    expect(retryTurnKey(file(Buffer.from(big)))).toBe(key)
+    const changed = big.slice()
+    changed[changed.length - 1] ^= 1
+    expect(retryTurnKey(file(changed))).not.toBe(key)
+    const a = { type: "file" as const, data: Uint8Array.of(1), mediaType: "image/png" }
+    const b = { type: "file" as const, data: Uint8Array.of(2), mediaType: "image/png" }
+    expect(retryTurnKey([{ role: "user", content: [a, b] }])).not.toBe(retryTurnKey([{ role: "user", content: [b, a] }]))
+  })
+
   it("shares a turn's budget across its host retries", () => {
     const original = turnRetryBudget("session", "original")
     reserveRetry(original, server())

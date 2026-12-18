@@ -1,5 +1,5 @@
 import { CURSOR_API_HOST, CONNECT_PROTOCOL_VERSION, SERVER_CONFIG_PATH } from "../shared.js"
-import { decodeFramePayload, encodeFrame, encodeGzipFrame, FLAG_END_STREAM, streamFrames } from "../protocol/framing.js"
+import { decodeFramePayload, encodeFrame, encodeGzipFrame, FLAG_END_STREAM, FrameAssembler } from "../protocol/framing.js"
 import { createCursorChecksumHeader } from "../protocol/checksum.js"
 import { getDeviceIds } from "../protocol/device-id.js"
 import { resolveClientVersion } from "../protocol/client-version.js"
@@ -1010,7 +1010,7 @@ export async function bidiRunStream(
   const terminalListeners = new Set<(event: BidiTerminalEvent) => void>()
 
   const inboundFrames: Array<{ flags: number; payload: Uint8Array }> = []
-  const pendingChunks: Uint8Array[] = []
+  let inboundAssembler = new FrameAssembler()
   let inboundEnded = false
   let inboundFailure: Error | undefined
   let inboundWaiter:
@@ -1070,7 +1070,7 @@ export async function bidiRunStream(
   const finishInbound = (error?: Error) => {
     if (error) {
       inboundFailure = error
-      pendingChunks.length = 0
+      inboundAssembler = new FrameAssembler()
     } else if (!inboundFailure) {
       inboundEnded = true
     }
@@ -1219,13 +1219,8 @@ export async function bidiRunStream(
     armReadIdleWatchdog()
     noteSessionInbound(session)
     if (inboundEnded || inboundFailure) return
-    pendingChunks.push(new Uint8Array(chunk))
-    const merged = mergeBuffers(pendingChunks)
-    const parsed = Array.from(streamFrames(merged))
-    const consumed = parsed.reduce((sum, frame) => sum + 5 + frame.payload.length, 0)
-    pendingChunks.length = 0
-    if (consumed < merged.length) pendingChunks.push(merged.subarray(consumed))
-    for (const frame of parsed) {
+    // One copy per chunk; the assembler copies a frame's bytes only once it is whole.
+    for (const frame of inboundAssembler.push(new Uint8Array(chunk))) {
       frameArrivals.set(frame, ++lastArrival)
       if (compress && frame.flags & FLAG_END_STREAM) noteCompressionStatus(endStreamStatus(frame))
       enqueueFrame(frame)
@@ -1336,7 +1331,7 @@ export async function bidiRunStream(
     locallyClosed = true
     writable = false
     inboundFrames.length = 0
-    pendingChunks.length = 0
+    inboundAssembler = new FrameAssembler()
     finishInbound()
     stopInboundReader()
     settleTerminal({ kind: "local-close" })
@@ -1538,19 +1533,6 @@ export async function bidiRunStream(
       return () => terminalListeners.delete(listener)
     },
   }
-}
-
-function mergeBuffers(buffers: Uint8Array[]): Uint8Array {
-  if (buffers.length === 0) return new Uint8Array(0)
-  if (buffers.length === 1) return buffers[0]
-  const total = buffers.reduce((s, b) => s + b.length, 0)
-  const merged = new Uint8Array(total)
-  let offset = 0
-  for (const b of buffers) {
-    merged.set(b, offset)
-    offset += b.length
-  }
-  return merged
 }
 
 export function makeRequestId(): string {

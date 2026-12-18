@@ -3,8 +3,11 @@
  * for its sidebar and footer. The server shares its cache across clients.
  */
 
-import { createSignal, type Accessor } from "solid-js"
+import { createSignal } from "solid-js"
 import type { UsageState } from "./usage-cache.js"
+
+/** Solid's accessor shape; declared here so the published types need no `solid-js`. */
+export type Accessor<T> = () => T
 
 /** The server refreshes a watched snapshot after five minutes (`USAGE_REFRESH_MS`). */
 export const USAGE_POLL_MS = 5 * 60_000
@@ -64,6 +67,8 @@ export function createUsageFeed(client: UsageClient, enabled: Accessor<boolean>)
   let retry: ReturnType<typeof setTimeout> | undefined
   let unsubscribe: (() => void) | undefined
   let disposed = false
+  /** Counts pushed `changed` events; a read that started before the latest one is older than it. */
+  let pushes = 0
 
   const apply = (value: unknown) => {
     const next = usageState(value)
@@ -71,6 +76,11 @@ export function createUsageFeed(client: UsageClient, enabled: Accessor<boolean>)
     setState(next)
     setReached(true)
     return true
+  }
+
+  const push = (value: unknown) => {
+    if (usageState(value)) pushes++
+    apply(value)
   }
 
   const scheduleRetry = () => {
@@ -87,15 +97,20 @@ export function createUsageFeed(client: UsageClient, enabled: Accessor<boolean>)
     if (loading || disposed || !enabled()) return
     loading = true
     loadedAt = Date.now()
+    const seen = pushes
     void client.get(refresh ? { refresh: true } : {})
       .then((value) => {
-        if (disposed || !apply(value)) return
+        if (disposed) return
+        // A push that arrived meanwhile is newer than this answer (and may be another account's).
+        if (pushes !== seen) {
+          if (usageState(value)) setReached(true)
+        } else if (!apply(value)) return
         retryDelay = FIRST_RETRY_MS
         // Applying the state can synchronously dispose the reactive owner.
-        if (!disposed) unsubscribe ??= client.events.on("changed", (event) => { apply(event.data) })
+        if (!disposed) unsubscribe ??= client.events.on("changed", (event) => { push(event.data) })
       })
       .catch((error: unknown) => {
-        if (disposed) return
+        if (disposed || pushes !== seen) return
         if (reached()) setState({ ...state(), error: errorText(error) })
       })
       .finally(() => {

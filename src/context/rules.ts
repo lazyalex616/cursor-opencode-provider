@@ -31,12 +31,49 @@ async function readJsonConfig(dir: string): Promise<OpencodeJson> {
         token => token.startsWith('"') ? token : " ")
       const stripped = uncommented.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g,
         token => token.startsWith('"') ? token : "")
-      return JSON.parse(stripped) as OpencodeJson
+      return normalizeConfig(JSON.parse(stripped))
     } catch {
       return {}
     }
   }
   return {}
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+/** A plugin entry is a spec string or OpenCode 2's `{ package, options }` form. */
+function pluginSpec(entry: unknown): string | undefined {
+  if (typeof entry === "string") return entry || undefined
+  const spec = isRecord(entry) ? entry.package : undefined
+  return typeof spec === "string" && spec ? spec : undefined
+}
+
+function pluginSpecs(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.map(pluginSpec).filter((spec): spec is string => spec !== undefined)
+}
+
+/**
+ * OpenCode 2 declares servers under `mcp.servers`; the older flat `mcp` map is
+ * still read. Either way the result is keyed by server id.
+ */
+function mcpServers(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined
+  return isRecord(value.servers) ? value.servers : value
+}
+
+function normalizeConfig(value: unknown): OpencodeJson {
+  if (!isRecord(value)) return {}
+  const config = { ...value } as OpencodeJson & Record<string, unknown>
+  const plugin = pluginSpecs(value.plugin)
+  const plugins = pluginSpecs(value.plugins)
+  const mcp = mcpServers(value.mcp)
+  if (plugin) config.plugin = plugin; else delete config.plugin
+  if (plugins) config.plugins = plugins; else delete config.plugins
+  if (mcp) config.mcp = mcp; else delete config.mcp
+  return config
 }
 
 /** Same truthy rule as OpenCode's Flag.OPENCODE_DISABLE_PROJECT_CONFIG. */

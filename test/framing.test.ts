@@ -1,5 +1,52 @@
 import { describe, it, expect } from "bun:test"
-import { encodeFrame, decodeFramePayload, streamFrames, FLAG_GZIP } from "../src/protocol/framing.js"
+import { encodeFrame, decodeFramePayload, FrameAssembler, streamFrames, FLAG_GZIP } from "../src/protocol/framing.js"
+
+describe("FrameAssembler", () => {
+  const wire = () => {
+    const a = encodeFrame(0, Uint8Array.from([1, 2, 3]))
+    const b = encodeFrame(2, new Uint8Array(0))
+    const c = encodeFrame(0, Uint8Array.from({ length: 40 }, (_, i) => i))
+    const bytes = new Uint8Array(a.length + b.length + c.length)
+    bytes.set(a, 0); bytes.set(b, a.length); bytes.set(c, a.length + b.length)
+    return bytes
+  }
+
+  it("yields the same frames, in order, for every split of the stream", () => {
+    const bytes = wire()
+    const expected = Array.from(streamFrames(bytes)).map((frame) => [frame.flags, [...frame.payload]])
+    for (let first = 0; first <= bytes.length; first++) {
+      for (let second = first; second <= bytes.length; second++) {
+        const assembler = new FrameAssembler()
+        const got = [bytes.subarray(0, first), bytes.subarray(first, second), bytes.subarray(second)]
+          .flatMap((chunk) => assembler.push(chunk))
+        expect(got.map((frame) => [frame.flags, [...frame.payload]])).toEqual(expected)
+        expect(assembler.pendingBytes).toBe(0)
+      }
+    }
+  })
+
+  it("keeps a partial next header and copies a large message only once", () => {
+    const payload = new Uint8Array(1 << 20).fill(7)
+    const bytes = new Uint8Array([...encodeFrame(0, payload), 0, 0])
+    const assembler = new FrameAssembler()
+    const frames = []
+    const set = Uint8Array.prototype.set
+    let copied = 0
+    Uint8Array.prototype.set = function (this: Uint8Array, source: ArrayLike<number>, offset?: number) {
+      copied += source.length
+      return set.call(this, source, offset)
+    }
+    try {
+      for (let offset = 0; offset < bytes.length; offset += 1024) frames.push(...assembler.push(bytes.subarray(offset, offset + 1024)))
+    } finally {
+      Uint8Array.prototype.set = set
+    }
+    expect(frames).toHaveLength(1)
+    expect(frames[0]!.payload.length).toBe(payload.length)
+    expect(copied).toBeLessThanOrEqual(payload.length + 1024)
+    expect(assembler.pendingBytes).toBe(2)
+  })
+})
 
 describe("encodeFrame", () => {
   it("encodes a simple frame", () => {

@@ -24,7 +24,7 @@ export function isCursorImageSaveTool(name: string, toolDescription?: string): b
 export const cursorImageSaveTool = {
   description,
   args: {
-    image_id: { type: "string", description: idDescription },
+    image_id: { type: "string" as const, description: idDescription },
   },
   execute: executeCursorImageSave,
 }

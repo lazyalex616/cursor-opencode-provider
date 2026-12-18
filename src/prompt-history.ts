@@ -161,7 +161,22 @@ export function retryTurnKey(prompt: LanguageModelV3CallOptions["prompt"]): stri
   })
   let end = messages.length
   while (end > 0 && messages[end - 1]!.role !== "user") end--
-  return createHash("sha256").update(JSON.stringify(messages.slice(0, end))).digest("hex")
+  return createHash("sha256").update(JSON.stringify(messages.slice(0, end), binaryDigest)).digest("hex")
+}
+
+/**
+ * Hash attachment bytes instead of serializing them: JSON writes a typed array
+ * as one property per byte (and a Buffer as a byte array via its toJSON).
+ * `this[key]` is the value before toJSON, so Buffers are caught too.
+ */
+function binaryDigest(this: unknown, key: string, value: unknown): unknown {
+  const raw = (this as Record<string, unknown> | null)?.[key] ?? value
+  const bytes = raw instanceof Uint8Array ? raw
+    : raw instanceof ArrayBuffer ? new Uint8Array(raw)
+      : ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+        : undefined
+  if (!bytes) return value
+  return { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }
 }
 
 /** All user messages after the last assistant/tool boundary form one live user turn. */

@@ -5,7 +5,7 @@ import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { imageContentHash } from "../src/image-bytes.js"
 import { cursorImageSaveTool } from "../src/image-save-tool.js"
 import {
-  DEFAULT_NATIVE_MEDIA, GENERATION_OPTION, MAX_INLINE_VIDEO_BYTES, VIDEO_OPTION, modelMatches, nativeAccess, nativeSelection,
+  DEFAULT_NATIVE_MEDIA, GENERATION_OPTION, MAX_INLINE_VIDEO_BYTES, MEDIA_REJECTION_PREFIX, VIDEO_OPTION, modelMatches, nativeAccess, nativeSelection,
   parseNativeMedia, readPdfPart, readVideoPart, restoreSelectedVideos,
 } from "../src/native-media.js"
 import {
@@ -243,6 +243,34 @@ describe("request-local native media", () => {
     const unproven = event([clip, next])
     await leaveFailedMediaInHistory(unproven, async () => { throw new Error("missing history") })
     expect(unproven.messages).toEqual([clip, next])
+  })
+
+  it("drops a clip that any local media validator rejected, so the next text turn can go out", async () => {
+    const access = (id: string) => nativeAccess(config, id)
+    const bad = [
+      { mediaType: "video/mp4", source: { type: "bytes", data: Buffer.from("not an mp4 container") } },
+      { mediaType: "video/mp4", source: { type: "uri", uri: "file:///clip.mp4" } },
+      { mediaType: "video/avi", source: { type: "bytes", data: Buffer.from("avi") } },
+    ]
+    expect(access(videoModel).video).toBe(true)
+    for (const media of bad) {
+      const clip = { role: "user", id: "a", content: [{ type: "media", media }] }
+      let message = ""
+      try {
+        const first = event([clip])
+        scopeMediaRequest(first, config, videoModel, true)
+        selectTurnVideos(first, videoModel)
+      } catch (error) { message = (error as Error).message }
+      expect(message).toStartWith(MEDIA_REJECTION_PREFIX)
+      const next = { role: "user", id: "b", content: [{ type: "text", text: "plain question" }] }
+      const later = event([clip, next])
+      await leaveFailedMediaInHistory(later, async () => [
+        { type: "user", id: "a" }, { type: "idle", outcome: "failed", error: { type: "unknown", message } }, { type: "user", id: "b" },
+      ])
+      expect(later.messages).toEqual([next])
+      scopeMediaRequest(later, config, videoModel, true)
+      selectTurnVideos(later, videoModel)
+    }
   })
 
   it("requires model selection, ignores non-Gemini video grants and adds no models", () => {

@@ -16,11 +16,11 @@ This project is an enhanced and fixed version of [oakimov/cursor-opencode-provid
 > - **Fixed:** reasoning display, isolation from other providers, image saves, history after model switches, per-request tool permissions, Windows-specific issues.
 > - **Why use this version:** media works without setup, other providers in the same OpenCode stay untouched, and long sessions survive model switches, compaction and restarts.
 >
-> Found a problem or have an idea? [Issues](https://github.com/lazyalex616/cursor-opencode-provider/issues) and [pull requests](https://github.com/lazyalex616/cursor-opencode-provider/pulls) are very welcome. Fixes that also apply upstream are offered back to the original project.
+> Found a problem or have an idea? [Pull requests](https://github.com/lazyalex616/cursor-opencode-provider/pulls) are very welcome. Problems that also affect the original project belong in its [issue tracker](https://github.com/oakimov/cursor-opencode-provider/issues), and fixes that also apply upstream are offered back to it.
 
 ## What's new
 
-**Next release**
+**0.11.0**
 
 - **Native media, built in.** PDFs, pasted images and short videos reach the model the way the Grok Build client sends them. See [Native media](#native-media).
 - **Video history survives a model switch.** Moving from a Gemini model to one without video input keeps the earlier observations as text; a failed media request no longer blocks the next text-only turn.

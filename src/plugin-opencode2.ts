@@ -56,6 +56,7 @@ import { registerCursorArtifactSaveTool, registerCursorImagePathTool, registerCu
 import { CURSOR_ARTIFACT_SAVE_TOOL, isArtifactSaver } from "./native-output.js"
 import { CURSOR_IMAGE_PATH_TOOL, isCursorImagePathTool, isCursorImageSaveTool } from "./image-save-tool.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
+import { forgetConversationSession } from "./protocol/conversation-bind.js"
 import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
 import { clearSessionTodos } from "./todo-store.js"
@@ -185,12 +186,25 @@ const refusals = processShared("opencode2-tool-refusals.v1", () => new Map<strin
 /** The server and direct subpaths can be loaded together. Share an in-flight
  * setup by host context, never by directory: a replacement Location is a new
  * owner even when it points at the same workspace. */
-function oncePerContext(install: (ctx: PluginContext) => Promise<Cleanup>) {
+type Rollback = Array<() => unknown>
+
+function oncePerContext(install: (ctx: PluginContext, rollback: Rollback) => Promise<Cleanup>) {
   const active = new WeakMap<PluginContext, { ready: Promise<Cleanup>; owners: number }>()
+  // A setup that fails part-way releases what it already registered, in
+  // reverse order, so a retry does not stack a second set of callbacks.
+  const installOrRollBack = async (ctx: PluginContext): Promise<Cleanup> => {
+    const rollback: Rollback = []
+    try {
+      return await install(ctx, rollback)
+    } catch (error) {
+      for (const undo of rollback.reverse()) await Promise.resolve().then(undo).catch(() => {})
+      throw error
+    }
+  }
   return async (ctx: PluginContext): Promise<Cleanup> => {
     let registration = active.get(ctx)
     if (!registration) {
-      registration = { ready: Promise.resolve().then(() => install(ctx)), owners: 0 }
+      registration = { ready: Promise.resolve().then(() => installOrRollBack(ctx)), owners: 0 }
       active.set(ctx, registration)
     }
     const owned = registration
@@ -214,7 +228,7 @@ function oncePerContext(install: (ctx: PluginContext) => Promise<Cleanup>) {
 const plugin: Plugin2 = {
   id: "cursor.provider",
 
-  setup: oncePerContext(async (ctx: PluginContext): Promise<Cleanup> => {
+  setup: oncePerContext(async (ctx: PluginContext, rollback: Rollback): Promise<Cleanup> => {
     const cacheDir = opencodeGlobalCacheDir()
     const workspaceRoot = ctx.location?.directory || process.cwd()
     const mediaOptions = parseNativeMedia(ctx.options?.nativeMedia)
@@ -246,7 +260,9 @@ const plugin: Plugin2 = {
     // plugin reload, then disposes older setups: each cleanup removes only
     // what its own setup installed.
     const disposeNativePlansDir = setNativePlansDir(opencode2PlanDir())
+    rollback.push(disposeNativePlansDir)
     let disposeHostAgentModeSwitch: (() => void) | undefined
+    rollback.push(() => disposeHostAgentModeSwitch?.())
     trace(`opencode2 plugin: setup directory=${workspaceRoot}`)
     const hasShellEnvHook = typeof ctx.shell?.hook === "function"
     const permissionCalls = new Map<string, PendingPermissionCall>()
@@ -365,6 +381,10 @@ const plugin: Plugin2 = {
     let models: ModelInfo[] = []
     let sourceConnection: ConnectionInfo | undefined
     let disposed = false
+    rollback.push(async () => {
+      disposed = true
+      for (const registration of [...registrations].reverse()) await registration.dispose().catch(() => {})
+    })
     let inventoryPublished = false
     let candidateInventory: { models: ModelInfo[]; connection?: ConnectionInfo; current: () => boolean } | undefined
 
@@ -802,16 +822,18 @@ const plugin: Plugin2 = {
       refreshRetryDelayMs = 0
     }
     const noteRefreshFailure = () => {
-      if (!loadedCatalog) return
-      refreshRetryDelayMs = Math.min(
-        Math.max(refreshRetryDelayMs * 2, MODEL_REFRESH_RETRY_MIN_MS),
-        MODEL_REFRESH_RETRY_MAX_MS,
-      )
+      // Without a catalog, back off on a shorter scale: the picker is empty,
+      // but unrelated host activity must not turn an outage into a request storm.
+      const [min, max] = loadedCatalog
+        ? [MODEL_REFRESH_RETRY_MIN_MS, MODEL_REFRESH_RETRY_MAX_MS]
+        : [MODEL_COLD_RETRY_MIN_MS, MODEL_COLD_RETRY_MAX_MS]
+      refreshRetryDelayMs = Math.min(Math.max(refreshRetryDelayMs * 2, min), max)
       refreshRetryAt = Date.now() + refreshRetryDelayMs
     }
     const ensureModels = (timeoutMs = MODEL_READINESS_TIMEOUT_MS): Promise<void> => {
       if (disposed) return Promise.resolve()
-      if (loadedCatalog && (isCacheFresh(loadedCatalog) || Date.now() < refreshRetryAt)) return Promise.resolve()
+      if (loadedCatalog && isCacheFresh(loadedCatalog)) return Promise.resolve()
+      if (Date.now() < refreshRetryAt) return Promise.resolve()
       // If credentials change during an existing discovery, wait for that
       // attempt and immediately run again. The generation check prevents the
       // older attempt from suppressing the account-scoped refresh.
@@ -893,6 +915,7 @@ const plugin: Plugin2 = {
       refreshModels()
     }, RETRY_INTERVAL_MS)
     ;(retry as unknown as { unref?: () => void }).unref?.()
+    rollback.push(() => clearInterval(retry))
 
     // ── Usage limits ────────────────────────────────────────
     const usage = await registerCursorUsage(ctx).catch((error: unknown) => {
@@ -920,10 +943,12 @@ const plugin: Plugin2 = {
     // Own the observer before iteration: an iterator can throw synchronously
     // and invoke onStreamClosed before subscribeSessionActivity returns.
     observePermissionCalls()
+    rollback.push(releasePermissionCalls)
     const unsubscribe = subscribeSessionActivity(ctx, refreshModels, onCredentialSwitch, onHostEvent, () => {
       hostEventsObserved = false
       releasePermissionCalls()
     })
+    rollback.push(() => unsubscribe?.())
     hostEventsObserved = !!unsubscribe && observingPermissions
     if (!unsubscribe) releasePermissionCalls()
 
@@ -959,6 +984,8 @@ const SHUTDOWN_SAVE_TIMEOUT_MS = 2_000
 const MODEL_READINESS_TIMEOUT_MS = 10_000
 const MODEL_REFRESH_RETRY_MIN_MS = 60_000
 const MODEL_REFRESH_RETRY_MAX_MS = 15 * 60_000
+const MODEL_COLD_RETRY_MIN_MS = 5_000
+const MODEL_COLD_RETRY_MAX_MS = 60_000
 
 function modelReadinessTimeout(): CursorTransportError {
   return new CursorTransportError(
@@ -1085,6 +1112,7 @@ function applySessionActivity(event: any, onCredentialSwitch?: () => void): void
         forgetEarlySteers(id)
         clearActiveCursorMode(id)
         cancelHostAgentModeSwitch(id)
+        forgetConversationSession(id)
         for (const waiter of [...(switchReactionWaiters.get(id) ?? [])]) waiter.cancel()
       }
       break

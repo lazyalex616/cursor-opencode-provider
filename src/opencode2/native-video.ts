@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { MAX_INLINE_VIDEO_BYTES, MAX_INLINE_VIDEOS, readVideoPart, userBatchStart, VIDEO_OPTION } from "../native-media.js"
+import { MAX_INLINE_VIDEO_BYTES, MAX_INLINE_VIDEOS, readVideoPart, rejectMedia, userBatchStart, VIDEO_OPTION } from "../native-media.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import { hostTailNote } from "../prompt-history.js"
 import { asRecord } from "../values.js"
@@ -27,8 +27,8 @@ export function selectTurnVideos(event: SessionContext, model: string): void {
       const mediaType = asset?.mediaType
       if (typeof mediaType !== "string" || !mediaType.startsWith("video/")) return part
       const source = asRecord(asset?.source)
-      if (source?.type !== "bytes" && source?.type !== "base64") throw new Error("Grok Build video needs inline file data")
-      if (files.length >= MAX_INLINE_VIDEOS) throw new Error("Too many inline videos in one Grok Build turn")
+      if (source?.type !== "bytes" && source?.type !== "base64") rejectMedia("Grok Build video needs inline file data")
+      if (files.length >= MAX_INLINE_VIDEOS) rejectMedia("Too many inline videos in one Grok Build turn")
       const file = readVideoPart({ mediaType, filename: item.filename, data: source.data }, remaining)
       remaining -= file.data.length
       const slot = `[cursor-video:${randomUUID()}]`

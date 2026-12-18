@@ -78,7 +78,7 @@
     "build": "tsc",
     "build:pdf": "node scripts/build-pdf.mjs",
     "test:pdf": "node scripts/build-pdf.mjs --test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.scripts.json",
     "test": "bun test",
     "test:coverage": "bun test --coverage --coverage-reporter=lcov && bun scripts/strip-copied-coverage.ts",
     "test:node-http2": "bun run build && node test/node-http2-cleanup.mjs && node test/node-http2-drain.mjs && node test/node-http2-session-memory.mjs && node test/node-http2-resend.mjs",
@@ -90,10 +90,11 @@
     "generate:images": "bun run scripts/probe-cursor-image-input.ts",
     "generate:images:check": "bun run scripts/probe-cursor-image-input.ts -- --check",
     "test:package": "bun run build && node test/package-surface.mjs",
-    "prepublishOnly": "bun run build && node test/package-surface.mjs"
+    "prepublishOnly": "bun run build && node test/package-surface.mjs && node test/release-artifacts.mjs"
   },
   "dependencies": {
     "@ai-sdk/provider": "3.0.15",
+    "@types/json-schema": "7.0.15",
     "protobufjs": "^7.6.6"
   },
   "overrides": {

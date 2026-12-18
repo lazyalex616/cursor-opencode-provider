@@ -54,6 +54,9 @@ export async function registerCursorUsage(
   let watching: { readonly key: string; readonly stop: () => void } | undefined
   /** Bumped whenever the followed account changes; a read that ends after a bump is stale. */
   let generation = 0
+  /** Bumped synchronously on every credential change, before any lookup can resolve. */
+  let connection = 0
+  let expiry: ReturnType<typeof setTimeout> | undefined
   let registration: RpcRegistration<typeof cursorUsageRpc> | undefined
 
   const emit = (state: UsageState) => {
@@ -63,6 +66,8 @@ export async function registerCursorUsage(
     })
   }
 
+  const watched = () => !disposed && now() - lastReadAt <= CONSUMER_WINDOW_MS
+
   /** Follows the active account: one watch, replaced when the token's account changes. */
   const follow = (token: string) => {
     const { key } = usageAccountKey(token)
@@ -70,7 +75,10 @@ export async function registerCursorUsage(
     unfollow()
     // A report the previous account's watch delivers after this is dropped.
     const stop: () => void = watchUsage(token, (state) => {
-      if (watching?.stop === stop) emit(state)
+      if (watching?.stop !== stop) return
+      // Nobody has read for a whole consumer window: stop watching until the next read.
+      if (!watched()) return unfollow()
+      emit(state)
     }, { ...(options.cacheRoot ? { cacheRoot: options.cacheRoot } : {}), now })
     watching = { key, stop }
   }
@@ -81,22 +89,45 @@ export async function registerCursorUsage(
     generation++
   }
 
+  /** The watch ends with the consumer window; the next read starts it again. */
+  const renewExpiry = () => {
+    if (expiry) clearTimeout(expiry)
+    expiry = setTimeout(() => {
+      expiry = undefined
+      if (!watched()) unfollow()
+    }, CONSUMER_WINDOW_MS + 1_000)
+    ;(expiry as unknown as { unref?: () => void }).unref?.()
+  }
+
   /**
    * The active account's usage. A read the login switch overtook (its fetch's
-   * renewal found another account, or another read followed one meanwhile) is
-   * read again for the current account; `restarted`: once already.
+   * renewal found another account, a credential change arrived during its
+   * lookup, or another read followed one meanwhile) is read again for the
+   * current account; `restarted`: once already.
    */
   const read = async (maxAgeMs: number, ignoreBackoff = false, restarted = false): Promise<UsageState> => {
+    const started = connection
+    const overtaken = () => connection !== started && !disposed
     let token: string
     try {
       token = await requireCursorAccessToken(ctx.integration)
     } catch (error) {
+      // A failed lookup of the previous login says nothing about the current one.
+      if (overtaken()) {
+        if (restarted) throw new UsageAccountChangedError()
+        return read(maxAgeMs, ignoreBackoff, true)
+      }
       if (error instanceof CursorAuthError && error.code === "no_credential") {
         // No account: another process's writes to the last one's usage are not news.
         unfollow()
         return { snapshot: null, error: "Connect Grok Build to see its usage" }
       }
       return { snapshot: null, error: errorMessage(error) }
+    }
+    // A lookup that resolved the previous login must not reclaim the watch.
+    if (overtaken()) {
+      if (restarted) throw new UsageAccountChangedError()
+      return read(maxAgeMs, ignoreBackoff, true)
     }
     follow(token)
     const account = generation
@@ -125,7 +156,7 @@ export async function registerCursorUsage(
       return read(maxAgeMs, ignoreBackoff, true)
     }
     // A disposed service reads nothing more; nobody receives its answer.
-    if (generation === account || disposed) return state
+    if ((generation === account && connection === started) || disposed) return state
     if (restarted) throw new UsageAccountChangedError()
     return read(maxAgeMs, ignoreBackoff, true)
   }
@@ -133,12 +164,11 @@ export async function registerCursorUsage(
   registration = await rpc.register(cursorUsageRpc, {
     get: async (input: { readonly refresh?: boolean } | undefined) => {
       lastReadAt = now()
+      renewExpiry()
       const refresh = input?.refresh === true
       return read(refresh ? USAGE_FRESH_MS : USAGE_REFRESH_MS, refresh)
     },
   })
-
-  const watched = () => !disposed && now() - lastReadAt <= CONSUMER_WINDOW_MS
 
   return {
     executionEnded: (sessionID) => {
@@ -151,13 +181,16 @@ export async function registerCursorUsage(
         .catch((error: unknown) => trace(`opencode2 usage: turn-end refresh failed: ${errorMessage(error)}`))
     },
     credentialChanged: () => {
-      if (!watched()) return
+      connection++
+      // Nobody watches: drop the old account's watch; the next read follows the new one.
+      if (!watched()) return unfollow()
       void read(USAGE_REFRESH_MS)
         .then(emit)
         .catch((error: unknown) => trace(`opencode2 usage: account refresh failed: ${errorMessage(error)}`))
     },
     dispose: async () => {
       disposed = true
+      if (expiry) clearTimeout(expiry)
       unfollow()
       await registration?.dispose()
     },

@@ -39,8 +39,8 @@
  * Saved provider inputs belong in `--provider-pages-from-dir` as
  * `anthropic.html`, `openai.html`, or `google.md`. Missing inputs fail the run.
  *
- * Also runs automatically before npm publish (GitHub Actions publish.yml and
- * package.json prepublishOnly) so released packages carry current docs rates.
+ * Also runs automatically before npm publish (package.json prepublishOnly)
+ * so released packages carry current docs rates.
  * Run and commit a successful refresh before any version bump or v* tag —
  * unmapped display names fail publish CI.
  */

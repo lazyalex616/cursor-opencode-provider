@@ -1,4 +1,5 @@
 import { describe, expect, it, afterEach } from "bun:test"
+import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
@@ -192,8 +193,8 @@ function fakeSession(
 describe("held Run discovery and execution", () => {
   useTempHostCache()
   afterEach(() => { sessionManager.dispose(); resetTurnStateForTests() })
-  const tool = (name: string, description = name, required: string[] = []) => ({
-    type: "function" as const, name, description, inputSchema: { type: "object" as const, required,
+  const tool = (name: string, description = name, required: string[] = []): LanguageModelV3FunctionTool => ({
+    type: "function", name, description, inputSchema: { type: "object", required,
       properties: { detail: { type: "string", description: "Unique argument instructions" } } },
   })
   const initial = ["execute", "native_echo", "demo_search", "read"].map(name => tool(name))

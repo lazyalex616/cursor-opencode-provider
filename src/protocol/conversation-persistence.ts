@@ -96,6 +96,20 @@ const stores = new Map<string, Promise<ConversationStore>>()
 const initializedRoots = new Map<string, Promise<void>>()
 const startupDiscardedStatuses = new Map<string, Map<string, "invalid" | "expired">>()
 const MAX_CONVERSATION_CACHE_BYTES = 256 * 1024 * 1024
+let maxConversationCacheBytes = MAX_CONVERSATION_CACHE_BYTES
+
+/** A snapshot the reader would refuse is never published as a successful save. */
+export class ConversationSnapshotTooLargeError extends Error {
+  readonly code = "CURSOR_SNAPSHOT_TOO_LARGE"
+  constructor(bytes: number, limit: number) {
+    super(`Conversation snapshot is ${bytes} bytes, above the ${limit} byte restore limit; the next restart rebuilds it from OpenCode history`)
+    this.name = "ConversationSnapshotTooLargeError"
+  }
+}
+
+export function setConversationCacheLimitForTests(bytes?: number): void {
+  maxConversationCacheBytes = bytes ?? MAX_CONVERSATION_CACHE_BYTES
+}
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true })
 const gunzipAsync = promisify(gunzip)
 const gzipAsync = promisify(gzip)
@@ -629,7 +643,7 @@ async function readConversationFileWithStatus(
       return { status, identity, sourcePath, pin: handle }
     }
     if (!stat.isFile()) throw new Error("conversation snapshot is not a regular file")
-    if (stat.size > MAX_CONVERSATION_CACHE_BYTES) return discarded("invalid")
+    if (stat.size > maxConversationCacheBytes) return discarded("invalid")
     const header = await readConversationCacheHeader(handle)
     if (header.status === "invalid") return discarded("invalid")
     if (header.status === "metadata") {
@@ -642,11 +656,11 @@ async function readConversationFileWithStatus(
       closed = true
       await handle.close()
     }
-    if (compressed.length > MAX_CONVERSATION_CACHE_BYTES) return discarded("invalid")
+    if (compressed.length > maxConversationCacheBytes) return discarded("invalid")
     await testHook?.("full-decode", filePath)
     let value: PersistedConversation
     try {
-      const bytes = await gunzipAsync(compressed, { maxOutputLength: MAX_CONVERSATION_CACHE_BYTES })
+      const bytes = await gunzipAsync(compressed, { maxOutputLength: maxConversationCacheBytes })
       value = decodeProtobuf(bytes)
     } catch {
       return discarded("invalid")
@@ -736,7 +750,14 @@ async function writeConversationFile(cacheDir: string, value: PersistedConversat
   )
   const encoded = encodeCacheFile(value)
   const { protobufBytes } = encoded
+  // The reader refuses an oversized snapshot; never replace a restorable file with one.
+  if (protobufBytes.length > maxConversationCacheBytes) {
+    throw new ConversationSnapshotTooLargeError(protobufBytes.length, maxConversationCacheBytes)
+  }
   const compressed = await gzipAsync(protobufBytes, { level: zlibConstants.Z_BEST_COMPRESSION })
+  if (compressed.length > maxConversationCacheBytes) {
+    throw new ConversationSnapshotTooLargeError(compressed.length, maxConversationCacheBytes)
+  }
   await ensureCacheDirectory(directory)
   try {
     await writeFile(tempPath, compressed, { mode: 0o600 })
@@ -1246,14 +1267,22 @@ export async function persistConversation(
     toolCatalog: value.toolCatalog ?? [],
     postCompactionRebase: value.postCompactionRebase === true,
   }
-  store.head = conversationHead(snapshot)
+  const previous = { head: store.head, value: store.value, loadStatus: store.loadStatus }
+  const head = conversationHead(snapshot)
+  store.head = head
   store.value = undefined
   store.loadStatus = "restored"
   startupDiscardedStatuses.get(path.resolve(cacheDir))?.delete(path.basename(
     conversationCacheFilePath(cacheDir, value.sessionKey),
   ))
   await testHook?.("before-write", conversationCacheFilePath(cacheDir, value.sessionKey))
-  await queueWrite(store, snapshot)
+  try {
+    await queueWrite(store, snapshot)
+  } catch (error) {
+    // The file on disk was not replaced; keep describing what it holds.
+    if (store.head === head) Object.assign(store, previous)
+    throw error
+  }
   scheduleMaintenance(path.resolve(cacheDir), now)
 }
 
@@ -1295,6 +1324,7 @@ export function resetConversationPersistenceForTests(): void {
   maintenanceRoots.clear()
   fileOperations.clear()
   testHook = undefined
+  maxConversationCacheBytes = MAX_CONVERSATION_CACHE_BYTES
   stores.clear()
   initializedRoots.clear()
   startupDiscardedStatuses.clear()

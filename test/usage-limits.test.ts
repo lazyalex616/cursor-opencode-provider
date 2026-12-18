@@ -707,6 +707,17 @@ describe("DashboardService fetch", () => {
     expect(pages).toBe(50)
     expect(endless.spend).toBeUndefined()
     expect(endless.lanes).toHaveLength(3)
+
+    for (const total of [1_000, 50_000]) {
+      let calls = 0
+      const exact = await withFetch(dashboard((body) => {
+        calls++
+        const page = Number(body.page)
+        return events(Array.from({ length: 1_000 }, (_, index) => usageEvent(NOW - 1_000, 1, { inputTokens: 1, totalCents: 1 }, `x${page}-${index}`)), total)
+      }), () => fetchCursorUsage("token-a", { apiBaseURL: BASE, now: () => NOW }))
+      expect(calls).toBe(total / 1_000)
+      expect(exact.spend).toMatchObject({ requests: total })
+    }
   })
 
   it("keeps the usage without spend when the events fail or do not add up", async () => {

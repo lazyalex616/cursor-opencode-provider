@@ -272,24 +272,49 @@ export function buildLoginUrl(
   return `${websiteUrl}/loginDeepControl?challenge=${encodeURIComponent(challenge)}&uuid=${encodeURIComponent(uuid)}&mode=login&redirectTarget=cli`
 }
 
+/** The whole browser sign-in wait, network time included. */
+export const LOGIN_POLL_BUDGET_MS = 5 * 60_000
+
+function cancelled(): AuthTimeoutError {
+  return new AuthTimeoutError("Poll cancelled")
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(cancelled())
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve() }, ms)
+    const stop = () => { clearTimeout(timer); reject(cancelled()) }
+    signal?.addEventListener("abort", stop, { once: true })
+  })
+}
+
 export async function pollForTokens(
   uuid: string,
   verifier: string,
   baseUrl = API_BASE,
   signal?: AbortSignal,
   maxAttempts = 150,
+  budgetMs = LOGIN_POLL_BUDGET_MS,
 ): Promise<TokenPair> {
   let failures = 0
+  const deadline = performance.now() + budgetMs
+  const remaining = () => deadline - performance.now()
+  const timedOut = () => new AuthTimeoutError(
+    `Poll timed out after ${Math.round(budgetMs / 1000)} s without a completed browser sign-in`,
+  )
 
   for (let i = 0; i < maxAttempts; i++) {
-    if (signal?.aborted) throw new AuthTimeoutError("Poll cancelled")
+    if (signal?.aborted) throw cancelled()
 
     const delay = Math.min(1000 * Math.pow(1.2, i), 10000)
-    await new Promise((r) => setTimeout(r, delay))
+    if (remaining() <= delay) throw timedOut()
+    await sleep(delay, signal)
 
     try {
       const url = `${baseUrl}/auth/poll?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(verifier)}`
-      const res = await fetch(url)
+      const limit = AbortSignal.timeout(Math.max(1, remaining()))
+      const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, limit]) : limit })
+      if (signal?.aborted) throw cancelled()
 
       if (res.status === 404) {
         failures = 0
@@ -306,12 +331,13 @@ export async function pollForTokens(
       }
 
       const body = await res.json()
+      if (signal?.aborted) throw cancelled()
       if (body.accessToken && body.refreshToken) {
         return { accessToken: body.accessToken, refreshToken: body.refreshToken }
       }
       // 200 OK but missing tokens — same fail-fast policy as the other error
       // paths, otherwise a partial-body server response stalls the full
-      // ~5-minute poll budget with no diagnostic.
+      // poll budget with no diagnostic.
       failures++
       if (failures >= 3) {
         throw new AuthPollError(
@@ -319,7 +345,9 @@ export async function pollForTokens(
         )
       }
     } catch (err) {
-      if (err instanceof AuthPollError) throw err
+      if (err instanceof AuthPollError || err instanceof AuthTimeoutError) throw err
+      if (signal?.aborted) throw cancelled()
+      if (remaining() <= 0) throw timedOut()
       failures++
       if (failures >= 3) {
         throw new AuthPollError(
@@ -331,6 +359,6 @@ export async function pollForTokens(
   }
 
   throw new AuthTimeoutError(
-    `Poll timed out after ${maxAttempts} attempts (~5 min)`,
+    `Poll timed out after ${maxAttempts} attempts`,
   )
 }

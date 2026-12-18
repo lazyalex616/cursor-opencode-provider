@@ -80,9 +80,14 @@ export function nativeAccess(options: NativeMediaOptions | undefined, wireId: st
   }
 }
 
-function unsupported(message: string): never {
-  throw new UnsupportedFunctionalityError({ functionality: "native attachment", message })
+/** Every local media rejection starts with this, so a later turn can recognize and drop the rejected request. */
+export const MEDIA_REJECTION_PREFIX = "Grok Build attachment rejected: "
+
+export function rejectMedia(message: string): never {
+  throw new UnsupportedFunctionalityError({ functionality: "native attachment", message: MEDIA_REJECTION_PREFIX + message })
 }
+
+const unsupported = rejectMedia
 
 function nameOf(file: { filename?: unknown; name?: unknown }, extension: string, number: number): string {
   const base = stringOrEmpty(file.filename ?? file.name).split(/[\\/]/).at(-1) || ""

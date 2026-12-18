@@ -55,6 +55,16 @@ describe("session todo store", () => {
     ])
   })
 
+  test("gives every duplicate ID a free suffix, even when the first suffix is taken", () => {
+    const ids = normalizeSessionTodos([
+      { id: "t", content: "one" },
+      { id: "t-3", content: "two" },
+      { id: "t", content: "three" },
+    ]).map((todo) => todo.id)
+    expect(ids).toEqual(["t", "t-3", "t-4"])
+    expect(new Set(ids).size).toBe(3)
+  })
+
   test("clear is per session", () => {
     setSessionTodos("a", [{ content: "a" }])
     setSessionTodos("b", [{ content: "b" }])

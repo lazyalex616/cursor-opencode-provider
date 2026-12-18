@@ -2428,7 +2428,7 @@ print("SAW=" + str(found))
     }
     expect(pkg.name).toBe("opencode-grokbuild-provider")
     expect(pkg.private).toBeUndefined()
-    expect(pkg.scripts?.prepublishOnly).toBe("bun run build && node test/package-surface.mjs")
+    expect(pkg.scripts?.prepublishOnly).toBe("bun run build && node test/package-surface.mjs && node test/release-artifacts.mjs")
   })
 
   it.skipIf(posixOnly)("shares independent signed Ubuntu mirrors between tests and coverage and stops on update failure", () => {

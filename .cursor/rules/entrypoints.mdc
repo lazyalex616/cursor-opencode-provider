@@ -1,11 +1,11 @@
 ---
-description: High. Keep CursorPluginV2 off the package root and load each host through its own entry.
-globs: src/index.ts,src/plugin.ts,src/plugin-v2.ts,src/plugin-opencode2.ts,package.json
+description: High. Load OpenCode 2 only through its own entries.
+globs: src/index.ts,src/plugin-opencode2.ts,package.json
 alwaysApply: false
 ---
 
 Greptile id: entrypoints
 Severity: high
-Scope: src/index.ts, src/plugin.ts, src/plugin-v2.ts, src/plugin-opencode2.ts, package.json
+Scope: src/index.ts, src/plugin-opencode2.ts, package.json
 
-CursorPluginV2 must not be exported from the package root. The 1.18 plugin loads only through ./plugin/v2. OpenCode 2.x loads only src/plugin-opencode2.ts, through ./server for an npm install (package name without a subpath) or ./plugin/opencode2 for direct imports.
+The package supports OpenCode 2 only; `./plugin` and `./plugin/v2` stay removed from the export map. OpenCode 2.x loads only src/plugin-opencode2.ts, through ./server for an npm install (package name without a subpath) or ./plugin/opencode2 for direct imports. The package root exports the SDK factory, never a host plugin.

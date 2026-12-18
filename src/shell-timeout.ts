@@ -123,8 +123,18 @@ export async function armCursorShellCreate(toolCallId: string, call: { readonly 
     await new Promise<void>((resolve, reject) => {
       lane.waiters.push({ id: toolCallId, resolve, reject })
     })
-  } catch {
-    // resetCursorShellCalls cancelled this waiter.
+  } catch (error) {
+    // A call released while still queued (failed or rejected) must not run
+    // outside the lane; a gate reset only lets the waiter go.
+    if (error instanceof ShellCreateCancelledError) throw error
+  }
+}
+
+/** The queued shell call was released before it reached its turn. */
+export class ShellCreateCancelledError extends Error {
+  constructor(toolCallId: string) {
+    super(`Shell call ${toolCallId} was cancelled while waiting for an identical command to start`)
+    this.name = "ShellCreateCancelledError"
   }
 }
 
@@ -132,7 +142,11 @@ export async function armCursorShellCreate(toolCallId: string, call: { readonly 
 export function disarmCursorShellCreate(toolCallId: string): void {
   armedCalls.delete(toolCallId)
   for (const [command, lane] of createGate) {
-    lane.waiters = lane.waiters.filter((waiter) => waiter.id !== toolCallId)
+    const removed = lane.waiters.filter((waiter) => waiter.id === toolCallId)
+    if (removed.length) {
+      lane.waiters = lane.waiters.filter((waiter) => waiter.id !== toolCallId)
+      for (const waiter of removed) waiter.reject(new ShellCreateCancelledError(toolCallId))
+    }
     if (lane.lockedBy !== toolCallId) continue
     const next = lane.waiters.shift()
     if (!next) {

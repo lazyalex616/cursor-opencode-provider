@@ -7,7 +7,7 @@ import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForCo
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { APICallError, type LanguageModelV3, type LanguageModelV3CallOptions, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import { APICallError, type LanguageModelV3, type LanguageModelV3CallOptions, type LanguageModelV3FunctionTool, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createCursor } from "../src/index.js"
 import { CursorAuthError, CursorRetryExhaustedError, CursorServerError, CursorTransportError } from "../src/errors.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
@@ -605,15 +605,15 @@ describe("checkpoint eligibility across host results", () => {
           workspaceRoot: root, cacheDir: root, retry: { baseDelayMs: 1, maxDelayMs: 1 } })
           .languageModel(scenario === "oversized" ? "gpt-5.4-mini" : "composer-2.5")
         const prompt: LanguageModelV3CallOptions["prompt"] = [{ role: "user", content: [{ type: "text", text: "Run both commands" }] }]
-        const options = { prompt, headers: { "x-opencode-session-id": `ses_result_history_${scenario}` },
+        const options: LanguageModelV3CallOptions = { prompt, headers: { "x-opencode-session-id": `ses_result_history_${scenario}` },
           tools: [
             { type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } },
-            ...(search ? [{ type: "function" as const, name: "grep", inputSchema: { type: "object", properties: { pattern: { type: "string" } } } }] : []),
+            ...(search ? [{ type: "function" as const, name: "grep", inputSchema: { type: "object", properties: { pattern: { type: "string" } } } } satisfies LanguageModelV3FunctionTool] : []),
             // Without an advertised `read` the provider refuses the read instead of answering it.
             ...(fileReads ? [{ type: "function" as const, name: "read", inputSchema: { type: "object",
-              properties: { filePath: { type: "string" } }, required: ["filePath"] } }] : []),
+              properties: { filePath: { type: "string" } }, required: ["filePath"] } } satisfies LanguageModelV3FunctionTool] : []),
             ...(newFileEdit ? [{ type: "function" as const, name: "write", inputSchema: { type: "object",
-              properties: { filePath: { type: "string" }, content: { type: "string" } }, required: ["filePath", "content"] } }] : []),
+              properties: { filePath: { type: "string" }, content: { type: "string" } }, required: ["filePath", "content"] } } satisfies LanguageModelV3FunctionTool] : []),
           ] }
         const read = async () => {
           const parts: LanguageModelV3StreamPart[] = []
@@ -761,7 +761,7 @@ describe("checkpoint eligibility across host results", () => {
         }, agentBaseURL: ORIGIN,
           workspaceRoot: root, cacheDir: root, retry: { baseDelayMs: 1, maxDelayMs: 1 } }).languageModel("composer-2.5")
         const prompt: LanguageModelV3CallOptions["prompt"] = [{ role: "user", content: [{ type: "text", text: "Run both commands" }] }]
-        const options = { prompt, headers: { "x-opencode-session-id": `ses_note_echo_${scenario}` },
+        const options: LanguageModelV3CallOptions = { prompt, headers: { "x-opencode-session-id": `ses_note_echo_${scenario}` },
           tools: [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }] }
         const read = async () => {
           const parts: LanguageModelV3StreamPart[] = []
@@ -836,7 +836,7 @@ describe("checkpoint eligibility across host results", () => {
       const model = cursor.languageModel("gpt-5.4-mini")
       // A tool-less call would be a lifecycle helper, which never rebases.
       const headers = { "x-opencode-session-id": "ses_rebase_overflow" }
-      const tools = [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
+      const tools: LanguageModelV3FunctionTool[] = [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
       const first = await model.doStream({ headers, tools, prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] })
       for (const reader = first.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
       // Another model answered since, at a length the 200k window cannot hold.
@@ -886,7 +886,7 @@ describe("checkpoint eligibility across host results", () => {
       const model = createCursor({ name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN,
         workspaceRoot: root, cacheDir: root }).languageModel("gpt-5.4-mini")
       const headers = { "x-opencode-session-id": "ses_rebase_system_once" }
-      const tools = [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
+      const tools: LanguageModelV3FunctionTool[] = [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
       const system = { role: "system" as const, content: `Host system prompt ${"s".repeat(60_000)}` }
       const first = await model.doStream({ headers, tools, prompt: [system, { role: "user", content: [{ type: "text", text: "Hello" }] }] })
       for (const reader = first.stream.getReader(); !(await reader.read()).done;) { /* drain */ }
@@ -951,7 +951,7 @@ describe("checkpoint eligibility across host results", () => {
           retry: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 1 },
         }).languageModel("composer-2.5")
         const prompt: LanguageModelV3CallOptions["prompt"] = [{ role: "user", content: [{ type: "text", text: "Run echo done" }] }]
-        const options = {
+        const options: LanguageModelV3CallOptions = {
           prompt,
           tools: [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }],
           headers: { "x-opencode-session-id": `ses_result_checkpoint_${afterResult}` },
@@ -1392,7 +1392,7 @@ describe("a session that returns to a Location", () => {
     const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })
     const answer = { role: "assistant" as const, content: [{ type: "text" as const, text: "Cursor answer" }] }
     const headers = { "x-opencode-session-id": "ses_location_return" }
-    const tools = [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
+    const tools: LanguageModelV3FunctionTool[] = [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
     cacheHttp2SessionForTests(ORIGIN, client)
     otherConnect.cacheHttp2SessionForTests(ORIGIN, client)
     const options = { name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, cacheDir: root, workspaceRoot: root }
@@ -1478,7 +1478,7 @@ describe("a session that returns to a Location", () => {
       }
     }
     const headers = { "x-opencode-session-id": "ses_location_held" }
-    const tools = [{ type: "function" as const, name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
+    const tools: LanguageModelV3FunctionTool[] = [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }]
     cacheHttp2SessionForTests(ORIGIN, client)
     otherConnect.cacheHttp2SessionForTests(ORIGIN, client)
     const options = { name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, cacheDir: root, workspaceRoot: root }
@@ -1516,7 +1516,7 @@ describe("foreign compaction follow-ups", () => {
     action: { resume_action?: unknown; summarize_action?: unknown; user_message_action?: { user_message: { text: string } } } }
   const textOf = (parts: LanguageModelV3StreamPart[]) =>
     parts.map(part => part.type === "text-delta" ? part.delta : "").join("")
-  const tool = (name: string) => ({ type: "function" as const, name, inputSchema: { type: "object", properties: { command: { type: "string" } } } })
+  const tool = (name: string): LanguageModelV3FunctionTool => ({ type: "function", name, inputSchema: { type: "object", properties: { command: { type: "string" } } } })
   const text = (value: string) => ({ role: "user" as const, content: [{ type: "text" as const, text: value }] })
   const readParts = async (model: LanguageModelV3, options: LanguageModelV3CallOptions) => {
     const parts: LanguageModelV3StreamPart[] = []
