@@ -587,6 +587,9 @@ export function prepareCursorShellArgs(
   if (!policy) return
   policy.shellPath = options.shellPath ?? policy.shellPath
   beginShellKillCall(toolCallId, policy.sessionKey, policy.command)
+  // The 2.x create hook never installs a POSIX adapter on Windows. Leave the
+  // actual host command and timeout alone; the 15 s grace is for that adapter.
+  if (process.platform === "win32" && policy.nativeOpenCode2) return
   if (!needsShellWrap(policy, options)) return
 
   pendingEnvWraps.add(toolCallId)
@@ -962,7 +965,10 @@ function parseHostBackgroundOutcome(
   if (!runningMeta && !hasHostBackgroundNotice(output)) return undefined
 
   const timeoutMs = hostBackgroundTimeoutMs(output, policy)
-  if (policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
+  // On Windows the host can hand a still-running command back at the foreground
+  // deadline. Reporting an aborted exit loses the handle and invites a second run.
+  const nativeHandoff = process.platform === "win32" && policy?.nativeOpenCode2 && runningMeta
+  if (!nativeHandoff && policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
     return {
       // Keep host text so the model sees why the call ended; display adds the timeout notice.
       output,
@@ -974,7 +980,8 @@ function parseHostBackgroundOutcome(
   if (shellId === undefined) return undefined
   const pid = finiteNonNegative(metadata?.pid) ?? 0
   const outputFile = hostBackgroundOutputFile(metadata)
-  const softMs = policy?.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND ? policy.timeoutMs : 0
+  const softMs = policy?.timeoutBehavior === CURSOR_TIMEOUT_BACKGROUND ? policy.timeoutMs
+    : nativeHandoff ? timeoutMs ?? 0 : 0
   return {
     output,
     outcome: {
@@ -1021,7 +1028,10 @@ export function sanitizeCursorShellDisplayOutput(
   capturedOutcome?: CursorShellOutcome,
 ): string {
   if (typeof output !== "string") return output
-  if (policy?.backgroundSpawn) {
+  // OpenCode already displays the native job. Its numeric Cursor id travels
+  // in the structured result, not a second line appended to the transcript.
+  if (policy?.nativeOpenCode2 && capturedOutcome?.kind === "backgrounded") return output
+  if (policy?.backgroundSpawn && !policy.nativeOpenCode2) {
     const spawn = parseBackgroundSpawnOutcome(output, policy)
     if (spawn) return formatShellOutcomeDisplay(spawn.output, spawn.outcome)
     const failed = parseSoftBackgroundOutcome(output, policy)
@@ -1054,7 +1064,7 @@ export function sanitizeCursorShellDisplayOutput(
 /** Sanitize a secondary display string (e.g. Bash `metadata.output`) for a registered call. */
 export function sanitizeRegisteredCursorShellOutput(toolCallId: string, output: string): string {
   if (typeof output !== "string") return output
-  if (typeof toolCallId !== "string" || !toolCallId) return output
+  if (typeof toolCallId !== "string" || !toolCallId.startsWith("cursor_")) return output
   return sanitizeCursorShellDisplayOutput(output, policies.get(toolCallId), outcomes.get(toolCallId))
 }
 
