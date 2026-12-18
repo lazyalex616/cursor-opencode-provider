@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- PDF pages using a non-embedded Chinese, Japanese or Korean font (for example PyMuPDF's built-in `china-s`) no longer render upside down in the page images the model sees. The bundled PDF reader moves to `pdf_oxide` 0.3.78, which fixes its mirrored fallback glyphs.
+
 ## [0.11.2] - 2026-12-18
 
 ### Fixed
