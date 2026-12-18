@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { sessionManager, type CursorSession } from "../src/session.js"
-import { findContinuationSession, deliverContinuationResults, extractTrailingToolResults, hasApprovedUncorrelatedPlanStageResult, rememberMirroredTodos, refreshHeldSessionToolCatalog, resetTurnStateForTests, snapshotMirroredTodosBySession, decodeTrailingToolImages } from "../src/language-model.js"
+import { findContinuationSession, deliverContinuationResults, extractTrailingToolResults, hasApprovedUncorrelatedPlanStageResult, readMediaKind, rememberMirroredTodos, refreshHeldSessionToolCatalog, resetTurnStateForTests, snapshotMirroredTodosBySession, decodeTrailingToolImages } from "../src/language-model.js"
 import { getOrBuildRequestContext } from "../src/context/frozen.js"
 import { CursorRunInterruptedError, recordFrameArrivalForTests } from "../src/transport/connect.js"
 import { AttemptReplaySafety } from "../src/replay-safety.js"
@@ -385,6 +385,31 @@ describe("extractTrailingToolResults", () => {
     })
     expect(result?.output).not.toContain("Stay in plan mode")
   })
+
+  it("recognizes OpenCode 2.6 read outputs that name the file and its type", () => {
+    const pdf = { type: "file", mediaType: "application/pdf", data: "JVBERi0=", filename: "a.pdf" }
+    const png = { type: "file", mediaType: "image/png", data: "iVBORw0KGgo=", filename: "b.png" }
+    const read = (execId: number, value: string) => ({
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: `cursor_live_${execId}`, toolName: "read", output: { type: "text", value } }],
+    })
+    const single = extractTrailingToolResults([
+      read(6, "PDF read successfully: C:\\Users\\me\\Desktop\\测试\\a.pdf [application/pdf]"),
+      { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, pdf] },
+    ] as LanguageModelV3CallOptions["prompt"])
+    expect(single[0]?.media).toEqual([pdf])
+    const two = extractTrailingToolResults([
+      read(7, "PDF read successfully: /tmp/a.pdf [application/pdf]"),
+      read(8, "Image read successfully: /tmp/b.png [image/png]"),
+      { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, pdf, png] },
+    ] as LanguageModelV3CallOptions["prompt"])
+    expect(two.map((r) => r.media)).toEqual([[pdf], [png]])
+    expect(readMediaKind("PDF read successfully: /tmp/a.pdf [application/pdf]")).toBe("pdf")
+    expect(readMediaKind("Video read successfully: /tmp/c.mp4 [video/mp4]")).toBe("video")
+    expect(readMediaKind("Image read successfully")).toBe("image")
+    expect(readMediaKind("PDF read successfully, then something else\nmore")).toBeUndefined()
+    expect(readMediaKind("<path>/tmp/a.txt</path>")).toBeUndefined()
+  })
 })
 
 describe("decodeTrailingToolImages", () => {
@@ -409,6 +434,10 @@ describe("decodeTrailingToolImages", () => {
     expect((await decode({ ...result, toolName: "other" })).error).toBeDefined()
     expect((await decode({ ...result, media: [] })).error).toBeDefined()
     expect((await decode({ ...result, media: [], output: "Video read successfully" })).error).toContain("inline video")
+    expect((await decode({ ...result, media: [], output: "Video read successfully: /tmp/c.mp4 [video/mp4]" })).error).toContain("inline video")
+    const named = await decode({ ...result, output: `PDF read successfully: ${target} [application/pdf]` })
+    expect(named.error).toBeUndefined()
+    expect(named.pdfData).toEqual(pdf)
     expect((await decode(result, pdf.length - 1)).error).toBeDefined()
     media.uploads.set(uploadKey(target), { hash: imageContentHash(pdf), saved: false })
     expect((await decode()).error).toBeDefined()
