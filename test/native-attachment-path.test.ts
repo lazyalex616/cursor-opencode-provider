@@ -15,7 +15,9 @@ const image = nativeSamples("123456", "908675").png
 const file = { name: "../../../arbitrary.svg", mime: "image/png", data: image.toString("base64"), source: { type: "inline" } }
 
 function fixture(cache: string) {
-  const directory = fs.mkdtempSync(path.join(cache, "workspace-"))
+  // Canonical path: Windows runners expose TEMP as an 8.3 short name (RUNNER~1), which
+  // realpath expands, and a source file must sit inside the same spelling of the workspace.
+  const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(cache, "workspace-")))
   const dir = path.join(opencodeProjectDir(directory), "assets")
   const controller = new AbortController()
   const context: ToolExecutionContext = { sessionID: "one", messageID: "caller", agent: "build", id: "call",
@@ -54,9 +56,7 @@ describe("on-demand user image path", () => {
 
   it("reuses an authorized original, never a later replacement or stale cache file", () => withTempHostCache(async cache => {
     const { directory, dir, run, permissions, messages } = fixture(cache)
-    // The source must be the file's canonical path: a Windows 8.3 short name (RUNNER~1)
-    // resolves elsewhere and is rightly refused as a possible link, falling back to a copy.
-    const source = path.join(fs.realpathSync.native(directory), "input.png")
+    const source = path.join(directory, "input.png")
     fs.writeFileSync(source, image)
     messages[0] = { type: "user", files: [{ ...file, source: { type: "uri", uri: pathToFileURL(source).href } }] }
     expect((await run()).title).toBe(source)
