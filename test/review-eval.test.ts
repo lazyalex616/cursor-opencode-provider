@@ -644,7 +644,7 @@ for flag in (None, False, True):
     try {
       expect(prepared.result.status).toBe(0)
       expect(python(["scripts/review-eval.py", "verify-mount", prepared.mount]).status).toBe(0)
-      const leaked = python(["-c", "import pathlib,sys; root=pathlib.Path(sys.argv[1]);\nprint('\\n'.join(str(p) for p in root.rglob('*') if p.is_file() and ('REVIEW_EVAL_ANSWER' in p.read_text() or 'failed-refresh-skips-retry' in p.read_text())))", prepared.mount])
+      const leaked = python(["-c", "import pathlib,sys; root=pathlib.Path(sys.argv[1]);\nprint('\\n'.join(str(p) for p in root.rglob('*') if p.is_file() and ('REVIEW_EVAL_ANSWER' in p.read_text(encoding='utf-8', errors='replace') or 'failed-refresh-skips-retry' in p.read_text(encoding='utf-8', errors='replace'))))", prepared.mount])
       expect(leaked.status).toBe(0)
       expect(leaked.stdout.trim()).toBe("")
       expect(fs.existsSync(path.join(prepared.mount, "checkout", "sync_index.py"))).toBe(true)

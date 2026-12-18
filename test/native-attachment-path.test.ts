@@ -54,7 +54,9 @@ describe("on-demand user image path", () => {
 
   it("reuses an authorized original, never a later replacement or stale cache file", () => withTempHostCache(async cache => {
     const { directory, dir, run, permissions, messages } = fixture(cache)
-    const source = path.join(directory, "input.png")
+    // The source must be the file's canonical path: a Windows 8.3 short name (RUNNER~1)
+    // resolves elsewhere and is rightly refused as a possible link, falling back to a copy.
+    const source = path.join(fs.realpathSync.native(directory), "input.png")
     fs.writeFileSync(source, image)
     messages[0] = { type: "user", files: [{ ...file, source: { type: "uri", uri: pathToFileURL(source).href } }] }
     expect((await run()).title).toBe(source)
