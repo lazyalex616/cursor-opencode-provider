@@ -544,12 +544,20 @@ export function pricingNotesFromHtml(html: string): Map<string, string> {
   }
   // Current docs: <span class="text-primary text-[14px] font-medium">Name</span>
   // … <ul class="text-fg-muted …"><li>note</li></ul>
+  // Current shared list: <li><span class="text-fg">Name, Other Name:</span> note</li>.
+  // The prefix names every model the note applies to.
+  const named = /^\s*<span class="text-fg">([^<]+?):\s*<\/span>([\s\S]*)$/i
   const cards =
     /<span class="text-primary[^"]*font-medium">([^<]+)<\/span>[\s\S]*?<ul class="text-fg-muted[^"]*">([\s\S]*?)<\/ul>/gi
   for (const match of cleaned.matchAll(cards)) {
     const name = cellText(match[1]!)
     for (const item of match[2]!.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) {
-      add(name, cellText(item[1]!))
+      const prefixed = named.exec(item[1]!)
+      if (!prefixed) {
+        add(name, cellText(item[1]!))
+        continue
+      }
+      for (const target of cellText(prefixed[1]!).split(/\s*,\s*/)) add(target, cellText(prefixed[2]!))
     }
   }
   return new Map([...notes].map(([name, lines]) => [name, lines.join("; ")]))
@@ -2156,14 +2164,29 @@ function geminiLongRateMissing(gaps: readonly PricingGap[], pricing: PricingBuil
     && !pricing.longCoveredByBase.has(GEMINI_PRO_ID)
 }
 
+/**
+ * The paid Standard token rows of the Gemini 3.1 Pro section, as plain text,
+ * one row per feature. Older pages wrap them in a `{% tab title="Standard" %}`
+ * bullet table; the current page puts a `Standard` line before an HTML table.
+ */
+export function geminiProStandardRows(markdown: string): string[] {
+  const section = markdown.split(/^## /m).find((part) => part.startsWith("Gemini 3.1 Pro Preview ")) ?? ""
+  // Only real tags: the rates themselves contain "<= 200k" and "> 200k".
+  const text = (raw: string) => raw.replace(/<\/?[a-z][a-z0-9]*\b[^>]*>/gi, " ").replace(/\s+/g, " ").trim()
+  const tab = /\{% tab title="Standard" %\}([\s\S]*?)\{% \/tab %\}/.exec(section)?.[1]
+  if (tab !== undefined) {
+    return tab.replace(/\r\n/g, "\n").split(/^\s*---\s*$/m).map((row) => text(row.replace(/^\s*\*\s*/gm, "")))
+  }
+  const table = /^Standard\s*$([\s\S]*?)<\/table>/m.exec(section)?.[1] ?? ""
+  return [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((row) => text(row[1]!))
+}
+
 function applyGeminiLongRate(pricing: PricingBuild, markdown: string): DerivedModelPrice {
   // Read only the paid Standard token rows for the model Cursor calls Gemini 3.1 Pro.
-  const section = markdown.split(/^## /m).find((part) => part.startsWith("Gemini 3.1 Pro Preview "))
-  const standard = /\{% tab title="Standard" %\}([\s\S]*?)\{% \/tab %\}/.exec(section ?? "")?.[1] ?? ""
-  const rows = standard.replace(/\r\n/g, "\n").split(/^\s*---\s*$/m)
+  const rows = geminiProStandardRows(markdown)
   const rateFor = (label: string) => {
-    const row = rows.find((part) => part.trimStart().startsWith(`* ${label}\n`)) ?? ""
-    const pair = /\$(\d+(?:\.\d+)?), prompts <= (\d+)k[^\n]*\n\s*\$(\d+(?:\.\d+)?), prompts > (\d+)k\b/.exec(row)
+    const row = rows.find((part) => part.startsWith(`${label} `)) ?? ""
+    const pair = /\$(\d+(?:\.\d+)?), prompts <= (\d+)k[^$]*?\$(\d+(?:\.\d+)?), prompts > (\d+)k\b/.exec(row)
     if (!pair || pair[2] !== pair[4]) {
       throw new Error(`${PROVIDER_PRICING_URL.google} has no unambiguous Gemini 3.1 Pro Standard tier for ${label}`)
     }
