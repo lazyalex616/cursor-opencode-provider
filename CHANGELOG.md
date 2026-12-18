@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-18
+
 ### Fixed
 
 - A conversation snapshot larger than the restore limit is no longer written over the last restorable one; the next restart keeps the earlier checkpoint instead of discarding both.
