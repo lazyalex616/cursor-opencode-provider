@@ -5,6 +5,7 @@
 ### Fixed
 
 - A background shell the model starts by calling OpenCode's `shell` tool directly (`background: true`) can now be awaited with Grok Build's `AwaitShell`. The provider reported its numeric shell id but kept no terminal record for it, so `AwaitShell` answered `No shell found for id …`.
+- When the host refuses to save a CreatePlan file, the turn now says why (for example `The plan file was not saved: Cannot use patch to modify files outside the Plan directory: …`) instead of the misleading `Plan execution was not approved.`
 
 ## [0.11.3] - 2026-12-18
 

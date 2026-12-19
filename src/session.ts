@@ -266,6 +266,8 @@ export type CursorSession = {
   planReviewDeclined?: boolean
   /** The host completed the CreatePlan write during this turn. */
   planSaved?: boolean
+  /** The host refused or failed the CreatePlan write; its reason, shown instead of "not approved". */
+  planWriteFailed?: string
   /** Execs delivered by the host, promoted only on a terminal finish. */
   deliveredExecIds?: Set<number>
   /** Write execs this Run already gave their one final result (`src/write-receipts.ts`). */
