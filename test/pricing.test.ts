@@ -23,6 +23,7 @@ import {
   catalogIdForPricingDisplayName,
   assemblePricing,
   docsRedirectError,
+  geminiProStandardRows,
   loadOfflinePricing,
   loadSavedModelPages,
   loadSelectableCatalog,
@@ -52,6 +53,67 @@ import {
 } from "../src/pricing-data.js"
 
 describe("pricing", () => {
+  it("reads Gemini 3.1 Pro Standard rows from both the tab and the HTML table layouts", () => {
+    const tab = readFileSync(join(import.meta.dir, "fixtures/pricing-offline/providers/google.md"), "utf8")
+    const html = `## Gemini 3.1 Pro Preview {#gemini-3.1-pro-preview}
+
+Standard
+
+<table>
+<tbody>
+<tr>
+<th>
+
+Input price
+
+</th>
+<th>
+
+Not available
+
+</th>
+<th>
+
+$2.00, prompts <= 200k tokens
+$4.00, prompts > 200k tokens
+
+</th>
+</tr>
+<tr>
+<td>
+
+Output price (including thinking tokens)
+
+</td>
+<td>
+
+Not available
+
+</td>
+<td>
+
+$12.00, prompts <= 200k tokens
+$18.00, prompts > 200k
+
+</td>
+</tr>
+</tbody>
+</table>
+
+Batch
+
+<table><tbody><tr><th>Input price</th><th>Not available</th><th>$1.00, prompts <= 200k tokens $2.00, prompts > 200k tokens</th></tr></tbody></table>
+`
+    for (const markdown of [tab, html]) {
+      const rows = geminiProStandardRows(markdown)
+      expect(rows.find(row => row.startsWith("Input price "))).toBe(
+        "Input price Not available $2.00, prompts <= 200k tokens $4.00, prompts > 200k tokens",
+      )
+      expect(rows.find(row => row.startsWith("Output price (including thinking tokens) "))).toContain("$18.00, prompts > 200k")
+    }
+    expect(geminiProStandardRows(html).some(row => row.includes("$1.00"))).toBe(false)
+  })
+
   it("keeps inherited object keys unpriced, including synthetic context suffixes", () => {
     for (const key of ["__proto__", "constructor", "toString"]) {
       for (const suffix of ["", "-500k", "-1m"]) {
@@ -1538,6 +1600,17 @@ globalThis.fetch = async (url) => {
 <li>The cost is 2x when the input exceeds 200k tokens</li></ul></li>
 `)
     expect(cardNotes.get("Claude 4 Sonnet 1M")).toBe(
+      "Thinking variant counts as 2 requests in legacy pricing; The cost is 2x when the input exceeds 200k tokens",
+    )
+    // A shared note list under one card names its own models; never file it under that card.
+    const sharedNotes = pricingNotesFromHtml(`
+<span class="text-primary text-[14px] font-medium">Auto</span><table></table>
+<ul class="text-fg-muted mt-3 space-y-1 text-[13px]"><li><span class="text-fg">Claude 4 Sonnet, Claude 4 Sonnet 1M<!-- -->:</span> <!-- -->Thinking variant counts as 2 requests in legacy pricing</li>
+<li><span class="text-fg">Claude 4 Sonnet 1M<!-- -->:</span> <!-- -->The cost is 2x when the input exceeds 200k tokens</li></ul>
+`)
+    expect(sharedNotes.get("Auto")).toBeUndefined()
+    expect(sharedNotes.get("Claude 4 Sonnet")).toBe("Thinking variant counts as 2 requests in legacy pricing")
+    expect(sharedNotes.get("Claude 4 Sonnet 1M")).toBe(
       "Thinking variant counts as 2 requests in legacy pricing; The cost is 2x when the input exceeds 200k tokens",
     )
     const sonnet = buildPricing(`
