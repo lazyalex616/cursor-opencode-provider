@@ -5043,11 +5043,14 @@ async function deliverContinuationResultsNow(
           const receiptHostCallId = `cursor_${session.sessionId}_${r.execId}`
           if (reviewResult.error !== undefined || r.interrupted || r.refusal) {
             completedPlanOperation = receiptHostCallId
+            const writeError = reviewResult.error?.trim()
+              || (typeof r.refusal === "string" ? r.refusal : "")
+              || "Failed to write plan file"
+            // The plan was never reviewed; say why it was not saved.
+            session.planWriteFailed = writeError
             frames = [buildCreatePlanInteractionReply(interactionId, {
               error: {
-                error: reviewResult.error?.trim()
-                  || (typeof r.refusal === "string" ? r.refusal : "")
-                  || "Failed to write plan file",
+                error: writeError,
               },
               plan_uri: "",
             })]
@@ -6881,7 +6884,8 @@ export async function pump(
     const rows = earlyRows.drain()
     if (!deferred) for (const row of rows) closeEarlyRow(row)
   }
-  const planOutcomeNotice = () => session.planReviewDeclined ? "Plan execution was not approved."
+  const planOutcomeNotice = () => session.planWriteFailed ? `The plan file was not saved: ${session.planWriteFailed}`
+    : session.planReviewDeclined ? "Plan execution was not approved."
     : session.planSaved ? "Plan saved." : undefined
 
   const reportQuietPlanOutcome = (): boolean => {
@@ -8053,7 +8057,7 @@ export async function pump(
           ) {
             const root = runtimeRootFromContext(session.requestContext)
             const terminalsFolder = root ? path.join(root, "terminals") : undefined
-            const shellMeta = shellPolicy?.nativeOpenCode2
+            const shellMeta = shellPolicy?.nativeOpenCode2 || shellPolicy?.mcpShell
               ? {
                   ...parsed.resultMetadata,
                   working_directory: path.resolve(workspaceRootFromRequestContext(session.requestContext), shellPolicy.workingDirectory || "."),

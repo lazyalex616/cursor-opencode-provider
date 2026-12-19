@@ -1172,6 +1172,8 @@ describe("CreatePlan full-pump host write and patch matrix", () => {
       }])
       const reply = decodeMessage<any>("AgentClientMessage", writes.at(-1)!).interaction_response.create_plan_request_response.result
       expect(reply.error.error).toBe(failure === "refusal" ? "permission_denied" : "Failed to write plan file")
+      // The quiet turn notice explains the write failure instead of "not approved".
+      expect(session.planWriteFailed).toBe(failure === "refusal" ? "permission_denied" : "Failed to write plan file")
       expect(session.queuedCreatePlanAction).toBeUndefined()
       expect(planOperationsFor(session.openCodeSessionId)).toHaveLength(0)
     } finally {
