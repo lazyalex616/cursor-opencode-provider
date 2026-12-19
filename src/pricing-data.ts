@@ -233,6 +233,11 @@ export const CURSOR_MODEL_COSTS = {
     "output": 15,
     "cache_read": 0.15
   },
+  "gemini-helium": {
+    "input": 1.5,
+    "output": 7.5,
+    "cache_read": 0.075
+  },
   "glm-5.2": {
     "input": 1.4,
     "output": 4.4,
@@ -922,6 +927,10 @@ export const CURSOR_MODEL_CONTEXTS = {
   },
   "gemini-4-neon": {
     "maxContext": 200000,
+    "maxContextForMaxMode": 1000000
+  },
+  "gemini-helium": {
+    "maxContext": 300000,
     "maxContextForMaxMode": 1000000
   },
   "glm-5.2": {

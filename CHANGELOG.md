@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Gemini Helium entries now include verified image input and published token prices for both the 300k and 1M windows.
+
 ### Fixed
 
 - A background shell the model starts by calling OpenCode's `shell` tool directly (`background: true`) can now be awaited with Grok Build's `AwaitShell`. The provider reported its numeric shell id but kept no terminal record for it, so `AwaitShell` answered `No shell found for id …`.

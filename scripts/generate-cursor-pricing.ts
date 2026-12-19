@@ -146,6 +146,7 @@ const DISPLAY_NAME_TO_MODEL_ID: Record<string, string> = {
   "Gemini 4 Carbon": "gemini-4-carbon",
   "Gemini 4 Hydrogen": "gemini-4-hydrogen",
   "Gemini 4 Neon": "gemini-4-neon",
+  "Gemini Helium": "gemini-helium",
   "GLM 5.2": "glm-5.2",
   // Live AvailableModels serves the 5.3 pair as glm-5p3 ids, not glm-5.3.
   "GLM 5.3": "glm-5p3",
@@ -230,6 +231,7 @@ const MODEL_PAGE_SLUG: Record<string, string> = {
   "gemini-4-carbon": "gemini-4-carbon",
   "gemini-4-hydrogen": "gemini-4-hydrogen",
   "gemini-4-neon": "gemini-4-neon",
+  "gemini-helium": "gemini-helium",
   "glm-5.2": "glm-5-2",
   "glm-5p3": "glm-5-3",
   "glm-5p3-flash": "glm-5-3-flash",
@@ -2001,27 +2003,30 @@ function anthropicFastParts(text: string, name: string): {
   write: number
   evidence: string
 } {
-  if (!/Fast mode pricing applies across the full context window/i.test(text)) {
+  // The current page puts the full-window rule in the introduction below
+  // the Fast heading. Keep it tied to that section, away from Batch pricing.
+  const anchor = text.search(/Fast mode pricing (?:applies|Fast mode [^$]{1,200}?The following prices apply) across the full context window/i)
+  if (anchor < 0) {
     throw new Error(
       `${PROVIDER_PRICING_URL.anthropic} does not say Fast mode pricing applies across the full context window`,
     )
   }
-  if (!/Prompt caching multipliers apply on top of fast mode pricing/i.test(text)) {
+  const tableAt = text.indexOf("Model Input Output", anchor)
+  if (tableAt < 0) {
+    throw new Error(`${PROVIDER_PRICING_URL.anthropic} has no Fast mode pricing table`)
+  }
+  const table = text.slice(tableAt)
+  const tableEnd = table.search(/Prompt caching multipliers(?: and the data residency multiplier)? apply on top of fast mode pric(?:ing|es)\b/i)
+  if (tableEnd < 0) {
     throw new Error(
       `${PROVIDER_PRICING_URL.anthropic} does not say prompt caching multipliers apply on top of fast mode pricing`,
     )
-  }
-  const anchor = text.search(/Fast mode pricing applies across the full context window/i)
-  const tableAt = text.indexOf("Model Input Output", anchor)
-  const tableEnd = text.indexOf("Fast mode pricing stacks", tableAt)
-  if (tableAt < 0 || tableEnd < 0) {
-    throw new Error(`${PROVIDER_PRICING_URL.anthropic} has no Fast mode pricing table`)
   }
   const row = new RegExp(
     `${escapeRegExp(name)}\\s+\\$(\\d+(?:\\.\\d+)?)\\s+USD\\s*/\\s*MTok\\s+\\$(\\d+(?:\\.\\d+)?)\\s+USD\\s*/\\s*MTok`,
     "g",
   )
-  const rows = [...text.slice(tableAt, tableEnd).matchAll(row)]
+  const rows = [...table.slice(0, tableEnd).matchAll(row)]
   if (rows.length !== 1) {
     throw new Error(
       `${PROVIDER_PRICING_URL.anthropic} Fast mode table has ${rows.length} rows for ${name}`,

@@ -255,6 +255,14 @@ Batch
     }
   })
 
+  it("uses Gemini Helium's published context windows and rate for both tiers", () => {
+    expect(catalogIdForPricingDisplayName("Gemini Helium")).toBe("gemini-helium")
+    expect(getDocumentedCursorModelContext("gemini-helium")).toEqual({
+      maxContext: 300_000, maxContextForMaxMode: 1_000_000,
+    })
+    expect(getCursorModelCost("gemini-helium-1m")).toEqual({ input: 1.5, output: 7.5, cache_read: 0.075 })
+  })
+
   it("maps Cursor Models pool rates, including Fast variants", () => {
     expect(getCursorModelCost("grok-4.6")).toEqual({
       input: 2,
@@ -1371,6 +1379,22 @@ globalThis.fetch = async (url) => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it("reads the Fast section with the current Claude full-window and cache wording", () => {
+    const source = readFileSync(join(import.meta.dir, "fixtures/pricing-offline/providers/anthropic.html"), "utf8")
+    const current = source
+      .replace("Fast mode pricing applies", "Fast mode pricing Fast mode provides up to 2.5x higher output tokens per second at premium pricing. The following prices apply")
+      .replace("Fast mode pricing stacks with other pricing modifiers: Prompt caching multipliers apply on top of fast mode pricing.",
+        "Availability of fast mode lists the platforms for each model. Prompt caching multipliers and the data residency multiplier apply on top of fast mode prices.")
+    const price = (html: string) => {
+      const pricing = buildPricing("* Claude Fable 5.2 (Anthropic): input $8/M, cache write $10/M, cache read $0.2/M, output $40/M")
+      priceFromProviderPages(pricing, ["claude-fable-5-2"], [{ provider: "anthropic", html }])
+      return pricing.costs["claude-fable-5-2-fast"]
+    }
+    expect(price(current)).toEqual({ input: 16, output: 80, cache_read: 0.4, cache_write: 20 })
+    expect(() => price(current.replace("Fast mode pricing Fast mode", "Batch pricing Batch"))).toThrow(/full context window/)
+    expect(() => price(current.replace("apply on top of fast mode prices", "do not apply"))).toThrow(/prompt caching multipliers/i)
   })
 
   it("prices an unstated Fast variant from the provider list price, never the standard row", () => {
