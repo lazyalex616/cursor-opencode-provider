@@ -2123,6 +2123,9 @@ describe("opencode2 setup", () => {
   })
 
   describe("stale catalog recheck", () => {
+    const initialResponse = () => Response.json({ models: [{
+      name: baseModel.id, clientDisplayName: "Live", supportsAgent: true, variants: [],
+    }] })
     const modelResponse = () => Response.json({ models: [{
       name: "new-model",
       client_display_name: "New Model",
@@ -2140,29 +2143,93 @@ describe("opencode2 setup", () => {
         bus: ReturnType<typeof fakeEventBus>
         expiresAt: number
       }) => Promise<void>,
-      expiredAtStartup = false,
     ) => withTempHostCache(async (cacheDir) => {
       const start = Date.now()
-      const expiresAt = expiredAtStartup ? start : start + 3_600_000
-      await seedCache(cacheDir, baseModel, expiresAt - MODEL_CACHE_TTL_MS)
+      const expiresAt = start + MODEL_CACHE_TTL_MS
+      await seedCache(cacheDir, baseModel, start - 1_000)
       const bus = fakeEventBus()
       const host = connectedContext()
       host.ctx.event.subscribe = bus.subscribe
       setSystemTime(new Date(start))
       try {
-        await withFetch((url) => url.endsWith("/AvailableModels") ? availableModels() : Response.json({}), async () => {
+        let first = true
+        await withFetch((url) => {
+          if (!url.endsWith("/AvailableModels")) return Response.json({})
+          if (!first) return availableModels()
+          first = false
+          return initialResponse()
+        }, async () => {
           const cleanup = await setupPlugin(host.ctx)
           try {
-            // Wait for both the cache seed and the post-activation attempt.
-            await until(() => host.reloads.length === 2)
-            expect(host.inventory.models.has(cachedKey)).toBe(true)
+            await until(() => host.inventory.models.get(cachedKey)?.name === "Live")
             await body({ ...host, cacheDir, bus, expiresAt })
           } finally { await cleanup() }
         })
       } finally { setSystemTime() }
     })
 
-    test("one in-place refresh serves simultaneous activity at the original expiry and updates alias lookup", async () => {
+    test("a fresh seed is immediately usable and revalidates changes to native efforts on the same model", async () => {
+      await withTempHostCache(async cacheDir => {
+        const discovery = deferred()
+        const { ctx, inventory, hooks } = connectedContext()
+        const id = "gemini-helium"
+        const key = `cursor/${id}-1m`
+        const parameters = (value: string, context = "1m") => [{ id: "context", value: context }, { id: "reasoning_effort", value }]
+        await seedCache(cacheDir, { ...baseModel, id, displayName: "Gemini Helium", variants: [{
+          key: id, displayName: "Gemini Helium Medium", isDefaultMax: false, isDefaultNonMax: true,
+          parameterValues: parameters("medium", "300k"),
+        }, {
+          key: id, displayName: "Gemini Helium 1M Medium", isDefaultMax: true, isDefaultNonMax: false,
+          parameterValues: parameters("medium"), isMaxMode: true,
+        }] }, Date.now())
+        let requested = false
+        await withFetch(async url => {
+          if (!url.endsWith("/AvailableModels")) return Response.json({})
+          requested = true
+          await discovery.promise
+          return Response.json({ models: [{ name: id, clientDisplayName: "Gemini Helium", supportsAgent: true,
+            variants: ["300k", "1m"].flatMap(context => ["minimal", "low", "medium", "high", "xhigh"].map((value, i) => ({
+              displayName: `Gemini Helium ${context === "1m" ? "1M " : ""}${["Minimal", "Low", "Medium", "High", "Extra High"][i]}`,
+              parameterValues: parameters(value, context), isMaxMode: context === "1m",
+              isDefaultMaxConfig: context === "1m" && value === "high",
+              isDefaultNonMaxConfig: context === "300k" && value === "high",
+            }))),
+          }] })
+        }, async () => {
+          const cleanup = await setupPlugin(ctx)
+          try {
+            expect(inventory.models.get(key)?.variants.map(v => v.id)).toEqual(["Medium"])
+            await until(() => requested)
+            discovery.release()
+            await until(() => inventory.models.get(key)?.variants.length === 5)
+            const model = inventory.models.get(key)!
+            expect(model.variants.map(v => v.id)).toEqual(["Minimal", "Low", "Medium", "High", "Extra High"])
+            expect(model.settings?.cursorVariantParameters).toEqual(parameters("high"))
+            expect(model.variants.at(-1)?.settings?.cursorVariantParameters).toEqual(parameters("xhigh"))
+            const pick = { model: { providerID: "cursor", id: `${id}-1m`, variant: "xhigh" } }
+            await hooks.get("session.experimental.model.resolve")!(pick)
+            expect(pick.model.variant).toBe("Extra High")
+            expect((await readCache(cacheDir))?.models[0]?.variants).toHaveLength(10)
+          } finally { discovery.release(); await cleanup() }
+        })
+      })
+    })
+
+    test("an unchanged live catalog renews the activity interval without reloading the provider", async () => {
+      let requests = 0
+      await withCatalog(() => { requests++; return initialResponse() }, async ({ bus, cacheDir, expiresAt, reloads }) => {
+        expect(expiresAt - Date.now()).toBe(10 * 60_000)
+        setSystemTime(new Date(expiresAt))
+        await bus.publish(activity)
+        await until(async () => (await readCache(cacheDir))?.fetchedAt === expiresAt)
+        setSystemTime(new Date(expiresAt + MODEL_CACHE_TTL_MS - 1))
+        await bus.publish(activity)
+        expect(requests).toBe(1)
+        expect(reloads).toHaveLength(2)
+      })
+    })
+
+    test("one in-place refresh serves simultaneous activity at expiry and updates alias lookup", async () => {
       const discovery = deferred()
       let requests = 0
       await withCatalog(async () => {
@@ -2187,6 +2254,7 @@ describe("opencode2 setup", () => {
           expect(reloads).toHaveLength(2)
           discovery.release()
           await until(() => inventory.models.has("cursor/new-model"))
+          expect(inventory.models.has(cachedKey)).toBe(false)
           expect(inventory.models.has("cursor/other-account")).toBe(false)
           expect(inventory.models.get("cursor/new-model")?.variants.map(({ id }) => id)).toEqual(["Max"])
           const selection = { sessionID: activity.data.sessionID, agent: "build", kind: "primary",
@@ -2241,30 +2309,29 @@ describe("opencode2 setup", () => {
     test("a turn rechecks the expired catalog when the event stream has closed", async () => {
       await withTempHostCache(async (cacheDir) => {
         const start = Date.now()
-        const expiresAt = start + 3_600_000
-        await seedCache(cacheDir, baseModel, expiresAt - MODEL_CACHE_TTL_MS)
+        const expiresAt = start + MODEL_CACHE_TTL_MS
         const { ctx, hooks, inventory, reloads } = connectedContext()
         const streamEnded = deferred()
         ctx.event.subscribe = async function* () { streamEnded.release() }
         let requests = 0
         await withFetch((url) => {
           if (!url.endsWith("/AvailableModels")) return Response.json({})
-          requests++
-          return modelResponse()
+          return ++requests === 1 ? initialResponse() : modelResponse()
         }, async () => {
           setSystemTime(new Date(start))
           const cleanup = await setupPlugin(ctx)
           try {
             await streamEnded.promise
-            await until(() => reloads.length === 2)
+            expect(reloads).toHaveLength(1)
+            expect(inventory.models.has(cachedKey)).toBe(true)
             const turn = hooks.get("session.context")!
             const event = { sessionID: "catalog-session", agent: "build", model: { providerID: "openai" } }
             await turn(event)
-            expect(requests).toBe(0)
+            expect(requests).toBe(1)
             setSystemTime(new Date(expiresAt))
             await turn(event)
             await until(() => inventory.models.has("cursor/new-model"))
-            expect(requests).toBe(1)
+            expect(requests).toBe(2)
           } finally {
             await cleanup()
             setSystemTime()
@@ -2294,18 +2361,37 @@ describe("opencode2 setup", () => {
       })
     })
 
-    test("an expired startup fallback retains its age and backs off", async () => {
-      let requests = 0
-      await withCatalog(() => ++requests === 1 ? new Response("unavailable", { status: 503 }) : modelResponse(),
-        async ({ bus, expiresAt, inventory, reloads }) => {
-          await bus.publish(activity)
-          expect(requests).toBe(1)
-          expect(reloads).toHaveLength(2)
-          setSystemTime(new Date(expiresAt + 60_000))
-          await bus.publish(activity)
-          await until(() => inventory.models.has("cursor/new-model"))
-          expect(requests).toBe(2)
-        }, true)
+    test.each([0, MODEL_CACHE_TTL_MS])("a warm recheck failure backs off and preserves a seed aged %i ms", async age => {
+      await withTempHostCache(async cacheDir => {
+        const start = Date.now()
+        await seedCache(cacheDir, baseModel, start - age)
+        const bus = fakeEventBus()
+        const { ctx, inventory, reloads } = connectedContext()
+        ctx.event.subscribe = bus.subscribe
+        let requests = 0
+        setSystemTime(new Date(start))
+        try {
+          await withFetch(url => {
+            if (!url.endsWith("/AvailableModels")) return Response.json({})
+            return ++requests === 1 ? new Response("unavailable", { status: 503 }) : modelResponse()
+          }, async () => {
+            const cleanup = await setupPlugin(ctx)
+            try {
+              await until(() => requests === 1)
+              setSystemTime(new Date(start + 59_999))
+              await bus.publish(activity)
+              expect(requests).toBe(1)
+              expect(reloads).toHaveLength(1)
+              expect(inventory.models.has(cachedKey)).toBe(true)
+              expect((await readCache(cacheDir))?.fetchedAt).toBe(start - age)
+              setSystemTime(new Date(start + 60_000))
+              await bus.publish(activity)
+              await until(() => inventory.models.has("cursor/new-model"))
+              expect(requests).toBe(2)
+            } finally { await cleanup() }
+          })
+        } finally { setSystemTime() }
+      })
     })
 
     test("a readiness timeout backs off and a late credential cannot publish", async () => {

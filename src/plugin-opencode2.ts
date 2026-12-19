@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import {
   CURSOR_PROVIDER_ID,
   CURSOR_COMPACTION_FAILURE_OPTION,
@@ -12,7 +13,6 @@ import { opencode2PlanDir, opencodeGlobalCacheDir, setNativePlansDir } from "./c
 import {
   discoverModelCache,
   isCacheFresh,
-  freshModelCache,
   readCache,
   type ModelCache,
   type ModelInfo,
@@ -105,22 +105,6 @@ import type {
  * Exported as plain `{ id, setup }` from `./server`, `./plugin/opencode2` and
  * the package root. OpenCode 2 Host.resolve loads `./server`, then `setup()`.
  */
-
-async function loadModels(
-  cacheDir: string,
-  accessToken: string,
-  forceRefresh = false,
-): Promise<ModelCache> {
-  const cached = forceRefresh ? null : await readCache(cacheDir)
-  const fresh = freshModelCache(cached)
-  if (fresh) return fresh
-
-  return discoverModelCache(accessToken, cacheDir, {
-    baseURL: cursorApiBaseURL(),
-    // An empty response can be cached; it must not pin later retries to [].
-    forceRefresh: forceRefresh || cached?.models.length === 0,
-  })
-}
 
 function toolExecutionID(event: { readonly id?: string; readonly callID?: string }): string {
   const id = event.id ?? event.callID
@@ -434,6 +418,9 @@ const plugin: Plugin2 = {
         return undefined
       })
       if (!current()) return false
+      // An unchanged recheck renews the timestamp without invalidating the host
+      // SDK. Compare the entire catalog: efforts and defaults can change in place.
+      if (inventoryPublished && isDeepStrictEqual(sourceConnection, connection) && isDeepStrictEqual(models, next)) return true
       const candidate = { models: next, connection, current }
       candidateInventory = candidate
       try {
@@ -811,8 +798,8 @@ const plugin: Plugin2 = {
 
     // ── Model discovery ────────────────────────────────────────
     let credentialGeneration = 0
-    let loadedCredentialGeneration = 0
-    // Keep the published catalog's original age, even when it came from disk.
+    // A disk seed makes the picker usable, but only a live answer for this
+    // credential starts the interval. Revalidate even a recent seed on reload.
     let loadedCatalog: ModelCache | undefined
     let refreshRetryAt = 0
     let refreshRetryDelayMs = 0
@@ -824,7 +811,7 @@ const plugin: Plugin2 = {
     const noteRefreshFailure = () => {
       // Without a catalog, back off on a shorter scale: the picker is empty,
       // but unrelated host activity must not turn an outage into a request storm.
-      const [min, max] = loadedCatalog
+      const [min, max] = inventoryPublished
         ? [MODEL_REFRESH_RETRY_MIN_MS, MODEL_REFRESH_RETRY_MAX_MS]
         : [MODEL_COLD_RETRY_MIN_MS, MODEL_COLD_RETRY_MAX_MS]
       refreshRetryDelayMs = Math.min(Math.max(refreshRetryDelayMs * 2, min), max)
@@ -844,16 +831,16 @@ const plugin: Plugin2 = {
         while (!disposed && !signal.aborted) {
           const generation = attemptGeneration = credentialGeneration
           const current = () => !disposed && !signal.aborted && credentialGeneration === generation
-          // Once loaded, only an authoritative response can replace the catalog:
-          // another Location may have since written to the shared cache.
-          const forceRefresh = !!loadedCatalog || loadedCredentialGeneration !== generation
           let token: string
           let loaded: ModelCache
           try {
             // Preserve auth failures; only a missing connection is normal startup.
             token = await requireCursorAccessToken(ctx.integration)
             if (!current()) continue
-            loaded = await loadModels(cacheDir, token, forceRefresh)
+            loaded = await discoverModelCache(token, cacheDir, {
+              baseURL: cursorApiBaseURL(),
+              forceRefresh: true,
+            })
           } catch (error) {
             if (!current()) continue
             if (error instanceof CursorAuthError && error.code === "no_credential") {
@@ -873,15 +860,8 @@ const plugin: Plugin2 = {
           // A newer credential event arrived while this request was in flight.
           // Keep the state dirty so the loop uses the latest token.
           if (!current()) continue
-          loadedCredentialGeneration = generation
           loadedCatalog = loaded
-          if (isCacheFresh(loaded)) {
-            resetRefreshBackoff()
-          } else {
-            // Startup can fall back to an expired disk snapshot.
-            noteRefreshFailure()
-            trace(`opencode2 models: using an expired catalog count=${loaded.models.length}`)
-          }
+          resetRefreshBackoff()
           void resolveAgentUrl(token, {
             apiBaseURL: cursorApiBaseURL(),
             telemetryEnabled: cursorGetServerConfigTelemetryEnabled(),
@@ -908,7 +888,7 @@ const plugin: Plugin2 = {
     const RETRY_WINDOW_MS = 300_000
     const startedAt = Date.now()
     const retry = setInterval(() => {
-      if (loadedCatalog || Date.now() - startedAt > RETRY_WINDOW_MS) {
+      if (inventoryPublished || Date.now() - startedAt > RETRY_WINDOW_MS) {
         clearInterval(retry)
         return
       }

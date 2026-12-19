@@ -6,7 +6,7 @@ Shared catalog behavior (variants, 1M, Fast, images) is in the [reference](refer
 
 If you previously ran this plugin against **OpenCode next** (`ctx.catalog`) or against a build that **wrote Cursor models into `opencode.json`**, start at [Safe transition](#safe-transition).
 
-This guide covers [0.11.0](../CHANGELOG.md) on the `Opencode-GrokBuild-Provider` branch.
+This guide covers the `Opencode-GrokBuild-Provider` branch. See the [changelog](../CHANGELOG.md) for release details.
 
 ## How models register (current)
 
@@ -17,12 +17,18 @@ directory. Load one entry only; separate installations have separate lifetimes.
 
 Discovered Cursor models are published **in memory** through `ctx.provider.transform` → `editor.add({ info, models })` → `ctx.provider.reload()`. The plugin does **not** write a model list into `opencode.json`.
 
-The cache seeds the inventory, and `/connect` refreshes it for the selected
-credential. After the loaded catalog's 24-hour expiry, host activity triggers
-discovery without reloading the Location. A turn also triggers this check if
-the event stream is unavailable. Failed, timed-out, or empty refreshes keep
-the last good picker. An empty discovery response also leaves the disk cache
-intact. Later activity retries with a delay from one minute to 15 minutes.
+At startup and on `/reload`, OpenCode shows the cached entries immediately and
+checks `AvailableModels` in the background. A change of login triggers a new
+check. After a successful check, the next host activity at least ten minutes
+later checks again. A turn also triggers the check if the event stream is
+unavailable. Idle sessions need no polling. Concurrent Locations using the same
+login and endpoint share an in-flight request for the same cache directory.
+
+Changes to variants and defaults update the picker even when all model IDs stay
+the same. Unchanged results renew the interval without reloading the provider.
+If discovery fails, times out or returns an empty list, the last good list stays
+available. With a populated picker, later activity retries after a delay that
+grows from one minute to 15 minutes.
 
 On OpenCode 2.1.4, session requests wait for plugin activation before resolving
 their model. With no usable cache, setup waits for authenticated discovery and
@@ -45,7 +51,7 @@ new inventory. See [startup acceptance checks](host-compat-acceptance.md#opencod
 
 You do **not** need a hand-written `providers` entry, and there is no `enabled` flag.
 
-Synced models set `time.released` to `0` (Cursor AvailableModels does not expose release dates). OpenCode 2.x's picker sorts by `released` descending, so filter by provider **Cursor** or search a model id if the global list looks empty.
+Synced models set `time.released` to `0` (Grok Build's `AvailableModels` does not expose release dates). OpenCode 2.x's picker sorts by `released` descending, so filter by provider **Grok Build** or search for a model ID.
 
 ## Compaction on a Cursor model
 
@@ -198,9 +204,9 @@ EOF
 
 Inside `opencode2`, run `/connect`, choose **Grok Build**, then browser login or an API key. `CURSOR_API_KEY` is also picked up automatically.
 
-After auth, Cursor models appear in the picker from the in-memory inventory. The `<host-cache>/cursor-models.json` cache is still used as the discovery source; it is not copied into config.
+After login, Grok Build returns the models and variants available to the selected account. OpenCode publishes them in memory and uses `<host-cache>/cursor-models.json` for subsequent startups.
 
-The 500k max tier appears as `grok-4.7-500k` (and `grok-4.7-500k-fast`),
+The 500k max tier appears as `grok-4.7-500k` (and `grok-4.7-500k-fast` when offered),
 with its own context limit and variant list. These entries still send
 `grok-4.7` to Cursor and retain the tier's declared default effort;
 see [shared model selection](reference.md#select-a-model).
@@ -214,8 +220,8 @@ Native OpenCode 2.x session runs also accept an unambiguous short id through
 the host's model resolution hook. For example, both of these pick the same tuple:
 
 ```
-cursor/deepseek-v41-flash-1017#Max
-cursor/deepseek-v41-flash-1017#max
+cursor/gemini-helium-1m#Minimal
+cursor/gemini-helium-1m#minimal
 ```
 
 Ids are the effort value (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
@@ -227,7 +233,7 @@ context tier. An omitted context counts as that tier. `extra-high` normalizes to
 A short id resolves only when exactly one variant in the effective model
 catalog maps to it. Exact variant IDs from the catalog take precedence. A
 variant with conflicting effort fields keeps its label and gains no short id.
-`claude-opus-5` lists both `No Thinking High` and `High`, so it keeps only those
+When `claude-haiku-5-5` lists both `No Thinking High` and `High`, it keeps only those
 labels and offers no `#high`; picking one for you would silently change whether
 the request thinks. `grok-4.7` mixes context tiers, so it accepts `low`,
 `low-500k`, … and reserves the bare id for the 256k tier.
