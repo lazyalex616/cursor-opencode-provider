@@ -2,15 +2,17 @@
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-19
+
 ### Added
 
-- Gemini Helium entries now include verified image input and published token prices for both the 300k and 1M windows.
+- Gemini Helium entries now include verified image input and published token prices for both the 300k and 1M windows ([#12](https://github.com/lazyalex616/cursor-opencode-provider/pull/12), @lazyalex616).
 
 ### Fixed
 
-- OpenCode now checks Grok Build for new and removed models, effort levels, and defaults on startup and reload, even with a recent cache. During use it checks again on activity after ten minutes. A failed check keeps the last good list.
-- A background shell the model starts by calling OpenCode's `shell` tool directly (`background: true`) can now be awaited with Grok Build's `AwaitShell`. The provider reported its numeric shell id but kept no terminal record for it, so `AwaitShell` answered `No shell found for id …`.
-- When the host refuses to save a CreatePlan file, the turn now says why (for example `The plan file was not saved: Cannot use patch to modify files outside the Plan directory: …`) instead of the misleading `Plan execution was not approved.`
+- OpenCode checks Grok Build for new and removed models, effort levels and defaults on startup and reload, even with a recent cache. During use it checks again on activity after ten minutes. A failed check keeps the last good list ([#12](https://github.com/lazyalex616/cursor-opencode-provider/pull/12), @lazyalex616).
+- Grok Build's `AwaitShell` can now find background commands started directly through OpenCode's `shell` tool with `background: true` ([#11](https://github.com/lazyalex616/cursor-opencode-provider/pull/11), @lazyalex616).
+- When OpenCode refuses to save a CreatePlan file, the final notice includes the host's reason for the failed write ([#11](https://github.com/lazyalex616/cursor-opencode-provider/pull/11), @lazyalex616).
 
 ## [0.11.3] - 2026-12-18
 
