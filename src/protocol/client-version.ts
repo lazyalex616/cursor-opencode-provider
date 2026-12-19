@@ -2,7 +2,6 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   FALLBACK_CLIENT_VERSION,
-  MODEL_CACHE_TTL_MS,
   VERSION_CACHE_FILE,
 } from "../shared.js"
 import { opencodeGlobalCacheDir } from "../context/paths.js"
@@ -10,6 +9,7 @@ import { withAbortDeadline } from "../deadline.js"
 import { processShared } from "../process-shared.js"
 
 const INSTALL_URL = "https://cursor.com/install"
+const VERSION_CACHE_TTL_MS = 86_400_000
 const REMOTE_TIMEOUT_MS = 5_000
 const BUILD_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9A-Za-z][0-9A-Za-z.-]*$/
 const CLIENT_VERSION_RE = /^cli-[0-9A-Za-z][0-9A-Za-z._-]*$/
@@ -127,7 +127,7 @@ function writeVersionCache(cache: VersionCache): void {
 
 function isCacheFresh(cache: VersionCache, now = Date.now()): boolean {
   const age = now - cache.fetchedAt
-  return age >= 0 && age < MODEL_CACHE_TTL_MS
+  return age >= 0 && age < VERSION_CACHE_TTL_MS
 }
 
 async function fetchInstallerVersion(): Promise<string | undefined> {

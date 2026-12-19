@@ -3,6 +3,8 @@ import { unaryAvailableModels } from "./transport/connect.js"
 import { CursorProtocolError, CursorProviderError } from "./errors.js"
 import { trace } from "./debug.js"
 import { replaceFile } from "./fs-replace.js"
+import { processShared } from "./process-shared.js"
+import { createHash } from "node:crypto"
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 
@@ -498,6 +500,11 @@ export async function readCache(cacheDir: string): Promise<ModelCache | null> {
 }
 
 export async function writeCache(cacheDir: string, cache: ModelCache): Promise<void> {
+  await persistCache(cacheDir, cache)
+}
+
+/** Publish exactly the normalized snapshot that subsequent Runs read. */
+async function persistCache(cacheDir: string, cache: ModelCache): Promise<ModelCache> {
   const normalized = normalizeModelCache(cache)
   if (!normalized) throw new Error("Refusing to write an invalid Cursor model cache")
   const filePath = cacheFilePath(cacheDir)
@@ -510,6 +517,7 @@ export async function writeCache(cacheDir: string, cache: ModelCache): Promise<v
   try {
     await writeFile(tempPath, JSON.stringify(normalized, null, 2), "utf-8")
     await replaceFile(tempPath, filePath)
+    return normalized
   } finally {
     await unlink(tempPath).catch(() => {})
   }
@@ -707,23 +715,35 @@ export async function fetchModels(
   options: { baseURL?: string; headers?: Record<string, string>; timeoutMs?: number } = {},
 ): Promise<ModelInfo[]> {
   const raw = await unaryAvailableModels(token, options)
-  return mapAvailableModelsResponse(raw)
+  const models = mapAvailableModelsResponse(raw)
+  // A real removal is a shorter, valid response. A skipped row or a repeated
+  // wire ID would silently drop entries when the picker is replaced.
+  if ((Array.isArray(raw.models) && models.length !== raw.models.length) ||
+      new Set(models.map(model => model.id)).size !== models.length) {
+    throw new CursorProtocolError("Cursor returned an invalid model catalog", {
+      code: "CURSOR_INVALID_MODEL_CATALOG",
+    })
+  }
+  return models
 }
 
-const refreshesByDirectory = new Map<string, Promise<ModelCache>>()
+// Every active Location sees the same host activity. Share overlapping reads
+// for the same credential, but serialize writes from different credentials.
+type ModelRefresh = { scope?: string; result: Promise<ModelCache> }
+const refreshesByDirectory = processShared("model-refresh.v1", () => new Map<string, ModelRefresh>())
 
 async function refreshModelCacheSnapshot(
   cacheDir: string,
   fetcher: () => Promise<ModelInfo[]>,
-  options: { forceAfterInflight?: boolean } = {},
+  options: { forceAfterInflight?: boolean; scope?: string } = {},
 ): Promise<ModelCache> {
   const key = path.resolve(cacheDir)
   const existing = refreshesByDirectory.get(key)
   if (existing) {
-    if (!options.forceAfterInflight) return existing
+    if (!options.forceAfterInflight || (options.scope && options.scope === existing.scope)) return existing.result
     // An authoritative fetch must not join a refresh authenticated as another
     // account. Wait for that write before fetching this account's catalog.
-    await existing.catch(() => {})
+    await existing.result.catch(() => {})
     return refreshModelCacheSnapshot(cacheDir, fetcher, options)
   }
   const refresh = (async () => {
@@ -738,14 +758,13 @@ async function refreshModelCacheSnapshot(
       fetchedAt: Date.now(),
       schemaVersion: MODEL_CACHE_SCHEMA_VERSION,
     }
-    await writeCache(cacheDir, snapshot)
-    return snapshot
+    return persistCache(cacheDir, snapshot)
   })()
-  refreshesByDirectory.set(key, refresh)
+  refreshesByDirectory.set(key, { result: refresh, scope: options.scope })
   try {
     return await refresh
   } finally {
-    if (refreshesByDirectory.get(key) === refresh) refreshesByDirectory.delete(key)
+    if (refreshesByDirectory.get(key)?.result === refresh) refreshesByDirectory.delete(key)
   }
 }
 
@@ -783,11 +802,16 @@ export async function discoverModelCache(
   options: DiscoverModelsOptions = {},
 ): Promise<ModelCache> {
   const { forceRefresh = false, ...fetchOptions } = options
+  // No raw credentials in shared keys or on disk. Custom headers can override
+  // authorization, so those calls always perform their own authoritative read.
+  const scope = !fetchOptions.headers
+    ? createHash("sha256").update(JSON.stringify([token, fetchOptions.baseURL, fetchOptions.timeoutMs])).digest("hex")
+    : undefined
   const refresh = () =>
     refreshModelCacheSnapshot(
       cacheDir,
       () => fetchModels(token, fetchOptions),
-      { forceAfterInflight: forceRefresh },
+      { forceAfterInflight: true, scope },
     )
 
   if (forceRefresh) return refresh()

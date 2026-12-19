@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Gemini Helium entries now include verified image input and published token prices for both the 300k and 1M windows.
+
 ### Fixed
 
+- OpenCode now checks Grok Build for new and removed models, effort levels, and defaults on startup and reload, even with a recent cache. During use it checks again on activity after ten minutes. A failed check keeps the last good list.
 - A background shell the model starts by calling OpenCode's `shell` tool directly (`background: true`) can now be awaited with Grok Build's `AwaitShell`. The provider reported its numeric shell id but kept no terminal record for it, so `AwaitShell` answered `No shell found for id …`.
 - When the host refuses to save a CreatePlan file, the turn now says why (for example `The plan file was not saved: Cannot use patch to modify files outside the Plan directory: …`) instead of the misleading `Plan execution was not approved.`
 

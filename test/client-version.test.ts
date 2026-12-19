@@ -125,8 +125,8 @@ describe("resolveClientVersion", () => {
     expect(await resolveClientVersion()).toBe("cli-2026.07.09-a3815c0")
   })
 
-  it("returns a fresh cache entry and starts background refresh", async () => {
-    writeVersionCache("cli-cached-123", Date.now())
+  it("still serves the installer cache after the model interval and starts background refresh", async () => {
+    writeVersionCache("cli-cached-123", Date.now() - 60 * 60_000)
     let fetchCalls = 0
     globalThis.fetch = (async () => {
       fetchCalls += 1

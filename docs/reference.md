@@ -14,8 +14,9 @@ fine-grained key needs the
 After login, models land in `<host-cache>/cursor-models.json`. Conversation
 snapshots live under `<host-cache>/cursor-conversations/` (gzip protobuf, one
 file per host session) and are kept for 24 h by default
-([`CURSOR_PROVIDER_CACHE_TTL_MS`](#environment-variables)). An expired model
-catalog is refreshed on host activity; a failed refresh keeps the last good one.
+([`CURSOR_PROVIDER_CACHE_TTL_MS`](#environment-variables)). The [model list](opencode-2.md#how-models-register-current)
+refreshes independently on plugin startup, reload and login changes, then on
+host activity after ten minutes. A failed refresh keeps the last good list.
 
 ### Paths
 
@@ -41,6 +42,12 @@ opencode run --model cursor/composer-2.5 "Hello from Grok Build"
 Model parameters (effort, thinking, fast, context tier) appear as OpenCode
 model variants. The variant dialog or `variant_cycle` (default `ctrl+t`)
 selects them; the map is sent as `requested_model.parameters`.
+
+Grok Build supplies each model's complete combinations, including its default.
+For example, Gemini Helium offers `Minimal`, `Low`, `Medium`, `High` (default)
+and `Extra High` (`xhigh`) at 300k and 1M. Other models may expose a thinking
+switch, different levels or no effort control. Fast mode and window size are
+separate choices. The catalog for the selected login determines what appears.
 
 Picker keys are the delta after the model name (`High`, `No Thinking Low`,
 `High 500k`), not the full display string. Fast and dedicated-tier entries also

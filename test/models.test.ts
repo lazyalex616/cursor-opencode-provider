@@ -1570,6 +1570,19 @@ describe("model cache integrity", () => {
     expect((await readCache(directory))?.models).toEqual(models)
   })
 
+  it.each([null, {}, { name: "valid" }])("keeps the previous cache if a live row is missing or duplicated: %j", async badRow => {
+    const directory = await tempDir()
+    const previous = testCache("previous-model")
+    await writeCache(directory, previous)
+    using server = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ models: [{ name: "valid" }, badRow] }),
+    })
+    await expect(discoverModelCache("token", directory, { baseURL: server.url.origin, forceRefresh: true }))
+      .rejects.toMatchObject({ code: "CURSOR_INVALID_MODEL_CATALOG" })
+    expect(await readCache(directory)).toEqual(previous)
+  })
+
   it("replaces a legacy empty cache before returning models, even when its timestamp is fresh", async () => {
     const directory = await tempDir()
     await writeCache(directory, { ...testCache(), models: [] })
@@ -1636,6 +1649,32 @@ describe("model cache integrity", () => {
     const [firstModels, secondModels] = await Promise.all([first, second])
     expect(secondModels).toEqual(firstModels)
     expect((await readCache(directory))?.models).toEqual(firstModels)
+  })
+
+  it("shares an overlapping live recheck across module copies only for the same login", async () => {
+    const directory = await tempDir()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const calls: string[] = []
+    using server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const name = request.headers.get("authorization") === "Bearer first" ? "first" : "second"
+        calls.push(name)
+        await gate
+        return Response.json({ models: [{ name }] })
+      },
+    })
+    const copy: typeof import("../src/models.js") = await import(`../src/models.ts?copy=${crypto.randomUUID()}`)
+    const options = { baseURL: server.url.origin, forceRefresh: true }
+    const first = discoverModelCache("first", directory, options)
+    const same = copy.discoverModelCache("first", directory, options)
+    const other = copy.discoverModelCache("second", directory, options)
+    release()
+    const results = await Promise.all([first, same, other])
+    expect(calls).toEqual(["first", "second"])
+    expect(results.map(result => result.models[0]?.id)).toEqual(["first", "first", "second"])
+    expect((await readCache(directory))?.models[0]?.id).toBe("second")
   })
 
   it("runs an account refresh after an older in-flight cache write", async () => {
