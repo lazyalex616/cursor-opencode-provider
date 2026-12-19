@@ -602,7 +602,8 @@ for flag in (None, False, True):
     } finally {
       removeOuts()
     }
-  })
+    // Eight Python starts; a cold Windows runner has taken over 8 s for them.
+  }, 30_000)
 
   test("consumer parity distinguishes an unchanged working path from a regressed adapter", () => {
     const preserved = prepare(["prepare", "--case", "consumer-parity", "--variant", "preserved", "--skill", "revised"])
