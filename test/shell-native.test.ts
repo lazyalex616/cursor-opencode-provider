@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test"
 import { spawn } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { posixOnly } from "./platform.js"
 import {
@@ -359,6 +360,31 @@ describe("native soft-bg capture + notice filter", () => {
       const note = '<background-result kind="shell" id="sh_019aa" state="completed" command="sleep 99">\nok\n</background-result>'
       expect(filterHostBackgroundResultNotes("ses_native", [note])).toEqual([note])
       expect(filterHostBackgroundResultNotes("ses_native", [note])).toEqual([])
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("tracks a direct MCP shell call with background:true so AwaitShell finds its numeric id", () => {
+    const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR || os.tmpdir()), "cursor-mcp-bg-"))
+    try {
+      const outputFile = path.join(root, "sh_mcp01.out")
+      fs.writeFileSync(outputFile, "1\n")
+      const terminals = path.join(root, "terminals")
+      fs.mkdirSync(terminals)
+      const id = "cursor_mcp_bg"
+      registerCursorShellCall(id, {
+        mcp_shell: true, command: "sleep 9", working_directory: root,
+        terminals_folder: terminals, session_key: "ses_mcp_bg",
+      })
+      const raw = `Command moved to the background (shell ID: sh_mcp01).\nPID: 4321\nOutput is streaming to: ${outputFile}`
+      const shown = captureCursorShellResult(id, raw, { status: "running", shellID: "sh_mcp01", pid: 4321, fullOutputPath: outputFile })
+      const { outcome } = consumeCursorShellResult(id, raw)
+      expect(outcome?.kind).toBe("backgrounded")
+      const shellId = nativeShellNumber("sh_mcp01")
+      if (outcome?.kind === "backgrounded") expect(outcome.shellId).toBe(shellId)
+      expect(fs.existsSync(path.join(terminals, `${shellId}.txt`))).toBe(true)
+      expect(shown).toContain("sh_mcp01")
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

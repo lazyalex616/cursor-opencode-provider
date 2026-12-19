@@ -1607,6 +1607,10 @@ export function parseExecServerMessage(
     const m = (msg.mcp_args as Record<string, unknown>) ?? {}
     const rawArgs = decodeMcpArgs(m.args)
     const mapped = mapCursorArgsToOpencode(mcpRealToolName(m, "opencode", lookup), rawArgs, "mcp_args", dialect)
+    // A direct host shell call that backgrounds itself needs its handle tracked
+    // so AwaitShell can resolve the numeric id the result reports.
+    const backgroundShell = mapped.toolName === dialect.shellTool && mapped.args.background === true
+      && typeof mapped.args.command === "string"
     return {
       id,
       execId,
@@ -1621,7 +1625,13 @@ export function parseExecServerMessage(
             ...(rawArgs.pages !== undefined ? { pdfPages: rawArgs.pages } : {}),
             ...(rawArgs.format !== undefined ? { pdfFormat: rawArgs.format } : {}),
           } }
-        : {}),
+        : backgroundShell
+          ? { resultMetadata: {
+              mcp_shell: true,
+              command: mapped.args.command,
+              working_directory: typeof mapped.args.workdir === "string" ? mapped.args.workdir : "",
+            } }
+          : {}),
     }
   }
 

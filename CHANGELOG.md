@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A background shell the model starts by calling OpenCode's `shell` tool directly (`background: true`) can now be awaited with Grok Build's `AwaitShell`. The provider reported its numeric shell id but kept no terminal record for it, so `AwaitShell` answered `No shell found for id …`.
+
 ## [0.11.3] - 2026-12-18
 
 ### Fixed

@@ -38,6 +38,12 @@ export type CursorShellPolicy = {
    * `background: true`). Skip supervisor wrappers and managed terminals.
    */
   nativeOpenCode2?: boolean
+  /**
+   * A host `shell` call the model made over MCP. Only its background handle is
+   * tracked: no wrapper, and the numeric id stays in the result text because
+   * that text is all the model sees.
+   */
+  mcpShell?: boolean
   /** Advertised terminals dir for synthesizing AwaitShell views on 2.x. */
   terminalsFolder?: string
   /** OpenCode session id for #150 native notice filtering. */
@@ -243,10 +249,13 @@ export function shellPolicyFromMetadata(
   }
   const hardTimeoutMs = finiteNonNegative(metadata.hard_timeout_ms)
   const nativeOpenCode2 = metadata.native_opencode2 === true
+  // The model called the host shell directly (opencode namespace) with
+  // `background: true`; its numeric id must still resolve for AwaitShell.
+  const mcpShell = metadata.mcp_shell === true
   const terminalsFolder = typeof metadata.terminals_folder === "string" ? metadata.terminals_folder : undefined
   const sessionKey = typeof metadata.session_key === "string" ? metadata.session_key : undefined
   const spawn = metadata.background_shell_spawn === true
-  if (!spawn && metadata.shell_stream !== true) return undefined
+  if (!spawn && metadata.shell_stream !== true && !mcpShell) return undefined
   return {
     command: stringOrEmpty(metadata.command),
     workingDirectory: stringOrEmpty(metadata.working_directory),
@@ -254,6 +263,7 @@ export function shellPolicyFromMetadata(
     timeoutBehavior: spawn ? 0 : finiteNonNegative(metadata.timeout_behavior) ?? 0,
     ...(spawn ? { backgroundSpawn: true } : {}),
     ...(nativeOpenCode2 ? { nativeOpenCode2: true } : {}),
+    ...(mcpShell ? { mcpShell: true } : {}),
     ...(terminalsFolder ? { terminalsFolder } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(hardTimeoutMs !== undefined && hardTimeoutMs > 0 ? { hardTimeoutMs } : {}),
@@ -1128,7 +1138,7 @@ export function captureCursorShellResult(
   const hostBackground = parseHostBackgroundOutcome(output, policy, metadata)
   if (hostBackground) {
     remember(outcomes, toolCallId, hostBackground.outcome)
-    if (hostBackground.outcome.kind === "backgrounded" && policy?.nativeOpenCode2) {
+    if (hostBackground.outcome.kind === "backgrounded" && (policy?.nativeOpenCode2 || policy?.mcpShell)) {
       const hostShellId = typeof metadata?.shellID === "string" ? metadata.shellID : undefined
       if (hostShellId && policy.sessionKey) {
         const outcome = hostBackground.outcome
