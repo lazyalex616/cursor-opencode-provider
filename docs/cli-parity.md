@@ -29,7 +29,7 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 | Host patch substitution | Native write/edit execs; no patch-format edit exec | Synthesizes `patch` from native text writes/edits when the current turn withholds edit/write; direct dynamic calls also work ([details](reference.md#file-edits-and-patches)) | 🔶 (host adaptation) |
 | shell (streaming, stdin, background, force-background, allowlist precheck) | Native pty | `shell_args` + `shell_stream` + `background_shell_spawn` (managed terminal records; unmanaged POSIX fallback without storage); stdin / force-background / allowlist precheck unsupported | 🔶 |
 | mcp, list_mcp_resources, read_mcp_resource, mcp_state | Native | MCP exec + provider-control variants | ✅ |
-| subagent, subagent_await | Full SubagentType oneof (computer_use, browser_use, explore, custom, bash, shell, vm_setup_helper, debug, cursor_guide, watch_video, media_review) + permission modes | subagent bridged to advertised OpenCode `task` or 2.x `subagent`; subtype set limited to what OpenCode advertises; await unsupported | 🔶 |
+| subagent, subagent_await | Full SubagentType oneof (computer_use, browser_use, explore, custom, bash, shell, vm_setup_helper, debug, cursor_guide, watch_video, media_review) + permission modes | OpenCode 2.x advertises available subtypes. A Run can query a verified background child it launched and receive its final text. | 🔶 |
 | request_context | Native | provider-control | ✅ |
 | diagnostics | Native `read_lints` via codebase-ref / LSP (`DiagnosticsArgs.path`; empty list if `--disable-codebase-ref`) | Soft-deny error. OpenCode already appends LSP errors on write/edit/apply_patch (those remaps already carry them). Dedicated pull `#9` is **not planned**: the public host surface is `GET /lsp` status and the `lsp` **navigation** tool, not a diagnostics fetch. Do not remap `#9` onto `lsp`, spawn language servers, or change OpenCode. | ⚪ |
 | canvas_diagnostics | Worker exec-daemon only (`getCanvasDiagnostics`); interactive `createLocalResourceProvider` never registers it | — | ⚪ |
@@ -40,7 +40,7 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 | smart_mode_classifier | Native `--auto-review` (Smart Auto): client classifier ALLOW/BLOCK | Soft-deny error; OpenCode has no Auto-review mode — not planned | ⚪ |
 | git_diff_request | Native (always registered) | Typed refusal (`throw` + `stream_close`) pointing at the advertised shell, where OpenCode authorizes `git diff`; the provider never runs Git itself | 🔶 (permission parity by design) |
 | mini_swe_agent_bash (#52→#55) | Native Mini-SWE shell (same `ShellArgs` / `ShellResult` as #2, Pi-style result offset) | Soft-deny `rejected`; Mini-SWE / SWE-agent bash is not planned | ⚪ |
-| conversation_search | Native local/cloud conversation index | Soft-deny empty `{hits:[]}` | ❌ |
+| conversation_search | Native local/cloud conversation index | Returns an explicit error when the index is unavailable. | ❌ |
 | agent_store_conflict | Agent-store journal (cloud/worker-shaped) | Soft-deny typed error | ❌ |
 | adopt | Cloud agent adoption | Soft-deny typed error | ❌ |
 | pi_read/bash/edit/write/grep/find/ls (Cursor Pi-style wire variants) | Typed exec variants | Translated to the canonical advertised OpenCode tools; this does not detect or select a host | ✅ |
@@ -119,7 +119,7 @@ The support table is bounded by the implemented request/result inventory in
 It does not imply every Cursor CLI feature or every interactive path was tested.
 
 Remaining unsupported surfaces include shell stdin/force-background/allowlist
-prechecks, subagent await/force-background, hooks, conversation search,
+prechecks, forcing a subagent into the background, hooks, conversation search,
 agent-store conflict/adoption and most ConversationActions. Host notes and
 OpenCode 2.x early steers already use user-context injection. Native image saving
 is available through the handle-only tool, with the permission checks described

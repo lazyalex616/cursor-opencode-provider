@@ -140,7 +140,7 @@ describe("CreatePlan restart receipts", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-module-graph-"))
     try {
       fs.cpSync(path.join(import.meta.dir, "../src"), path.join(root, "src"), { recursive: true })
-      fs.symlinkSync(path.join(import.meta.dir, "../node_modules"), path.join(root, "node_modules"), "dir")
+      fs.symlinkSync(path.join(import.meta.dir, "../node_modules"), path.join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir")
       const copy: typeof import("../src/protocol/plan-operations.js") = await import(pathToFileURL(path.join(root, "src/protocol/plan-operations.ts")).href)
       expect(copy.recordPlanOperation).not.toBe(recordPlanOperation)
       expect(recordPlanOperation("shared-plan", receipt()).ok).toBe(true)

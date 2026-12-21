@@ -1733,8 +1733,13 @@ describe("opencode2 setup", () => {
         isRetryable: false,
         responseHeaders: { "x-should-retry": "false" },
       })
-      expect(failure.message).toContain("synthetic credential capacity_limit")
+      // The SDK must resolve the current credential. Only its private cause
+      // may contain the loader's text. The response body is persisted.
       expect(failure.cause).toBeInstanceOf(CursorAuthError)
+      expect((failure.cause as Error).message).toContain("synthetic credential unavailable")
+      expect(failure.message).toContain("reauthenticate")
+      expect(failure.message).not.toContain("synthetic credential")
+      expect(JSON.parse(failure.responseBody!).error.message).toBe(failure.message)
       expect(resolves).toBe(1)
     } finally {
       await cleanup()
@@ -2076,6 +2081,38 @@ describe("opencode2 setup", () => {
         expect(inventory.models.has("cursor/old-account")).toBe(false)
       } finally { publication.release(); await setup }
     })
+
+    test("a login change survives the previous account timing out even without further activity", async () => {
+      await writeCache(cacheDir, { models: [baseModel], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+      const blocked = deferred()
+      const bus = fakeEventBus()
+      const { ctx, inventory } = connectedContext()
+      ctx.event.subscribe = bus.subscribe
+      let attempts = 0
+      ctx.integration.connection.resolve = async () => {
+        attempts++
+        await blocked.promise
+        return { type: "key", key: "old.account.jwt" }
+      }
+      let requests = 0
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (!String(input).endsWith("/AvailableModels")) return Response.json({})
+        requests++
+        return modelResponse("new-account")
+      }) as typeof fetch
+      const cleanup = await setupPlugin(ctx)
+      try {
+        await until(() => attempts > 0)
+        ctx.integration.connection.resolve = async () => ({ type: "key", key: "new.account.jwt" })
+        await bus.publish({ type: "credential.switched", data: { integrationID: "cursor" } })
+        const cutoff = performance.now() + 11_500
+        while (!inventory.models.has("cursor/new-account") && performance.now() < cutoff) await Bun.sleep(20)
+        expect(inventory.models.has("cursor/new-account")).toBe(true)
+        blocked.release()
+        await Bun.sleep(10)
+        expect(requests).toBe(1)
+      } finally { blocked.release(); await cleanup() }
+    }, 15_000)
 
     test("a stuck credential resolver releases startup at the deadline and cannot publish late", async () => {
       const credentials = deferred()

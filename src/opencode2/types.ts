@@ -256,6 +256,7 @@ export type ToolDefinition = {
 }
 
 export type ToolDraft = {
+  update?(id: string, update: (tool: { execute: ToolDefinition["execute"] }) => void): void
   add(tool: ToolDefinition): void
   /** Host ToolEditor.get — used to skip registering tools the host already owns. */
   get?(id: string): (ToolDefinition & { readonly id?: string }) | undefined
@@ -342,7 +343,16 @@ export type SessionModelResolve = {
   model: SessionModelRequest["model"]
 }
 
+export type SessionPrompt = {
+  readonly sessionID: string
+  readonly messageID: string
+  prompt: { text: string; files?: { uri: string; name?: string; mention?: unknown }[] }
+  metadata?: Record<string, unknown>
+  delivery: "steer" | "queue"
+}
+
 export type SessionHooks = {
+  readonly prompt: SessionPrompt
   readonly context: SessionContext
   readonly compaction: SessionCompaction
   readonly generate: SessionGenerate
@@ -354,6 +364,9 @@ export type SessionHooks = {
 /** Fields this plugin reads from `session.get`. */
 export type SessionInfo = {
   readonly id: string
+  readonly parentID?: string
+  readonly outcome?: "succeeded" | "failed" | "interrupted"
+  readonly time?: { readonly busy?: unknown; readonly idle?: unknown }
   readonly agent?: string
   readonly location: { readonly directory: string }
   /** The session's selected model; absent until one is chosen. */

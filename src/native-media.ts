@@ -1,16 +1,21 @@
 /** Byte-preserving agent.v1 attachment transport. No file or network I/O. */
 import { UnsupportedFunctionalityError, type LanguageModelV3CallOptions } from "@ai-sdk/provider"
-import { MAX_CURSOR_IMAGE_INPUT_BYTES } from "./image-input.js"
+import { attachmentCaps, attachmentLimits, MAX_INLINE_VIDEO_BYTES, type AttachmentCaps } from "./attachment-limits.js"
+import { cursorModelReadsImages } from "./model-metadata.js"
 import { hostTailNote } from "./prompt-history.js"
 import { asRecord, stringOrEmpty } from "./values.js"
 
-export type NativeMediaOptions = {
+export type NativeMediaOptions = Readonly<AttachmentCaps> & {
   /** Wire model ids, or prefixes ending in `*`, that receive the original PDF. */
   readonly pdfModels?: readonly string[]
   /** Permit the packaged Grok Build reader for authorized OpenCode PDF reads. */
   readonly pdfPages?: boolean
   /** Wire model ids, or prefixes ending in `*`, that receive inline video. Gemini only. */
   readonly videoModels?: readonly string[]
+  /** Optional hint to Grok Build for the original video. No resampling is done locally. */
+  readonly videoFps?: number
+  /** Capture every explicitly attached image before OpenCode's normalizer. */
+  readonly originalImages?: boolean
   /** Let a Cursor turn request a verified local path for a user-supplied image. */
   readonly imagePaths?: boolean
   readonly generatedVideo?: boolean
@@ -30,12 +35,13 @@ export const DEFAULT_NATIVE_MEDIA: NativeMediaOptions = Object.freeze({
 
 export type NativeAccess = { pdf: boolean; pdfPages?: boolean; video: boolean; generatedVideo: boolean }
 export type NativeDocument = { data: Uint8Array; mimeType: "application/pdf"; filename: string }
-export type NativeVideo = { data: Uint8Array; mimeType: "video/mp4" | "video/webm"; filename: string }
-export const MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024
+export type NativeVideo = { data: Uint8Array; mimeType: "video/mp4" | "video/webm"; filename: string; fps?: number }
+export { MAX_INLINE_VIDEO_BYTES }
 export const MAX_INLINE_VIDEOS = 5
+
 export const VIDEO_OPTION = "cursorSelectedVideos"
 export const GENERATION_OPTION = "cursorNativeGeneration"
-const VIDEO_SLOT = /^\[cursor-video:[0-9a-f-]{36}\]$/
+const MEDIA_SLOT = /^\[cursor-(video|image|pdf):[0-9a-f-]{36}\]$/
 
 /** An exact wire id, or a non-empty prefix followed by one trailing `*`. */
 const MODEL_PATTERN = /^[a-zA-Z0-9_.-]+\*?$/
@@ -64,8 +70,12 @@ export function parseNativeMedia(value: unknown): NativeMediaOptions | undefined
   const videoModels = list(options.videoModels, defaults.videoModels).filter(id => id.startsWith("gemini-"))
   const generatedVideo = flag(options.generatedVideo, defaults.generatedVideo)
   const imagePaths = flag(options.imagePaths, defaults.imagePaths)
-  if (pdfModels.length || videoModels.length || generatedVideo || imagePaths) {
-    return { pdfModels, pdfPages: flag(options.pdfPages, defaults.pdfPages), videoModels, imagePaths, generatedVideo,
+  const caps = attachmentCaps(options)
+  if (pdfModels.length || videoModels.length || generatedVideo || imagePaths || options.originalImages === true || Object.keys(caps).length) {
+    return { ...caps, pdfModels, pdfPages: flag(options.pdfPages, defaults.pdfPages), videoModels, imagePaths, generatedVideo,
+      ...(options.originalImages === true ? { originalImages: true } : {}),
+      // Reject an invalid setting only on a video turn. Plugin setup must still expose the other models.
+      ...(options.videoFps !== undefined ? { videoFps: typeof options.videoFps === "number" ? options.videoFps : NaN } : {}),
       restrictAttachmentTools: flag(options.restrictAttachmentTools, defaults.restrictAttachmentTools) }
   }
 }
@@ -161,10 +171,10 @@ export function readPdfPart(value: unknown, limit: number): Uint8Array {
   return data
 }
 
-export function readVideoPart(file: Record<string, unknown>, limit: number): NativeVideo {
+export function readVideoPart(file: Record<string, unknown>, limit: number, ceiling = MAX_INLINE_VIDEO_BYTES): NativeVideo {
   const mimeType = file.mediaType
   if (mimeType !== "video/mp4" && mimeType !== "video/webm") return unsupported("Only inline MP4 and WebM are supported")
-  const data = inlineBytes(file.data, mimeType, Math.min(MAX_INLINE_VIDEO_BYTES, limit))
+  const data = inlineBytes(file.data, mimeType, Math.min(MAX_INLINE_VIDEO_BYTES, ceiling, limit))
   const head = Buffer.from(data.buffer, data.byteOffset, Math.min(4096, data.length))
   if (mimeType === "video/mp4" ? !isMp4(data) : head.length < 8 || head.readUInt32BE(0) !== 0x1a45dfa3 || !head.includes("webm")) {
     return unsupported("Video container does not match the declared format")
@@ -189,35 +199,41 @@ export function restoreSelectedVideos(
 ): LanguageModelV3CallOptions {
   const cursor = call.providerOptions?.cursor
   if (!cursor || cursor[VIDEO_OPTION] === undefined) {
-    if (options?.videoModels?.length && call.prompt.slice(userBatchStart(call.prompt)).some(message =>
-      message.role === "user" && message.content.some(part => part.type === "text" && VIDEO_SLOT.test(part.text)))) {
-      return unsupported("The host dropped the inline Grok Build video data")
+    if (options && call.prompt.slice(userBatchStart(call.prompt)).some(message =>
+      message.role === "user" && message.content.some(part => part.type === "text" && MEDIA_SLOT.test(part.text)))) {
+      return unsupported("The host dropped the inline Grok Build media data")
     }
     return call
   }
   const { [VIDEO_OPTION]: value, ...rest } = cursor
   const input = asRecord(value)
   const files = input?.files
-  if (!nativeAccess(options, wireId).video || input?.model !== wireId || !Array.isArray(files)
-    || !files.length || files.length > MAX_INLINE_VIDEOS) {
-    return unsupported("Video selection does not belong to this Grok Build request")
+  if (!options || input?.model !== wireId || !Array.isArray(files) || !files.length) {
+    return unsupported("Media selection does not belong to this Grok Build request")
   }
   let next = 0
+  let videos = 0
+  const access = nativeAccess(options, wireId)
   const first = userBatchStart(call.prompt)
   const prompt = call.prompt.map((message, i) => {
     if (i < first || message.role !== "user" || hostTailNote(message)) return message
     const content = message.content.map(part => {
-      if (part.type !== "text" || !VIDEO_SLOT.test(part.text)) return part
+      if (part.type !== "text" || !MEDIA_SLOT.test(part.text)) return part
       const file = asRecord(files[next++])
+      const mime = file?.mediaType
+      const allowed = part.text.startsWith("[cursor-video:")
+        ? access.video && ++videos <= MAX_INLINE_VIDEOS && (mime === "video/mp4" || mime === "video/webm")
+        : part.text.startsWith("[cursor-pdf:") ? access.pdf && mime === "application/pdf"
+        : cursorModelReadsImages(wireId) && typeof mime === "string" && /^image\/(png|jpeg|webp|gif)$/.test(mime)
       if (!file || file.slot !== part.text || typeof file.data !== "string" || typeof file.filename !== "string"
-        || (file.mediaType !== "video/mp4" && file.mediaType !== "video/webm")) {
-        return unsupported("The host changed the inline Grok Build video selection")
+        || !allowed || typeof mime !== "string") {
+        return unsupported("The host changed the inline Grok Build media selection")
       }
-      return { type: "file" as const, filename: file.filename, mediaType: file.mediaType, data: file.data }
+      return { type: "file" as const, filename: file.filename, mediaType: mime, data: file.data }
     })
     return { ...message, content }
   })
-  if (next !== files.length) return unsupported("Missing inline Grok Build video part")
+  if (next !== files.length) return unsupported("Missing inline Grok Build media part")
   return { ...call, prompt, providerOptions: { ...call.providerOptions, cursor: rest } }
 }
 
@@ -226,9 +242,10 @@ export function restoreSelectedVideos(
 export function nativeSelection(
   prompt: LanguageModelV3CallOptions["prompt"],
   access: NativeAccess,
+  limits = attachmentLimits(),
+  videoFps?: unknown,
 ): NativeSelection {
   const result: NativeSelection = { documents: [], videos: [], bytes: 0 }
-  let videoBytes = 0
   for (const message of prompt.slice(userBatchStart(prompt))) {
     if (message.role !== "user" || hostTailNote(message)) continue
     for (const part of message.content) {
@@ -236,16 +253,21 @@ export function nativeSelection(
       if (isPdfPart(part)) {
         if (!access.pdf) return unsupported("PDF transfer is not enabled for this Grok Build model")
         if (result.documents.length >= 16) return unsupported("Too many PDF attachments in one Grok Build turn")
-        const data = readPdfPart(part, MAX_CURSOR_IMAGE_INPUT_BYTES - result.bytes)
+        const data = readPdfPart(part, limits.maxAttachmentBytes - result.bytes)
         result.documents.push({ data, mimeType: "application/pdf", filename: nameOf(part, "pdf", result.documents.length + 1) })
         result.bytes += data.length
       } else if (part.mediaType.startsWith("video/")) {
         if (!access.video) return unsupported("Inline video is not enabled for this Grok Build model")
         if (result.videos.length >= MAX_INLINE_VIDEOS) return unsupported("Too many inline videos in one Grok Build turn")
-        const video = readVideoPart({ ...part }, Math.min(MAX_CURSOR_IMAGE_INPUT_BYTES - result.bytes, MAX_INLINE_VIDEO_BYTES - videoBytes))
+        const video = readVideoPart({ ...part }, limits.maxAttachmentBytes - result.bytes, limits.maxInlineVideoBytes)
+        if (videoFps !== undefined) {
+          if (typeof videoFps !== "number" || !Number.isFinite(videoFps) || videoFps < 0.25 || videoFps > 20) {
+            return unsupported("videoFps must be a number between 0.25 and 20.")
+          }
+          video.fps = videoFps
+        }
         result.videos.push(video)
         result.bytes += video.data.length
-        videoBytes += video.data.length
       }
     }
   }

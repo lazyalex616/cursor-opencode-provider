@@ -1,4 +1,5 @@
 import { describe, it, expect } from "bun:test"
+import { EventEmitter } from "node:events"
 import http2 from "node:http2"
 import type net from "node:net"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
@@ -9,20 +10,201 @@ import {
   closeCachedHttp2SessionsForTests,
   cursorRunTerminationError,
   fetchAgentUrl,
+  frameArrival,
+  lastFrameArrival,
   HTTP2_SESSION_MAX_AGE_MS,
   isAllowedAgentHost,
   normalizeAgentRunOrigin,
   resolveAgentOrigin,
+  routeHttp2ConnectionsForTests,
   shouldReuseHttp2Session,
   unaryAvailableModels,
   unaryDashboard,
 } from "../src/transport/connect.js"
 import { createCursor } from "../src/index.js"
 import { resetClientVersionCache } from "../src/protocol/client-version.js"
-import { CursorProtocolError, CursorTransportError } from "../src/errors.js"
+import { encodeFrame, FLAG_END_STREAM } from "../src/protocol/framing.js"
+import { CursorProtocolError, CursorTransportError, hostFacingError } from "../src/errors.js"
 import { useTempHostCache } from "./host-cache.js"
 
 useTempHostCache()
+
+describe("Run inbound queue", () => {
+  // An in-memory client stream. Tests emit data even after pause, like a
+  // transport delivering an already scheduled chunk or ignoring flow control.
+  const origin = "https://agentn.inbound-queue.cursor.sh"
+  function mockStream() {
+    const events = new EventEmitter()
+    return Object.assign(events, {
+      pauses: 0, resumes: 0, closed: false, blocked: false, reset: -1,
+      writes: 0, rstCode: 0,
+      pause() { this.pauses++ },
+      resume() { this.resumes++ },
+      close(code: number) { this.reset = code; this.closed = true; events.emit("close") },
+      end() { this.closed = true; events.emit("close") },
+      write() { this.writes++; return !this.blocked },
+    })
+  }
+  function mockClient(request: () => ReturnType<typeof mockStream>) {
+    return Object.assign(new EventEmitter(), {
+      request,
+      ping(cb: () => void) { cb(); return true },
+      ref() {}, unref() {}, close() {}, destroy() {},
+    })
+  }
+  async function fixture(signal?: AbortSignal) {
+    const stream = mockStream()
+    const client = mockClient(() => stream)
+    cacheHttp2SessionForTests(origin, client as unknown as http2.ClientHttp2Session)
+    const run = await bidiRunStream("test", { baseURL: origin, signal })
+    stream.emit("response", { ":status": 200 })
+    const read = run.frames()[Symbol.asyncIterator]()
+    return { run, stream, read, dispose: () => { run.destroy(); closeCachedHttp2SessionsForTests() } }
+  }
+
+  it("isolates sibling and replacement streams on a pre-response refusal", async () => {
+    const first = mockStream()
+    const old = mockStream()
+    const replacement = mockStream()
+    let opened = 0
+    const client = mockClient(() => opened++ === 0 ? first : old)
+    const next = mockClient(() => replacement)
+    routeHttp2ConnectionsForTests(() => { throw new Error("unexpected connection") })
+    cacheHttp2SessionForTests(origin, client as unknown as http2.ClientHttp2Session)
+    try {
+      const sibling = await bidiRunStream("test", { baseURL: origin })
+      first.emit("response", { ":status": 200 })
+      first.emit("data", new Uint8Array(256 * 5))
+      const run = await bidiRunStream("test", { baseURL: origin })
+      try {
+        await run.write(Uint8Array.of(9))
+        old.rstCode = http2.constants.NGHTTP2_REFUSED_STREAM
+        old.emit("close")
+        cacheHttp2SessionForTests(origin, next as unknown as http2.ClientHttp2Session)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(replacement.writes).toBe(1)
+        expect(old.listenerCount("data")).toBe(0)
+        old.emit("data", Uint8Array.of(0, 255, 255, 255, 255))
+        replacement.emit("response", { ":status": 200 })
+        replacement.emit("data", encodeFrame(0, Uint8Array.of(4)))
+        expect((await run.frames()[Symbol.asyncIterator]().next()).value.payload).toEqual(Uint8Array.of(4))
+        expect(first.pauses).toBe(1)
+        expect(first.resumes).toBe(0)
+        expect(replacement.pauses).toBe(0)
+      } finally { run.destroy(); sibling.destroy() }
+    } finally {
+      routeHttp2ConnectionsForTests()
+      closeCachedHttp2SessionsForTests()
+    }
+  })
+
+  it("resets a paused response when the consumer breaks and then ends the Run", async () => {
+    const { run, stream, read, dispose } = await fixture()
+    try {
+      stream.emit("data", new Uint8Array(260 * 5))
+      await read.next()
+      await read.return?.()
+      run.end()
+      expect(stream.reset).toBe(http2.constants.NGHTTP2_CANCEL)
+    } finally { dispose() }
+  })
+
+  it("does not dispatch an already resolved read after cancellation or a coalesced invalid frame", async () => {
+    for (const cancel of [true, false]) {
+      const { run, stream, read, dispose } = await fixture()
+      try {
+        const pending = read.next().catch(error => error)
+        await Promise.resolve()
+        const frame = encodeFrame(0, Uint8Array.of(1))
+        if (cancel) {
+          stream.emit("data", frame)
+          run.destroy()
+          expect((await pending).done).toBe(true)
+        } else {
+          stream.emit("data", Buffer.concat([frame, Uint8Array.of(0, 255, 255, 255, 255)]))
+          expect(await pending).toBeInstanceOf(CursorProtocolError)
+        }
+      } finally { dispose() }
+    }
+  })
+
+  it("slows a burst, preserves arrival order through the control and terminal frames, and resumes below low water", async () => {
+    const { read, stream, dispose } = await fixture()
+    try {
+      const start = lastFrameArrival()
+      const burst = Array.from({ length: 256 }, (_, i) => encodeFrame(0, Uint8Array.of(i)))
+      stream.emit("data", Buffer.concat(burst))
+      stream.emit("data", encodeFrame(0, Uint8Array.of(0x3a, 0)))
+      stream.emit("data", encodeFrame(FLAG_END_STREAM, Uint8Array.of(123, 125)))
+      expect(stream.pauses).toBe(1)
+      expect(lastFrameArrival()).toBe(start + 258)
+      for (let i = 0; i < 256; i++) {
+        const frame = (await read.next()).value
+        expect(frame.payload[0]).toBe(i)
+        expect(frameArrival(frame)).toBe(start + i + 1)
+        if (i < 120) expect(stream.resumes).toBe(0)
+      }
+      expect(stream.resumes).toBe(1)
+      expect((await read.next()).value.payload).toEqual(Uint8Array.of(0x3a, 0))
+      expect((await read.next()).value.flags).toBe(FLAG_END_STREAM)
+    } finally { dispose() }
+  })
+
+  it("applies byte pressure independently and clears a partial frame on cancellation", async () => {
+    const abort = new AbortController()
+    const { read, stream, run, dispose } = await fixture(abort.signal)
+    try {
+      stream.emit("data", encodeFrame(0, new Uint8Array(8 * 1024 * 1024)))
+      stream.emit("data", Uint8Array.of(0, 0, 0, 0, 2, 1))
+      expect(stream.pauses).toBe(1)
+      expect(run.partialFrameAt?.()).toBeDefined()
+      abort.abort()
+      expect(run.partialFrameAt?.()).toBeUndefined()
+      expect((await read.next()).done).toBe(true)
+      expect(stream.listenerCount("data")).toBe(0)
+      expect(stream.resumes).toBe(0)
+      expect(stream.reset).toBe(http2.constants.NGHTTP2_CANCEL)
+    } finally { dispose() }
+  })
+
+  it("unblocks response reads during a stalled upload and keeps queued frames before peer EOF", async () => {
+    const { run, stream, read, dispose } = await fixture()
+    try {
+      stream.emit("data", new Uint8Array(256 * 5))
+      expect(stream.pauses).toBe(1)
+      stream.blocked = true
+      expect(await run.write(Uint8Array.of(1))).toBe(false)
+      const drain = run.waitForDrain!().catch(error => error)
+      expect(stream.resumes).toBe(1)
+      stream.emit("data", Uint8Array.of(0, 0))
+      stream.emit("end")
+      expect(await drain).toBeInstanceOf(CursorTransportError)
+      expect(run.partialFrameAt?.()).toBeUndefined()
+      for (let i = 0; i < 256; i++) expect((await read.next()).done).toBe(false)
+      expect(await read.next().catch(error => error)).toBeInstanceOf(CursorTransportError)
+    } finally { dispose() }
+  })
+
+  for (const [name, bytes] of [
+    ["oversized header", Uint8Array.of(0, 255, 255, 255, 255)],
+    ["uncooperative burst", new Uint8Array(20_000 * 5)],
+  ] as const) {
+    it(`stops a Run on an ${name} without throwing from the data callback or allowing replay`, async () => {
+      const { read, stream, run, dispose } = await fixture()
+      try {
+        stream.emit("data", bytes)
+        expect(run.isClosed()).toBe(true)
+        const failure = await read.next().catch(error => error)
+        expect(failure).toBeInstanceOf(CursorProtocolError)
+        expect(failure.replaySafe).toBe(false)
+        expect(failure.transient).toBe(false)
+        expect(hostFacingError(failure)).toMatchObject({ isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
+        expect(stream.listenerCount("data")).toBe(0)
+        expect(stream.reset).toBe(http2.constants.NGHTTP2_CANCEL)
+      } finally { dispose() }
+    })
+  }
+})
 
 const INSTALLER_FIXTURE = `var x="https://downloads.cursor.com/lab/2026.07.09-a3815c0/";`
 

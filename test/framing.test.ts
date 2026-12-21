@@ -1,7 +1,22 @@
 import { describe, it, expect } from "bun:test"
-import { encodeFrame, decodeFramePayload, FrameAssembler, streamFrames, FLAG_GZIP } from "../src/protocol/framing.js"
+import { encodeFrame, decodeFramePayload, FrameAssembler, FrameSizeError, streamFrames, FLAG_GZIP } from "../src/protocol/framing.js"
 
 describe("FrameAssembler", () => {
+  it("rejects a split oversized length as soon as the header is complete", () => {
+    const assembler = new FrameAssembler()
+    assembler.push(Uint8Array.of(0, 4, 0))
+    expect(() => assembler.push(Uint8Array.of(0, 1))).toThrow(FrameSizeError)
+  })
+
+  it("keeps only the received bytes of a fragmented frame independent of the source", () => {
+    const assembler = new FrameAssembler()
+    const first = Uint8Array.of(0, 0, 0, 0, 3, 42)
+    assembler.push(first)
+    first.fill(0)
+    expect(assembler.pendingBytes).toBe(6)
+    expect(assembler.push(Uint8Array.of(3, 4))).toEqual([{ flags: 0, payload: Uint8Array.of(42, 3, 4) }])
+  })
+
   const wire = () => {
     const a = encodeFrame(0, Uint8Array.from([1, 2, 3]))
     const b = encodeFrame(2, new Uint8Array(0))
@@ -70,6 +85,17 @@ describe("encodeFrame", () => {
 })
 
 describe("decodeFramePayload", () => {
+  it("limits expanded gzip bytes without mistaking malformed input for a size failure", () => {
+    const encoded = encodeFrame(FLAG_GZIP, new Uint8Array(4_096))
+    const frame = Array.from(streamFrames(encoded))[0]!
+    expect(decodeFramePayload(frame, 4_096)).toHaveLength(4_096)
+    expect(() => decodeFramePayload(frame, 4_095)).toThrow(FrameSizeError)
+    expect(() => decodeFramePayload({ flags: 0, payload: new Uint8Array(51) }, 50)).toThrow(FrameSizeError)
+    const malformed = () => decodeFramePayload({ flags: FLAG_GZIP, payload: Uint8Array.of(2, 3) })
+    expect(malformed).toThrow()
+    expect(malformed).not.toThrow(FrameSizeError)
+  })
+
   it("returns payload as-is for unencoded frames", () => {
     const payload = new Uint8Array([1, 2, 3, 4, 5])
     const decoded = decodeFramePayload({ flags: 0, payload })

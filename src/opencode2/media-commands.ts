@@ -1,4 +1,5 @@
 import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { USER_ATTACHMENTS } from "../attachment-limits.js"
 import { isCursorImagePathTool, isCursorImageSaveTool } from "../image-save-tool.js"
 import { isArtifactSaver } from "../native-output.js"
 import { sessionRulesDenyEdits } from "../protocol/session-edits.js"
@@ -7,6 +8,7 @@ import { getActiveCursorMode } from "../protocol/switch-mode.js"
 import { asRecord } from "../values.js"
 import { GENERATION_OPTION, MEDIA_REJECTION_PREFIX, nativeAccess, rejectMedia, userBatchStart, type NativeMediaOptions } from "../native-media.js"
 import { hostTailNote } from "../prompt-history.js"
+import { mediaIssue } from "./attachment-input.js"
 import type { PluginContext, SessionContext } from "./types.js"
 
 /** Like the CLI's /imagine skills, request an advertised provider tool. The
@@ -36,7 +38,8 @@ export async function registerMediaCommands(ctx: PluginContext, media: NativeMed
               `Use the direct tool if supplied. Otherwise, if advertised, use GetDynamicTools in namespace "cursor" ` +
               `and invoke the discovered ${tool} (or generate_${kind}) via CallDynamicTool with its exact schema. ` +
               `If unavailable or refused, report the reason and stop. Do not retry, switch models, run local code or use a substitute. ` +
-              `Report a local path only after the save is confirmed.`,
+              `Claim success only with a confirmed native ${tool} result and a matching save receipt. ` +
+              `If either is missing, report what was confirmed and leave the output unverified. Report a local path only after the save is confirmed.`,
           })
         },
       })
@@ -51,24 +54,41 @@ export async function registerMediaCommands(ctx: PluginContext, media: NativeMed
 // and only when this provider rejected the attachment locally (every such
 // rejection carries MEDIA_REJECTION_PREFIX). Any other failure (network, rate
 // limit, cancel) keeps the user's request in history.
-const LOCAL_MEDIA_REJECTION = /(?:Cursor|Grok Build) (?:attachment|requires inline attachment bytes)|native inline video|Native PDF input|native generation|native attachment/i
+// Older local rejections lack the marker. Match their specific messages, not
+// generic phrases (a remote failure can also mention "native generation").
+const LEGACY_MEDIA_REJECTIONS = [
+  "Cursor attachment rejected:", "Cursor requires inline attachment bytes",
+  "This Cursor model cannot receive native inline video.",
+  "Native PDF input is unavailable on the selected Cursor model.",
+  "The active agent cannot save this native output.",
+  "The queued native generation requires Grok Build.",
+  "Native generation requires an available Grok Build model and a writable agent.",
+  "Native video generation is disabled.",
+  "Request only one native generation per turn.",
+]
 
 function localMediaRejection(item: Record<string, unknown> | undefined): boolean {
   const error = asRecord(item?.error)
-  const text = [item?.error, error?.message, error?.name, asRecord(error?.data)?.message, item?.message]
-    .filter((value): value is string => typeof value === "string").join("\n")
-  return text.includes(MEDIA_REJECTION_PREFIX.trim()) || LOCAL_MEDIA_REJECTION.test(text)
+  return [item?.error, error?.message, asRecord(error?.data)?.message, item?.message]
+    .some(value => typeof value === "string" &&
+      (value.includes(MEDIA_REJECTION_PREFIX) || LEGACY_MEDIA_REJECTIONS.some(prefix => value.startsWith(prefix))))
 }
 
 export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"]) {
-  if (!context || event.model.providerID !== CURSOR_PROVIDER_ID || event.agent === "compaction") return
+  if (!context || event.agent === "compaction") return
+  const cursor = event.model.providerID === CURSOR_PROVIDER_ID
   const tail = event.messages.slice(userBatchStart(event.messages))
     .filter(m => m.role === "user" && typeof m.id === "string" && !hostTailNote(m))
   if (tail.length < 2) return
-  const candidates = new Set(tail.slice(0, -1).filter(m => asRecord(m.metadata)?.[GENERATION_OPTION]
-    || (Array.isArray(m.content) && m.content.some((p: { type: string; media?: { mediaType?: string } }) =>
-      p.type === "media" && (p.media?.mediaType === "application/pdf" || p.media?.mediaType?.startsWith("video/")))))
-    .map(m => m.id))
+  // A queued command can be refused after a provider switch. Its metadata
+  // still belongs to us, but attachments on other providers never do.
+  const candidates = new Set(tail.slice(0, -1).filter(m => {
+    const kind = asRecord(m.metadata)?.[GENERATION_OPTION]
+    if (kind === "image" || kind === "video") return true
+    if (cursor && asRecord(m.metadata)?.[USER_ATTACHMENTS]) return true
+    return cursor && Array.isArray(m.content) && m.content.some((p: { type: string; media?: { mediaType?: string } }) =>
+      p.type === "media" && /^(?:application\/pdf$|image\/|video\/|audio\/)/.test(p.media?.mediaType ?? ""))
+  }).map(m => m.id))
   if (!candidates.size) return
   const records = await context({ sessionID: event.sessionID }).catch(() => undefined)
   if (!records) return
@@ -103,22 +123,29 @@ export function scopeMediaRequest(event: SessionContext, options: NativeMediaOpt
     .filter(kind => kind === "image" || kind === "video") : []
   const kind = requests[0]
   if (event.model.providerID !== CURSOR_PROVIDER_ID) {
-    if (kind) throw new Error("The queued native generation requires Grok Build.")
+    if (kind) rejectMedia("The queued native generation requires Grok Build.")
     return
   }
-  if (requests.length > 1) throw new Error("Request only one native generation per turn.")
+  if (requests.length > 1) rejectMedia("Request only one native generation per turn.")
   const attachments = batch.flatMap(m => Array.isArray(m.content) ? m.content : [])
     .filter(p => p?.type === "media").map(p => p.media?.mediaType)
   const pdf = attachments.includes("application/pdf")
   const video = attachments.some(mime => typeof mime === "string" && mime.startsWith("video/"))
-  if (!kind && !(options.restrictAttachmentTools && (pdf || video))) return
   const access = nativeAccess(options, wireId ?? "")
   if (kind && (!wireId || event.agent === "plan" || event.agent === "ask")) {
-    throw new Error("Native generation requires an available Grok Build model and a writable agent.")
+    rejectMedia("Native generation requires an available Grok Build model and a writable agent.")
   }
-  if (video && !access.video) rejectMedia("This Grok Build model cannot receive native inline video. Select an enabled Gemini model explicitly.")
-  if (pdf && !access.pdf) rejectMedia("Native PDF input is unavailable on the selected Grok Build model.")
-  if (kind === "video" && !access.generatedVideo) throw new Error("Native video generation is disabled.")
+  // Validate before the generic SDK can discard unsupported attachments, even
+  // in normal coding sessions. A tool continuation has no new files to send.
+  if (userBatchStart(event.messages) < end) {
+    for (const mime of attachments) {
+      if (typeof mime !== "string") continue
+      const issue = mediaIssue(mime, wireId ?? "", options)
+      if (issue) rejectMedia(issue)
+    }
+  }
+  if (!kind && !(options.restrictAttachmentTools && (pdf || video))) return
+  if (kind === "video" && !access.generatedVideo) rejectMedia("Native video generation is disabled.")
   const selected = Object.entries(event.tools).filter(([name, t]) => name === "read" ||
     (kind && options.imagePaths && isCursorImagePathTool(name, t.description)) ||
     (kind === "image" && isCursorImageSaveTool(name, t.description)) ||
@@ -127,7 +154,7 @@ export function scopeMediaRequest(event: SessionContext, options: NativeMediaOpt
   if (kind) {
     const saver = kind === "image" ? isCursorImageSaveTool : isArtifactSaver
     if (!selected.some(([name, t]) => saver(name, t.description))) {
-      throw new Error("The active agent cannot save this native output.")
+      rejectMedia("The active agent cannot save this native output.")
     }
     event.options = { ...event.options, [GENERATION_OPTION]: kind }
   }

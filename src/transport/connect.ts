@@ -1,5 +1,5 @@
 import { CURSOR_API_HOST, CONNECT_PROTOCOL_VERSION, SERVER_CONFIG_PATH } from "../shared.js"
-import { decodeFramePayload, encodeFrame, encodeGzipFrame, FLAG_END_STREAM, FrameAssembler } from "../protocol/framing.js"
+import { decodeFramePayload, encodeFrame, encodeGzipFrame, FLAG_END_STREAM, FrameAssembler, FrameSizeError, MAX_FRAME_BYTES } from "../protocol/framing.js"
 import { createCursorChecksumHeader } from "../protocol/checksum.js"
 import { getDeviceIds } from "../protocol/device-id.js"
 import { resolveClientVersion } from "../protocol/client-version.js"
@@ -302,7 +302,8 @@ function endStreamStatus(frame: { flags: number; payload: Uint8Array }): { code?
       code: typeof error?.code === "string" ? error.code : undefined,
       message: typeof error?.message === "string" ? error.message : undefined,
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof FrameSizeError) throw error
     return {}
   }
 }
@@ -341,6 +342,8 @@ export type BidiStream = {
   waitForDrain?(): Promise<void>
   end(): void
   frames(): AsyncIterable<{ flags: number; payload: Uint8Array }>
+  /** Last data chunk of an incomplete frame, never a heartbeat or a header. */
+  partialFrameAt?(): number | undefined
   destroy(): void
   /** Nothing more can be written: Cursor ended or reset the stream, or it was closed locally. */
   isClosed(): boolean
@@ -449,6 +452,12 @@ const _http2Connecting = new Map<string, Promise<http2.ClientHttp2Session>>()
 const CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_SESSION_PING_TIMEOUT_MS = 5_000
 const DEFAULT_READ_IDLE_MS = 600_000
+// Pressure applies to one Run, never the shared HTTP/2 connection. Allow
+// in-flight chunks after pause and a full-size frame crossing high water.
+const INBOUND_HIGH_FRAMES = 256
+const INBOUND_HIGH_BYTES = 8 * 1024 * 1024
+const INBOUND_MAX_FRAMES = 16_384
+const INBOUND_MAX_BYTES = MAX_FRAME_BYTES + 2 * INBOUND_HIGH_BYTES
 export const HTTP2_SESSION_MAX_AGE_MS = 15 * 60_000
 // Cursor CLI pings a direct agent connection before use only after 10 s without a response or ping reply.
 export const HTTP2_SESSION_LIVE_WINDOW_MS = 10_000
@@ -1010,7 +1019,10 @@ export async function bidiRunStream(
   const terminalListeners = new Set<(event: BidiTerminalEvent) => void>()
 
   const inboundFrames: Array<{ flags: number; payload: Uint8Array }> = []
+  let inboundBytes = 0
+  let inboundPaused = false
   let inboundAssembler = new FrameAssembler()
+  let lastChunkAt: number | undefined
   let inboundEnded = false
   let inboundFailure: Error | undefined
   let inboundWaiter:
@@ -1067,10 +1079,20 @@ export async function bidiRunStream(
       abortHandler = undefined
     }
   }
+  const discardQueuedFrames = () => {
+    inboundFrames.length = 0
+    inboundBytes = 0
+  }
+  const resetPartialFrame = () => {
+    inboundAssembler = new FrameAssembler()
+    lastChunkAt = undefined
+  }
   const finishInbound = (error?: Error) => {
+    // Completed frames still precede a remote terminal error, but a partial
+    // payload can no longer make progress or keep the Run alive.
+    resetPartialFrame()
     if (error) {
       inboundFailure = error
-      inboundAssembler = new FrameAssembler()
     } else if (!inboundFailure) {
       inboundEnded = true
     }
@@ -1082,6 +1104,8 @@ export async function bidiRunStream(
   }
   const stopInboundReader = () => {
     cleanupTerminalResources()
+    // Keep the pause marker until end(): an iterator can return before the
+    // caller closes this Run, leaving an unread, flow-controlled response.
     if (inboundReaderStarted) {
       stream.removeListener("data", onInboundChunk)
       inboundReaderStarted = false
@@ -1089,7 +1113,11 @@ export async function bidiRunStream(
   }
   const nextInboundFrame = (): Promise<{ flags: number; payload: Uint8Array } | undefined> => {
     const queued = inboundFrames.shift()
-    if (queued) return Promise.resolve(queued)
+    if (queued) {
+      inboundBytes -= queued.payload.length
+      if (inboundPaused) updateReadPressure()
+      return Promise.resolve(queued)
+    }
     if (inboundFailure) return Promise.reject(inboundFailure)
     if (inboundEnded) return Promise.resolve(undefined)
     return new Promise((resolve, reject) => {
@@ -1100,7 +1128,15 @@ export async function bidiRunStream(
     const waiter = inboundWaiter
     inboundWaiter = undefined
     if (waiter) waiter.resolve(frame)
-    else inboundFrames.push(frame)
+    else {
+      if (inboundFrames.length >= INBOUND_MAX_FRAMES || inboundBytes + frame.payload.length > INBOUND_MAX_BYTES) {
+        throw new CursorProtocolError("Cursor Run inbound queue exceeded its frame or byte limit", {
+          code: "CURSOR_INBOUND_LIMIT", retryable: false,
+        })
+      }
+      inboundFrames.push(frame)
+      inboundBytes += frame.payload.length
+    }
   }
   const notifyResend = (resent: boolean) => {
     const listeners = [...resendListeners]
@@ -1125,6 +1161,10 @@ export async function bidiRunStream(
     resending = frames
     streamGeneration++
     if (inboundReaderStarted) stream.removeListener("data", onInboundChunk)
+    clearReadIdleTimer()
+    inboundPaused = false
+    discardQueuedFrames()
+    resetPartialFrame()
     trace(
       `h2 Run stream failed before Cursor answered on a session reused without ping (${reason}) — ` +
         `sending it again on a new connection (${frames.length} frame(s))`,
@@ -1211,19 +1251,57 @@ export async function bidiRunStream(
   }
   const armReadIdleWatchdog = () => {
     clearReadIdleTimer()
-    if (locallyClosed || remotelyClosed || streamFailure) return
+    if (locallyClosed || remotelyClosed || streamFailure || inboundPaused) return
     readIdleTimer = setTimeout(onReadIdleTimeout, readIdleMs)
     readIdleTimer.unref?.()
+  }
+  const updateReadPressure = () => {
+    if (!inboundReaderStarted || locallyClosed || remotelyClosed || streamFailure || terminalEvent || resending ||
+        stream.closed || stream.destroyed) return
+    // While a response-required write waits for drain, the reader may itself
+    // be the writer. Let the peer finish or reject that request. The hard
+    // queue cap still applies, including to runtimes that ignore pause().
+    if (inboundPaused) {
+      if (!backpressured && (inboundFrames.length > INBOUND_HIGH_FRAMES / 2 || inboundBytes > INBOUND_HIGH_BYTES / 2)) return
+      inboundPaused = false
+      armReadIdleWatchdog()
+      stream.resume()
+    } else if (!backpressured && (inboundFrames.length >= INBOUND_HIGH_FRAMES || inboundBytes >= INBOUND_HIGH_BYTES)) {
+      inboundPaused = true
+      clearReadIdleTimer()
+      stream.pause()
+    }
   }
   const onInboundChunk = (chunk: Buffer | Uint8Array) => {
     armReadIdleWatchdog()
     noteSessionInbound(session)
     if (inboundEnded || inboundFailure) return
-    // One copy per chunk; the assembler copies a frame's bytes only once it is whole.
-    for (const frame of inboundAssembler.push(new Uint8Array(chunk))) {
-      frameArrivals.set(frame, ++lastArrival)
-      if (compress && frame.flags & FLAG_END_STREAM) noteCompressionStatus(endStreamStatus(frame))
-      enqueueFrame(frame)
+    if (!chunk.byteLength) return
+    lastChunkAt = Date.now()
+    try {
+      for (const frame of inboundAssembler.consume(chunk)) {
+        frameArrivals.set(frame, ++lastArrival)
+        if (frame.flags & FLAG_END_STREAM) {
+          const status = endStreamStatus(frame)
+          if (compress) noteCompressionStatus(status)
+        }
+        enqueueFrame(frame)
+      }
+      updateReadPressure()
+    } catch (cause) {
+      // Never throw out of a stream callback. A truncated queue cannot safely
+      // be replayed or dispatched as a complete sequence of tool requests.
+      streamFailure = observedFailure() ?? (cause instanceof CursorProtocolError ? cause :
+        new CursorProtocolError(cause instanceof FrameSizeError ? cause.message : "Invalid Cursor Run frame", {
+          cause, code: cause instanceof FrameSizeError ? "CURSOR_FRAME_SIZE_LIMIT" : "CURSOR_FRAME_INVALID", retryable: false,
+        }))
+      writable = false
+      unanswered = undefined
+      discardQueuedFrames()
+      finishInbound(streamFailure)
+      stopInboundReader()
+      settleTerminal({ kind: "remote-error", error: streamFailure })
+      closeLocally()
     }
   }
   const startInboundReader = () => {
@@ -1330,8 +1408,7 @@ export async function bidiRunStream(
     if (locallyClosed) return false
     locallyClosed = true
     writable = false
-    inboundFrames.length = 0
-    inboundAssembler = new FrameAssembler()
+    discardQueuedFrames()
     finishInbound()
     stopInboundReader()
     settleTerminal({ kind: "local-close" })
@@ -1371,6 +1448,7 @@ export async function bidiRunStream(
       const accepted = stream.write(frame)
       unanswered?.push(frame)
       backpressured = !accepted
+      if (backpressured) updateReadPressure()
       return accepted
     } catch (cause) {
       rawStreamError = cause
@@ -1434,6 +1512,7 @@ export async function bidiRunStream(
         }
         const onDrain = () => {
           backpressured = false
+          updateReadPressure()
           finish()
         }
         const failOnError = (cause: Error) => {
@@ -1476,16 +1555,22 @@ export async function bidiRunStream(
       })
     },
     end() {
+      const paused = inboundPaused
       if (!finishLocal()) return
       // A blocked write cannot finish gracefully; discard it rather than leave
       // its stream and session referenced after the drain has been rejected.
-      if (backpressured || queuedWrites) closeLocally()
+      if (paused || backpressured || queuedWrites) closeLocally()
       else stream.end()
     },
+    partialFrameAt: () => inboundAssembler.pendingBytes ? lastChunkAt : undefined,
     async *frames() {
       try {
         while (true) {
           const frame = await nextInboundFrame()
+          // A waiter can already have resolved in the same tick as a local
+          // cancellation or a fatal framing violation later in its chunk.
+          if (locallyClosed) return
+          if (inboundFailure instanceof CursorProtocolError) throw inboundFailure
           if (!frame) break
           traceVerbose(`frame yield: flags=0x${frame.flags.toString(16)} payload=${frame.payload.length}B`)
           yield frame

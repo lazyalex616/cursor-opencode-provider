@@ -43,6 +43,8 @@ export type CreateCursorOptions = {
    * absent here; the OpenCode 2 plugin passes its defaults (`DEFAULT_NATIVE_MEDIA`).
    */
   nativeMedia?: NativeMediaOptions
+  /** Read-only native background Task status, bound by the host adapter. */
+  readChildTask?: import("./session.js").CursorSession["readChildTask"]
   /** OpenCode project / worktree directory for request_context collectors. */
   workspaceRoot?: string
   /**

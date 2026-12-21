@@ -95,7 +95,7 @@ import { resolveBearerToken } from "./auth-renewal.js"
 import { buildRunRequest, buildHeartbeat, buildExecHeartbeat } from "./protocol/request.js"
 import { onHostInterrupt } from "./host-interrupt.js"
 import { onRunHandoff, requestRunHandoff } from "./run-handoff.js"
-import { decodeFramePayload } from "./protocol/framing.js"
+import { decodeFramePayload, FrameSizeError } from "./protocol/framing.js"
 import { debugWalkTurnEnded, decodeMessage, encodeMessage } from "./protocol/messages.js"
 import { readAllFieldsStrict } from "./protocol/struct.js"
 import { hex as bytesHex } from "./protocol/bytes.js"
@@ -241,6 +241,7 @@ import {
   noteCheckpoint,
   peekLostRequest,
   rememberLostRequest,
+  unsentRequest,
 } from "./lost-request.js"
 import {
   currentCursorTokenBreakdown,
@@ -273,6 +274,8 @@ import {
   detectForeignHistory,
   endTurnResults,
   finishEmittedStep,
+  noteHistorySummarized,
+  stepRequest,
   noteUnsavedResults,
   recordEmittedPart,
   recordSettledToolNotice,
@@ -366,7 +369,8 @@ import {
 } from "./shared.js"
 import { isCompactionSession } from "./compaction-marker.js"
 import { resolveSessionWorkspaceRoot } from "./session-directory.js"
-import { GENERATION_OPTION, isPdfPart, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos } from "./native-media.js"
+import { ATTACHMENT_OPTION, attachmentLimits, HOST_INLINE_BYTES, MAX_RUN_BYTES, observeRequestLimit, requestBudget } from "./attachment-limits.js"
+import { GENERATION_OPTION, isPdfPart, MEDIA_REJECTION_PREFIX, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos } from "./native-media.js"
 import { observeMediaWire } from "./native-evidence.js"
 import { isCursorImagePathTool } from "./image-save-tool.js"
 import { PDF_READ_GUIDANCE, readPdfPages } from "./native-pdf.js"
@@ -443,6 +447,7 @@ import {
   endFrameTurn,
   heldControlFrame,
   heldFrameCount,
+  fitsHeldQueue,
   holdForPump,
   noteServerFrame,
   queuedExecAbortId,
@@ -778,12 +783,26 @@ function cursorCliRetryable(code: string, details: CursorErrorDetails | undefine
   return undefined
 }
 
-export function connectFrameError(payload: string): CursorProviderError {
+export function connectFrameError(payload: string, request?: CursorSession["mediaRequest"]): CursorProviderError {
   try {
     const envelope = JSON.parse(payload) as {
       error?: { code?: unknown; message?: unknown; details?: unknown; retryAfter?: unknown; retry_after?: unknown }
     }
     const code = typeof envelope.error?.code === "string" ? envelope.error.code : "unknown"
+    // Connect also uses resource_exhausted for a decoded message over its
+    // per-request limit. Do not retry those bytes or mark an account depleted.
+    const detail = typeof envelope.error?.message === "string" ? envelope.error.message : ""
+    const readMax = code === "resource_exhausted"
+      ? /\bmessage (?:is )?larger than (?:configured )?readMaxBytes[ :=]+(\d{1,12})\b/i.exec(detail) : null
+    if (readMax && request) observeRequestLimit(request.scope, request.bytes, Number(readMax[1]))
+    const limit = code === "resource_exhausted" ? readMax ?? /\bmessage (?:is )?larger than\D{0,24}(\d{1,12})\b/i.exec(detail)
+      : code === "internal" ? /\bvideo exceeds maximum size\D{0,16}(\d{1,12}) bytes\b/i.exec(detail) : null
+    if (limit) {
+      const subject = code === "internal" ? "Inline video" : "The entire decoded request, including context,"
+      return new CursorServerError(`${MEDIA_REJECTION_PREFIX}${subject} exceeds the server limit of ${limit[1]} bytes for this request.`, {
+        code: "out_of_range", grpcStatus: code, transient: false, retryable: false, replaySafe: true,
+      })
+    }
     // Hosts classify retries from the error text, so Cursor's own message and
     // details (the specific reason) stay in the log.
     if (envelope.error?.message !== undefined || envelope.error?.details !== undefined) {
@@ -1402,6 +1421,8 @@ async function runSummarizeAction(input: {
   recordStepFor?: string
   idleShellNotices?: readonly string[]
   expectedLostRequest?: ReturnType<typeof peekLostRequest>
+  /** A pending user turn that will no longer be visible in the summarized history. */
+  unsentRequest?: string
   signal?: AbortSignal
   requestedAt: number
 }): Promise<string> {
@@ -1512,6 +1533,8 @@ async function runSummarizeAction(input: {
     beginEmittedStep(sessionKey, input.recordStepFor)
     recordEmittedPart(sessionKey, input.recordStepFor, { type: "text-delta", delta: result.summary })
     finishEmittedStep(sessionKey, input.recordStepFor)
+  } else if (sessionKey) {
+    noteHistorySummarized(sessionKey, conversationId)
   }
   if (sessionKey) {
     // A summary update alone gives the host text but leaves Cursor's checkpoint unchanged.
@@ -1533,6 +1556,9 @@ async function runSummarizeAction(input: {
         sessionKey, [...new Set(input.idleShellNotices)].filter((note) => !queued.has(note)), { deferToNextTurn: true },
       )
       if (notes.length) appendUndeliveredHostNotes(sessionKey, [{ notes, order: nextHostNoteOrder++ }])
+    }
+    if (input.unsentRequest) {
+      rememberLostRequest({ sessionKey, conversationId, checkpoint: getCheckpoint(conversationId), text: input.unsentRequest, unsent: true })
     }
     // Summarized images are no longer in Cursor's context; the host's tail resends its own.
     forgetHeldHistoryImages(sessionKey)
@@ -1622,6 +1648,8 @@ async function summarizeForHostCompactionBody(
   let lostRequestMessages: readonly number[] | undefined
   let priorSteers: readonly EarlySteer[] = []
   let historyReplaced = false
+  let waiting: string | undefined
+  let unsent: string | undefined
   let previous: {
     conversationId: string
     checkpoint: Uint8Array | undefined
@@ -1727,8 +1755,10 @@ async function summarizeForHostCompactionBody(
     const owesResults = !drainedHeldTurn && step?.conversationId === liveId && step.toolCallIds.length > 0 && !step.imported
     // Even a Run that reached turn_ended can leave the request uncheckpointed.
     // Use the same checkpoint identity as the ordinary turn's carry.
-    const lostRequest = !historyReplaced
+    const carried = !historyReplaced
       && lost?.conversationId === liveId && lost.checkpointKey === checkpointKey(checkpoint)
+    waiting = carried && lost.unsent ? lost.text : undefined
+    const lostRequest = carried && !lost.unsent
     if (lostRequest) {
       lostRequestMessages = compactionRequestMessages(input.history, lost.text, input.recordStep)
       if (!lostRequestMessages) {
@@ -1743,6 +1773,10 @@ async function summarizeForHostCompactionBody(
     const latestAnswer = (callOptions.providerOptions?.cursor as Record<string, unknown> | undefined)
       ?.[CURSOR_COMPACTION_LATEST_ANSWER_OPTION]
     const hostSaysForeign = latestAnswer === "other" || latestAnswer === "unknown"
+    unsent = input.recordStep ? undefined : unsentRequest(sessionKey, input.history, {
+      checkpointed: !!checkpoint?.length && !lostRequest, midTask: !!held && !historyReplaced,
+      omitted: waiting ?? omittedLostText, continueText: COMPACTION_CONTINUE_TEXT,
+    })
     // The next turn rebuilds from host history over a steer Cursor never answered
     // (`needsHostHistory`); a summary made in place would be dropped.
     const unansweredSteer = needsHostHistory(sessionKey, undefined)
@@ -1755,6 +1789,7 @@ async function summarizeForHostCompactionBody(
         target, credential, options, sessionKey, conversationId: liveId, checkpoint, signal, requestedAt,
         idleShellNotices,
         expectedLostRequest: lost,
+        unsentRequest: unsent,
         ...(input.recordStep ? { recordStepFor: liveId } : {}),
       })
       return { summary, mode: "live", conversationId: liveId }
@@ -1884,6 +1919,8 @@ async function summarizeForHostCompactionBody(
       acknowledgeHostHistoryRewrite(cacheDir, sessionKey)
       postCompactionRebaseBySession.delete(sessionKey)
       dropLostRequest(sessionKey)
+      // A failed summary must not lose an earlier pending turn after a rebase.
+      if (waiting && unsent) rememberLostRequest({ sessionKey, conversationId, checkpoint, text: unsent, unsent: true })
       // Suppress only an observed host copy that the replacement actually seeded.
       forgetEarlySteerRecords(sessionKey, priorSteers.filter((steer) => !imported?.answeredSteers?.has(steer)))
       steerAnsweringRuns.delete(sessionKey)
@@ -1898,6 +1935,8 @@ async function summarizeForHostCompactionBody(
     phase = "summary-run"
     const summary = await runSummarizeAction({
       target, credential, options, sessionKey, conversationId, checkpoint, signal, requestedAt,
+      unsentRequest: unsent,
+      expectedLostRequest: sessionKey ? peekLostRequest(sessionKey) : undefined,
       ...(input.recordStep ? { recordStepFor: conversationId } : {}),
     })
     return { summary, mode: "import", conversationId }
@@ -2113,7 +2152,8 @@ async function doStreamImpl(
       sessionManager.close(held, "superseded-by-new-run")
     }
   }
-  const withoutAnswered = await leaveOutAnsweredEarlySteers(callOptions.prompt, opencodeSessionKey(callOptions))
+  const hostPrompt = callOptions.prompt
+  const withoutAnswered = await leaveOutAnsweredEarlySteers(hostPrompt, opencodeSessionKey(callOptions))
   if (withoutAnswered === "all") return { stream: finishedHostStepStream() }
   if (withoutAnswered) callOptions = { ...callOptions, prompt: withoutAnswered }
   const prompt = callOptions.prompt
@@ -2381,7 +2421,7 @@ async function doStreamImpl(
             return
           }
           if (activeSession.openCodeSessionId) {
-            beginEmittedStep(activeSession.openCodeSessionId, activeSession.conversationId)
+            beginEmittedStep(activeSession.openCodeSessionId, activeSession.conversationId, hostPrompt)
           }
           pumpingThisStream = true
           try {
@@ -3548,12 +3588,13 @@ async function startSession(
   const hintMaxMode = !!(providerOptions?.maxMode ?? false)
 
   const modelInfo = availableModels?.find((m) => m.id === cursorModelId)
+  const inputLimits = attachmentLimits(options.nativeMedia, modelInfo, providerOptions?.[ATTACHMENT_OPTION])
   // A Run without a checkpoint (new, reset, rebased or compacted conversation) sends every image.
   const heldImages = sessionKey && !ephemeralRun && conversationState
     ? heldHistoryImageHashes(sessionKey, conversationId, conversationState)
     : undefined
   const selection = !resuming && !isCompaction && (mediaAccess.pdf || mediaAccess.video)
-    ? nativeSelection(prompt, mediaAccess) : undefined
+    ? nativeSelection(prompt, mediaAccess, inputLimits, providerOptions?.videoFps ?? options.nativeMedia?.videoFps) : undefined
   if (mediaAccess.pdfPages && selection?.documents.length && currentTools.some(t => t.name === "read")) {
     userText = appendMidConversationMessage(userText, PDF_READ_GUIDANCE)
   }
@@ -3569,8 +3610,9 @@ async function startSession(
         prompt as readonly unknown[],
         imageUser as unknown as Record<string, unknown> | undefined,
         {
-          maxBytes: MAX_CURSOR_IMAGE_INPUT_BYTES - (selection?.bytes ?? 0),
+          maxBytes: inputLimits.maxAttachmentBytes - (selection?.bytes ?? 0),
           seenHistoryHashes: heldImages,
+          liveBatchStart: liveTurn?.start,
           sessionKey,
           signal: callOptions.abortSignal,
         },
@@ -3578,7 +3620,7 @@ async function startSession(
   if (imageExtraction.omittedCount) {
     userText = appendMidConversationMessage(userText,
       `[${imageExtraction.omittedCount} earlier image(s) could not be attached: unreadable, or past the ` +
-      `${MAX_CURSOR_IMAGE_INPUT_BYTES / 1024 / 1024} MiB image budget. Their pixels are unavailable.]`)
+      `${inputLimits.maxAttachmentBytes / 1024 / 1024} MiB image budget. Their pixels are unavailable.]`)
     trace(`image input: omitted ${imageExtraction.omittedCount} unreadable or over-budget earlier image(s)`)
   }
   if (imageExtraction.duplicateCount > 0) {
@@ -3674,6 +3716,25 @@ async function startSession(
     action: resuming ? "resume" : "user",
     mode: cursorAgentModeWireValue(cursorMode),
   })
+  // The limit applies before gzip. A long prompt or checkpoint leaves less
+  // room than the catalog ceiling. Keep the host's text compaction separate.
+  const imageBytes = images.reduce((total, image) => total + image.data.length, 0)
+  const mediaBytes = imageBytes + (selection?.bytes ?? 0)
+  const mediaRequest = mediaBytes ? {
+    scope: createHash("sha256").update(agentBaseUrl).update("\0").update(token).digest("hex"),
+    bytes: reqBytes.length,
+  } : undefined
+  const requestLimit = mediaRequest ? requestBudget(mediaRequest.scope, inputLimits.maxRequestBytes) : inputLimits.maxRequestBytes
+  if (mediaBytes && reqBytes.length > requestLimit) {
+    const available = Math.max(0, requestLimit - (reqBytes.length - mediaBytes))
+    const message = `${MEDIA_REJECTION_PREFIX}${reqBytes.length} bytes for this request, limit ${requestLimit}. ` +
+      `The current context leaves ${available} bytes for media (${mediaBytes} supplied).`
+    throw new APICallError({
+      message, responseBody: JSON.stringify({ error: { message } }),
+      url: "cursor://agent.v1.AgentService/Run", requestBodyValues: {}, statusCode: 400,
+      isRetryable: false, responseHeaders: { "x-should-retry": "false" },
+    })
+  }
   // Content hashes — Cursor content-addresses large payloads; logging these lets
   // us match a server get_blob_args.blob_id to what it wants served.
   const sha = (b: string | Uint8Array) => createHash("sha256").update(b).digest("hex")
@@ -3713,7 +3774,7 @@ async function startSession(
       `tools=${tools.length} incomingTools=${incomingTools.length} historyImport=${isCompaction} ` +
       `hooks=${hooksCtx ? hooksCtx.split("\n").length : 0} ` +
       `availableModels=${availableModels?.length ?? 0} userTextLen=${userText.length} ` +
-      `images=${images.length} imageBytes=${images.reduce((total, image) => total + image.data.length, 0)} ` +
+      `images=${images.length} imageBytes=${imageBytes} ` +
       `documents=${selection?.documents.length ?? 0} videos=${selection?.videos.length ?? 0} ` +
       `historyMsgs=${history.length} historyChars=${historyChars} ` +
       `checkpointLen=${conversationState?.length ?? 0} checkpointBlobCount=${checkpointGraph.count} ` +
@@ -3798,6 +3859,8 @@ async function startSession(
       ...emptyCacheCounters(),
     },
     openCodeSessionId: ephemeralRun || isCompaction ? undefined : sessionKey,
+    readChildTask: ephemeralRun || isCompaction ? undefined : options.readChildTask,
+    mediaRequest,
     stoppedWithSessionId: lifecycle ? undefined : sessionKey,
     checkpointRebaseEligible: !ephemeralRun && !resuming && !recovery && !!conversationState,
     hostAgent,
@@ -4308,6 +4371,11 @@ async function readHeldFrames(session: CursorSession, frames: CursorSession["fra
     const frame = result.value
     const decoded = decodeServerFrame(frame)
     noteServerFrame(session, decoded)
+    if (decoded.kind === "gzip-failed" && decoded.error instanceof FrameSizeError) {
+      sessionManager.close(session, "remote-error", new CursorProtocolError(decoded.error.message,
+        { code: "CURSOR_FRAME_SIZE_LIMIT", retryable: false, cause: decoded.error }))
+      return
+    }
     const held = heldControlFrame(decoded, true)
     const kvReply = held?.kind === "kv" ? handleKvServerMessage(held.kv, session) : undefined
     if (held?.kind === "heartbeat") continue
@@ -4345,6 +4413,12 @@ async function readHeldFrames(session: CursorSession, frames: CursorSession["fra
     // Everything else, a KV request this client cannot answer included (the
     // pump fails the Run on it), waits for the next pump in order.
     const abortId = held?.kind === "exec-control" ? (held.control.abort as { id: number }).id : null
+    if (!fitsHeldQueue(session, frame)) {
+      sessionManager.close(session, "remote-error", new CursorProtocolError(
+        "Grok Build exceeded the pending tool response buffer. Check completed tools before continuing.",
+        { code: "CURSOR_HELD_QUEUE_LIMIT", retryable: false }))
+      return
+    }
     const queued = holdForPump(session, frame, abortId)
     traceVerbose(`held Run: queued a frame for the next pump queued=${queued} sessionId=${session.sessionId}`)
     if (frame.flags & 0x02) return
@@ -4996,7 +5070,7 @@ async function deliverContinuationResultsNow(
     let deliveredImageHashes: string[] = []
     let resultHasMedia = false
     let completedPlanOperation: string | undefined
-    const readNotices: string[] = []
+    const resultNotices: string[] = []
     if (pending.resultField === ASK_QUESTION_RESULT_FIELD) {
       // A bridged Cursor AskQuestion. The host tool result carries the user's
       // choices; translate them back into the Cursor result the interaction is
@@ -5160,6 +5234,7 @@ async function deliverContinuationResultsNow(
         const shellResult = isShellResultField(pending.resultField)
           ? consumeCursorShellResult(r.toolCallId, r.output)
           : undefined
+        if (shellResult?.notice && !r.error && !r.refusal && !r.interrupted) resultNotices.push(shellResult.notice)
         const workspaceRoot = workspaceRootFromRequestContext(session.requestContext)
         const correlatedEditCallId = pending.resultMetadata?.correlatedEditCallId
         const requestedPath = pending.resultMetadata?.path
@@ -5206,7 +5281,7 @@ async function deliverContinuationResultsNow(
         const echoRead = pending.resultField === "read_result"
           ? guardedReadOverride(session, pending.resultMetadata, r)
           : undefined
-        if (echoRead?.note) readNotices.push(echoRead.note)
+        if (echoRead?.note) resultNotices.push(echoRead.note)
         if (frames.length === 0) {
           const directPlanStage = pending.toolName === CURSOR_PLAN_STAGE_TOOL
           const directPlanExit = pending.toolName === "plan_exit"
@@ -5261,7 +5336,7 @@ async function deliverContinuationResultsNow(
     }
     // A provider notice about this one result rides on it as postToolUse hook
     // context (e.g. images a read could not keep).
-    const hookContexts = hostNoteHookContexts([...(r.notices ?? []), ...readNotices])
+    const hookContexts = hostNoteHookContexts([...(r.notices ?? []), ...resultNotices])
     const notedFrames = hookContexts.length > 0
       ? attachHookAdditionalContexts(frames, hookContexts)
       : undefined
@@ -5282,6 +5357,11 @@ async function deliverContinuationResultsNow(
       return undefined
     }
     if (outcome.framesWritten > 0) confirmSearchDelivery(session, pending, r, lastFrameArrival())
+    if (session.readChildTask && pending.toolName === "subagent" && !pending.bridged
+      && outcome.framesWritten > 0 && !r.error && !r.refusal && !r.interrupted) {
+      const child = pending.resultMetadata?.hostChildID
+      if (typeof child === "string") (session.childTaskIds ??= new Set()).add(child)
+    }
     if (session.nativeMedia && resultHasMedia && outcome.framesWritten > 0) {
       for (const bytes of frames) observeMediaWire(session.openCodeSessionId, "read", bytes)
     }
@@ -5951,7 +6031,8 @@ function importedAnswer(
   const toolCallIds = calls.filter((id) => results.has(id))
   const text = extractAssistantHistoryText(step)
   const seeded = text ? kept(index) : calls.length > 0 && toolCallIds.length === calls.length
-  return seeded ? { text, toolCallIds } : undefined
+  const request = stepRequest(prompt, index)
+  return seeded ? { text, toolCallIds, ...(request ? { request } : {}) } : undefined
 }
 
 function compactionSteerCopies(
@@ -6285,13 +6366,29 @@ async function nextFrameWithSemanticDeadline(
     `Cursor Run sent no frames for ${session.policy.semanticIdleMs}ms`,
     { transient: true, replaySafe: true, code: "CURSOR_SEMANTIC_IDLE_TIMEOUT" },
   )
-  const remainingMs = session.semanticDeadlineAt - Date.now()
+  // Cursor can echo an entire large attachment in one frame. That frame
+  // takes longer than an idle interval on a slow link even while data flows.
+  // Recheck only at the deadline. No chunks means no extra time, and Stop
+  // still cancels the same read without losing the pending iterator value.
+  const remaining = () => {
+    const at = session.stream.partialFrameAt?.()
+    const progress = at === undefined ? 0 : Math.min(at + session.policy.semanticIdleMs,
+      session.lastInboundAt + session.policy.hardCapMs)
+    return Math.max(session.semanticDeadlineAt, progress) - Date.now()
+  }
+  const remainingMs = remaining()
   if (remainingMs <= 0) throw idleTimeout()
   let timer: ReturnType<typeof setTimeout> | undefined
   let rejectCancelled: ((error: CursorProviderError) => void) | undefined
   const deadline = new Promise<never>((_, reject) => {
     rejectCancelled = reject
-    timer = setTimeout(() => reject(idleTimeout()), remainingMs)
+    const check = () => {
+      const ms = remaining()
+      if (ms <= 0) return reject(idleTimeout())
+      timer = setTimeout(check, ms)
+      timer.unref?.()
+    }
+    timer = setTimeout(check, remainingMs)
     timer.unref?.()
   })
   session.semanticDeadlineCancel = () => {
@@ -6433,7 +6530,7 @@ export async function pump(
   const replaySafety = new AttemptReplaySafety(session.sessionId, session.replaySafety ??= {})
   const failRunProtocol = (message: string, code: string): never => {
     replaySafety.markBarrier("unknown-or-malformed-frame")
-    const error = new CursorProtocolError(message, { code })
+    const error = new CursorProtocolError(message, { code, ...(code === "CURSOR_FRAME_SIZE_LIMIT" ? { retryable: false } : {}) })
     sessionManager.close(session, "remote-error", error)
     throw error
   }
@@ -7144,7 +7241,7 @@ export async function pump(
       settleOpenEarlyRows()
       closeOpenSpans()
       const failure = decoded.text
-        ? connectFrameError(decoded.text)
+        ? connectFrameError(decoded.text, session.mediaRequest)
         : new CursorRunInterruptedError()
       if (finishInterruptedTools("remote-error", failure)) return
       if (planTurnCancellationRequested && failure.origin === "server" && failure.code === "canceled"
@@ -7174,6 +7271,7 @@ export async function pump(
 
     // A corrupt gzip payload skips the frame rather than aborting the whole turn.
     if (decoded.kind === "gzip-failed") {
+      if (decoded.error instanceof FrameSizeError) failRunProtocol(decoded.error.message, "CURSOR_FRAME_SIZE_LIMIT")
       display.complete()
       replaySafety.markBarrier("unknown-or-malformed-frame")
       onlyControlFrames = false
@@ -7403,7 +7501,10 @@ export async function pump(
       if (callId && toolCall) {
         session.displayToolCalls.set(callId, toolCall)
         const command = session.nativeMedia?.command
-        if (command && toolCall[`generate_${command.kind}_tool_call`]) command.started = true
+        if (command && toolCall[`generate_${command.kind}_tool_call`]) {
+          command.started = true
+          command.callId ??= callId
+        }
         const variant = Object.keys(toolCall).find((k) => k.endsWith("_tool_call")) ?? "?"
         const display = parseDisplayToolCall(callId, toolCall, undefined, access.lookup)
         const editPath = display?.variant === "edit_tool_call"
@@ -7589,7 +7690,7 @@ export async function pump(
       const control = await answerControl(session, esm, esmId, access.descriptors, (error, operation) => {
         rethrowTransportWriteFailure(error)
         return failRunProtocol(`Cursor ${operation} reply failed`, RUN_REPLY_FAILED)
-      })
+      }, !isPlanTurnEnding() && (advertisedToolNameSet.has("subagent") || advertisedToolNameSet.has("task")))
       if (!control) {
         replaySafety.markBarrier("non-control-exec")
         const displayCallId = execDisplayId
@@ -7689,7 +7790,7 @@ export async function pump(
             trace(`web tool alias resolved: ${parsed.toolName} -> ${executableToolName}`)
             parsed.toolName = executableToolName
           }
-          if (session.nativeMedia && esm.subagent_args && videoTask(esm.subagent_args,
+          if (esm.subagent_args && videoTask(esm.subagent_args,
             displayCallId ? session.displayToolCalls.get(displayCallId) : undefined)) {
             if (!await rejectExec(parsed, "Native video delegation is unavailable. Use only an explicitly attached video on a supported model.", "native video task unavailable")) return
             disposeExecCall()
@@ -8494,7 +8595,15 @@ export async function decodeTrailingToolImages(
       try {
         if (pending.toolName !== "read" || result.toolName !== "read" || result.media?.length !== 1
           || readMediaKind(result.output) === "image") throw new Error("Unattributed PDF read")
-        pdfData = readPdfPart(result.media[0], remaining)
+        // The reader's source can be a document already submitted on this
+        // Run. Only the rendered pages consume the tool-image budget.
+        const documents = pages ? session.nativeMedia?.documents : undefined
+        pdfData = readPdfPart(result.media[0], documents?.length ? MAX_RUN_BYTES : remaining)
+        if (pdfData.byteLength > remaining) {
+          const hash = imageContentHash(pdfData)
+          if (pdfData.byteLength <= HOST_INLINE_BYTES || !documents?.some(d => d.hash === hash))
+            throw new Error("PDF does not belong to this request")
+        }
         if (upload && (!upload.saved || upload.hash !== imageContentHash(pdfData))) {
           throw new Error("Unconfirmed upload")
         }

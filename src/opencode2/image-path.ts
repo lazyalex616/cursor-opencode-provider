@@ -3,6 +3,8 @@ import { lstat, open, realpath } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { opencodeProjectDir } from "../context/paths.js"
+import { USER_ATTACHMENTS } from "../attachment-limits.js"
+import { mergeAttachments, readUserAttachment } from "./attachment-input.js"
 import { imageContentHash, sniffImageMime } from "../image-bytes.js"
 import { MAX_CURSOR_IMAGE_INPUT_BYTES } from "../image-input.js"
 import { executeCursorImageSave, type ImageSaveResult, type ImageSaveToolContext } from "../image-save.js"
@@ -16,15 +18,37 @@ import type { PluginContext, ToolExecutionContext } from "./types.js"
 
 // Read only files that the user put in the current session. Tool results,
 // assistant images, paths mentioned in prose and later inbox turns are ineligible.
-function attachment(messages: readonly unknown[], messageID: string, index: number) {
+function attachment(messages: readonly unknown[], sessionID: string, messageID: string, index: number) {
   const boundary = messages.findIndex(m => asRecord(m)?.id === messageID && asRecord(m)?.type === "assistant")
   if (!messageID || boundary < 0) return
+  type Entry = { file?: Record<string, unknown>; extra?: Record<string, unknown> }
+  const batch: Entry[][] = []
   for (let i = boundary - 1; i >= 0; i--) {
     const message = asRecord(messages[i])
-    if (message?.type !== "user" || !Array.isArray(message.files)) continue
-    const images = message.files.map(asRecord).filter(f => typeof f?.mime === "string" && f.mime.startsWith("image/"))
-    if (images.length) return images[index - 1]
+    if (message?.type !== "user") {
+      if (batch.length) break
+      continue
+    }
+    const inline: Entry[] = []
+    for (const item of Array.isArray(message.files) ? message.files : []) {
+      const file = asRecord(item)
+      if (typeof file?.mime === "string" && /^(?:image\/|video\/|application\/pdf$)/.test(file.mime)) inline.push({ file })
+    }
+    const input = asRecord(asRecord(message.metadata)?.[USER_ATTACHMENTS])
+    const extra: { before: unknown; value: Entry }[] = []
+    if (input?.session === sessionID && input.message === message.id && Array.isArray(input.sources)) {
+      for (const item of input.sources) {
+        const source = asRecord(item)
+        if (source) extra.push({ before: source.before, value: { extra: source } })
+      }
+    }
+    const images = mergeAttachments(inline, extra, () => true).filter(entry => {
+      const mime = (entry.file ?? entry.extra)?.mime
+      return typeof mime === "string" && mime.startsWith("image/")
+    })
+    if (images.length) batch.push(images)
   }
+  return batch.reverse().flat()[index - 1]
 }
 
 function localSource(value: unknown): string | undefined {
@@ -78,7 +102,7 @@ async function matchingSource(file: string, bytes: Buffer, ctx: ImageSaveToolCon
   }
 }
 
-export async function executeImagePath(input: unknown, host: Pick<PluginContext, "session">,
+export async function executeImagePath(input: unknown, host: Pick<PluginContext, "session" | "location" | "permission">,
   context: ToolExecutionContext, save: ImageSaveToolContext): Promise<ImageSaveResult> {
   const args = asRecord(input)
   const index = args?.index
@@ -93,17 +117,26 @@ export async function executeImagePath(input: unknown, host: Pick<PluginContext,
   if (info.id !== sessionID || info.model?.providerID !== CURSOR_PROVIDER_ID || role === "plan" || role === "read-only"
     || [context.agent, info.agent].some(a => a === "plan" || a === "ask") || sessionRulesDenyEdits(info.permissions)
     || path.resolve(info.location.directory) !== path.resolve(save.directory)) throw new Error("A writable Cursor session is required")
-  const file = attachment(await host.session.context({ sessionID }), context.messageID, index)
+  const selected = attachment(await host.session.context({ sessionID }), sessionID, context.messageID, index)
   signal.throwIfAborted()
-  if (!file || typeof file.data !== "string" || file.data.length > Math.ceil(MAX_CURSOR_IMAGE_INPUT_BYTES / 3) * 4) {
+  const file = selected?.file
+  const extra = selected?.extra
+  let bytes: Buffer
+  if (extra) {
+    bytes = await readUserAttachment(host, context, extra)
+    signal.throwIfAborted()
+  } else if (file && typeof file.data === "string" && file.data.length <= Math.ceil(MAX_CURSOR_IMAGE_INPUT_BYTES / 3) * 4) {
+    bytes = Buffer.from(file.data, "base64")
+    if (bytes.length > MAX_CURSOR_IMAGE_INPUT_BYTES || bytes.toString("base64") !== file.data) throw new Error("Invalid attachment image")
+  } else {
     throw new Error("No eligible image at that index in the latest user image batch")
   }
-  const bytes = Buffer.from(file.data, "base64")
   const mime = sniffImageMime(bytes)
-  if (!mime || mime !== file.mime || bytes.length > MAX_CURSOR_IMAGE_INPUT_BYTES || bytes.toString("base64") !== file.data) {
-    throw new Error("Invalid or unsupported attachment image")
+  if (!mime || mime !== (extra ?? file)?.mime) throw new Error("Invalid or unsupported attachment image")
+  if (typeof extra?.path === "string") {
+    return { title: extra.path, output: `Existing image: ${extra.path} (${bytes.length} bytes).`, bytes: bytes.length }
   }
-  const source = localSource(file.source)
+  const source = localSource(file?.source)
   if (source && await matchingSource(source, bytes, save)) {
     signal.throwIfAborted()
     return { title: source, output: `Existing image: ${source} (${bytes.length} bytes).`, bytes: bytes.length }

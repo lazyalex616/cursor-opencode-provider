@@ -6,6 +6,7 @@ import { SYSTEM_INSTRUCTIONS_RULE_PATH, systemInstructionsRule } from "../src/co
 import { decodeMessage, decodeMessageSparse, encodeMessage, getMessageTypes } from "../src/protocol/messages.js"
 import { readAllFields } from "../src/protocol/struct.js"
 import { withTempHostCache } from "./host-cache.js"
+import { nativeAccess, nativeSelection, parseNativeMedia } from "../src/native-media.js"
 
 const vendorRunRequest: {
   descriptor: string
@@ -13,6 +14,37 @@ const vendorRunRequest: {
 } = JSON.parse(readFileSync(new URL("./fixtures/cursor-agent-run-request.vendor.json", import.meta.url), "utf8"))
 
 describe("buildRunRequest", () => {
+  it("sends Grok Build SelectedVideo field 4 only on request, preserving both original clips", () => {
+    const modelId = "gemini-4-neon"
+    const shape = JSON.parse(readFileSync(new URL("./fixtures/grok-build-media.vendor.json", import.meta.url), "utf8")).mp4Shape
+    const data = Buffer.from(shape, "hex")
+    const file = { type: "file", filename: "clip.mp4", mediaType: "video/mp4", data } as const
+    const encode = (videoFps?: unknown) => {
+      const config = parseNativeMedia({ videoFps })!
+      const selection = nativeSelection([{ role: "user", content: [file, file] }], nativeAccess(config, modelId), undefined, config.videoFps)
+      return buildRunRequest({ modelId, text: "look", conversationId: "video", selection })
+    }
+    for (const fps of [undefined, 0.25, 2.5, 20]) {
+      const selected = [1, 2, 1, 1, 3].reduce<Uint8Array>((bytes, fn) =>
+        readAllFields(bytes).find(field => field.fn === fn)!.bytes!, encode(fps))
+      const videos = readAllFields(selected).filter(field => field.fn === 23)
+      expect(videos.length).toBe(2)
+      for (const video of videos) {
+        const bytes = Buffer.from(video.bytes!)
+        expect(bytes.includes(data)).toBe(true)
+        const decoded = decodeMessageSparse<{ fps?: number }>("SelectedVideo", bytes)
+        expect(decoded.fps).toBe(fps)
+        if (fps === undefined) continue
+        // Vendor descriptor declares optional float #4, wire type 5.
+        const tag = Buffer.alloc(5)
+        tag[0] = 0x25
+        tag.writeFloatLE(fps, 1)
+        expect(bytes.includes(tag)).toBe(true)
+      }
+    }
+    for (const fps of [0, 0.249, 20.1, Infinity, NaN, "1", true]) expect(() => encode(fps)).toThrow("videoFps")
+  })
+
   it("matches the independent Cursor CLI descriptor for removed field 10 and optional boolean field 12", () => {
     const [name, ...declarations] = vendorRunRequest.descriptor.split("|")
     expect(name).toBe("AgentRunRequest")

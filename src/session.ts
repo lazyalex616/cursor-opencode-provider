@@ -322,6 +322,8 @@ export type CursorSession = {
   hostAgent?: string
   /** Passive input copies only. Generated images and explicit writes use the host save tool. */
   copyInputImages?: boolean
+  /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
+  mediaRequest?: { scope: string; bytes: number }
   /** Current Run only. Authorize a managed upload copy only by its exact content digest. */
   nativeMedia?: {
     pdf: boolean
@@ -332,7 +334,7 @@ export type CursorSession = {
     videos: ReadonlySet<string>
     claimedVideos: Set<string>
     savedCalls: Set<string>
-    command?: { kind: "image" | "video"; started: boolean; confirmed: boolean; reported: boolean }
+    command?: { kind: "image" | "video"; started: boolean; callId?: string; confirmed: boolean; reported: boolean }
   }
   /** One model notice for the entire Run, including held tool steps. */
   inputImageCopyNoticeSent?: boolean
@@ -418,6 +420,12 @@ export type CursorSession = {
   hostToolDialect?: HostToolDialect
   /** Spawnable host agents extracted from this turn's Task/Actor definition. */
   subagentCatalog?: HostSubagentCatalog
+  /** Only IDs returned by delivered native Task results on this Run may be awaited. */
+  childTaskIds?: Set<string>
+  readChildTask?: (parent: string, child: string) => Promise<
+    { state: "running" | "missing" | "failed" } |
+    { state: "complete"; text: string; calls: number }
+  >
   /** Full RequestContext for exec #10 replies. */
   requestContext: Record<string, unknown>
   /**

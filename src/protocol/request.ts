@@ -157,8 +157,9 @@ export function buildRunRequest(input: RunRequestInput): Uint8Array {
       selected_documents: documents?.map(({ data, filename, mimeType }) => ({
         uuid: crypto.randomUUID(), filename, mime_type: mimeType, data,
       })),
-      selected_videos: videos?.map(({ data, filename, mimeType }) => ({
+      selected_videos: videos?.map(({ data, filename, mimeType, fps }) => ({
         uuid: crypto.randomUUID(), filename, mime_type: mimeType, data, materialize_to_filesystem: false,
+        ...(fps !== undefined ? { fps } : {}),
       })),
     }
   }

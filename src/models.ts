@@ -1,4 +1,5 @@
 import { CURSOR_DROPPED_VARIANT_OPTION, MODEL_CACHE_FILE, MODEL_CACHE_SCHEMA_VERSION, MODEL_CACHE_TTL_MS } from "./shared.js"
+import { attachmentCaps, type AttachmentCaps } from "./attachment-limits.js"
 import { unaryAvailableModels } from "./transport/connect.js"
 import { CursorProtocolError, CursorProviderError } from "./errors.js"
 import { trace } from "./debug.js"
@@ -30,7 +31,7 @@ export type ModelVariant = {
   isMaxMode?: boolean
 }
 
-export type ModelInfo = {
+export type ModelInfo = AttachmentCaps & {
   id: string
   displayName?: string
   family?: string
@@ -268,6 +269,7 @@ function normalizeModelInfo(value: unknown): ModelInfo | null {
   }
   return {
     id: value.id,
+    ...attachmentCaps(value),
     ...(displayName === undefined ? {} : { displayName }),
     ...(family === undefined ? {} : { family }),
     ...(supportsThinking === undefined ? {} : { supportsThinking }),
@@ -594,6 +596,7 @@ export function mapAvailableModelsResponse(
 
     models.push({
       id: name,
+      ...attachmentCaps(e),
       displayName: (e.clientDisplayName ?? e.client_display_name ?? name) as string,
       supportsThinking: apiBoolean(e, ["supportsThinking", "supports_thinking"]),
       supportsAgent: apiBoolean(e, ["supportsAgent", "supports_agent"]),

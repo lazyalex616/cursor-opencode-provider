@@ -2,65 +2,8 @@ import { createHash } from "node:crypto"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { SeedHistoryMessage } from "./protocol/request.js"
 import { projectHistory, type HistoryOptions } from "./protocol/history-projection.js"
-import { isBackgroundCompletionNote, isBackgroundResultHostNote } from "./protocol/host-notes.js"
-
-/** Host-note shapes after classic `[User]:` unwrap (compaction transcript only). */
-export function isCompactionHostNoteText(text: string): boolean {
-  const trimmed = text.trim()
-  return wrappedHostNote(trimmed, SYSTEM_UPDATE_OPEN, SYSTEM_UPDATE_CLOSE)
-    || OPENCODE_INSTRUCTIONS.test(trimmed)
-    || isBackgroundResultHostNote(trimmed)
-    || isBackgroundCompletionNote(trimmed)
-}
-
-// OpenCode appends host notes after tool results: system updates, plan-agent
-// reminders, and detached tool media with a synthetic caption.
-const SYSTEM_UPDATE_OPEN = "<system-update>"
-const SYSTEM_UPDATE_CLOSE = "</system-update>"
-const SYSTEM_REMINDER_OPEN = "<system-reminder>"
-const SYSTEM_REMINDER_CLOSE = "</system-reminder>"
-const TOOL_MEDIA_CAPTION = "Attached media from tool result:"
-// OpenCode 2 loads a nested AGENTS.md during a step as a synthetic user message
-// of `Instructions from: <absolute path>\n<content>` blocks (the same text
-// OpenCode 1 puts in a read's <system-reminder>). No marker reaches the provider.
-const OPENCODE_INSTRUCTIONS = /^Instructions from: (?:\/|[A-Za-z]:[\\/])/
-type HostTailNote = { notes?: string[]; media?: unknown[] }
-
-function wrappedHostNote(text: string, open: string, close: string): boolean {
-  return text.startsWith(open) && text.endsWith(close)
-}
-
-export function hostTailNote(message: LanguageModelV3CallOptions["prompt"][number]): HostTailNote | undefined {
-  if (message.role === "system") return { notes: [message.content] }
-  if (message.role !== "user" || !Array.isArray(message.content) || message.content.length === 0) return undefined
-  const [first, ...media] = message.content
-  if (first?.type === "text" && first.text === TOOL_MEDIA_CAPTION) return { media }
-  const texts: string[] = []
-  let append = false
-  let reminderOnly = false
-  for (const part of message.content) {
-    if (part.type !== "text") return undefined
-    const text = part.text.trim()
-    if (
-      wrappedHostNote(text, SYSTEM_UPDATE_OPEN, SYSTEM_UPDATE_CLOSE)
-      || OPENCODE_INSTRUCTIONS.test(text)
-      || isBackgroundResultHostNote(text)
-    ) {
-      texts.push(text)
-      append = true
-      continue
-    }
-    if (wrappedHostNote(text, SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE)) {
-      reminderOnly = true
-      continue
-    }
-    return undefined
-  }
-  // Plan-mode reminders must not ride onto the tool result: they would tell
-  // Cursor to keep planning after the user already approved execution.
-  if (!append) return reminderOnly ? {} : undefined
-  return { notes: texts }
-}
+import { hostTailNote } from "./protocol/host-notes.js"
+export { hostTailNote, isCompactionHostNoteText } from "./protocol/host-notes.js"
 
 /**
  * Host notes between the previous reply and the closing user message, e.g. an

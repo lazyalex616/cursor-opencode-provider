@@ -221,7 +221,7 @@ describe("Cursor edit outcomes", () => {
 })
 
 describe("hostToolForCursorEdit", () => {
-  it("predicts edit for an existing file, write for a new or empty one, and withholds a patch that would change CRLF", () => {
+  it("predicts patch on uniform CRLF files and withholds it on mixed endings", () => {
     const dir = tempDir()
     const crlf = path.join(dir, "crlf.txt")
     const lf = path.join(dir, "lf.txt")
@@ -243,7 +243,10 @@ describe("hostToolForCursorEdit", () => {
     expect(hostToolForCursorEdit(crlf, new Set(["edit", "patch"]))).toBe("edit")
     expect(hostToolForCursorEdit(path.join(dir, "missing.txt"), new Set(["patch"]))).toBe("patch")
     expect(hostToolForCursorEdit(path.join(dir, "missing.txt"), new Set(["apply_patch"]))).toBe("apply_patch")
-    expect(hostToolForCursorEdit(crlf, new Set(["patch"]))).toBeUndefined()
+    expect(hostToolForCursorEdit(crlf, new Set(["patch"]))).toBe("patch")
+    const mixed = path.join(dir, "mixed.txt")
+    fs.writeFileSync(mixed, "a\r\nb\n")
+    expect(hostToolForCursorEdit(mixed, new Set(["patch"]))).toBeUndefined()
     expect(hostToolForCursorEdit(crlf, new Set(["apply_patch"]))).toBe("apply_patch")
     expect(hostToolForCursorEdit(lf, new Set(["patch"]))).toBe("patch")
     expect(hostToolForCursorEdit(dir, new Set(["patch"]))).toBeUndefined()
@@ -275,7 +278,7 @@ describe("cursorEditReadAnswer", () => {
     fs.symlinkSync(inside, linkIn)
     fs.symlinkSync(path.join(outsideDir, "gone.txt"), dangling)
     const rootLink = path.join(tempDir(), "workspace-link")
-    fs.symlinkSync(workspace, rootLink)
+    fs.symlinkSync(workspace, rootLink, process.platform === "win32" ? "junction" : "dir")
 
     const cases: Array<[string, string, string, ReturnType<typeof cursorEditReadAnswer>, boolean]> = [
       ["regular workspace file", inside, workspace, "host-complete", true],
@@ -693,8 +696,6 @@ describe("early edit rows", () => {
       tool: replacesText,
     },
     {
-      // `patch` strips carriage returns, so that conversion refuses the edit
-      // before any call; the prediction withholds its row (#81).
       label: "a CRLF workspace file",
       setup(workspace) {
         const file = path.join(workspace, "crlf.txt")
@@ -702,14 +703,14 @@ describe("early edit rows", () => {
         return { root: workspace, file }
       },
       text: "one\r\nTWO\r\n",
-      tool: { native: "edit", apply_patch: "apply_patch", patch: null },
+      tool: replacesText,
     },
     {
       label: "a workspace file through a symlinked workspace root",
       setup(workspace) {
         fs.writeFileSync(path.join(workspace, "notes.txt"), "one\n")
         const root = path.join(tempDir(), "workspace-link")
-        fs.symlinkSync(workspace, root)
+        fs.symlinkSync(workspace, root, process.platform === "win32" ? "junction" : "dir")
         return { root, file: path.join(root, "notes.txt") }
       },
       tool: replacesText,
@@ -1179,7 +1180,7 @@ describe("early edit rows", () => {
   it("shows the failure of an edit whose write the provider refused before the host ran it", async () => {
     const workspace = tempDir()
     const file = path.join(workspace, "crlf.txt")
-    fs.writeFileSync(file, "one\r\ntwo\r\n")
+    fs.writeFileSync(file, "one\ntwo\r\n")
     const patchOnly = catalogs.find((catalog) => catalog.label === "OpenCode 2 GPT")!
     const { session, parts } = catalogSession([
       ...editHandshake("edit-refused", file, 17, "one\r\nTWO\r\n"),

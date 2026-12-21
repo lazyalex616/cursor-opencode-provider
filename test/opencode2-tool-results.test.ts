@@ -4,6 +4,7 @@ import { extractTrailingToolResults, extractPromptHistory, hasApprovedUncorrelat
 import { nativeToolFailure, nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, toolResultFailure, TOOL_RESULT_STATUS_KEY } from "../src/opencode2/tool-results.js"
 import { buildExecClientMessages, buildTypedExecResult } from "../src/protocol/tools.js"
 import { CURSOR_PLAN_STAGE_TOOL } from "../src/protocol/create-plan.js"
+import { hookPrompt } from "../src/opencode2/compaction-hook.js"
 import { decodeMessageSparse, encodeMessage } from "../src/protocol/messages.js"
 import { readAllFields } from "../src/protocol/struct.js"
 import { captureCursorShellResult, CURSOR_TIMEOUT_BACKGROUND, registerCursorShellCall, resetCursorShellCalls } from "../src/shell-timeout.js"
@@ -28,7 +29,7 @@ describe("foreign-provider replay of Cursor edit notices", () => {
   const call = { type: "tool-call", id: legacyID, name: "patch", input: {}, providerExecuted: true }
   const reply = { type: "tool-result", id: legacyID, name: "patch", result: { type: "error", value: errorValue }, providerExecuted: true }
 
-  test("keeps failure and completion notices in place and leaves real calls and stored history intact", () => {
+  test("keeps notices before local calls and leaves stored history intact", () => {
     const before = { type: "text", text: "Before" }
     const real = { ...call, id: "local", input: { patchText: "change" }, providerExecuted: false }
     const other = { ...reply, id: "other", name: "web_search" }
@@ -37,10 +38,24 @@ describe("foreign-provider replay of Cursor edit notices", () => {
     const history = [{ role: "assistant", content: [before, call, reply, real, next, success, other] }]
     const original = structuredClone(history)
     expect(projectLegacyEditNotices(history)).toEqual([{ role: "assistant", content: [
-      before, { type: "text", text: "\n[Cursor patch notice] Permission denied: edit\n" }, real,
-      { type: "text", text: "\n[Cursor write notice] Deferred\n" }, other,
+      before, { type: "text", text: "\n[Cursor patch notice] Permission denied: edit\n" },
+      { type: "text", text: "\n[Cursor write notice] Deferred\n" }, real, other,
     ] }])
     expect(history).toEqual(original)
+  })
+
+  test("keeps a batch of local calls adjacent to its results even with multiple deferred notices", () => {
+    const local = { ...call, id: "local", input: { patchText: "change" }, providerExecuted: false }
+    const second = { ...local, id: "local-2" }
+    const next = { ...call, id: legacyID.replace("0123", "1234") }
+    const done = { ...reply, id: next.id, result: { type: "text", value: "Done" } }
+    const results = { role: "tool", content: [local, second].map(({ id }) => ({ ...reply, id, providerExecuted: false })) }
+    const history = [{ role: "assistant", content: [local, call, reply, second, next, done] }, results]
+    expect(projectLegacyEditNotices(history)).toEqual([{ role: "assistant", content: [
+      { type: "text", text: "\n[Cursor patch notice] Permission denied: edit\n" },
+      { type: "text", text: "\n[Cursor patch notice] Done\n" },
+      local, second,
+    ] }, results])
   })
 
   test("never rewrites a local, unrelated, unpaired or mismatched record", () => {
@@ -60,6 +75,20 @@ describe("foreign-provider replay of Cursor edit notices", () => {
 })
 
 describe("native OpenCode result status", () => {
+  test.each(["error", "text"])("compaction imports a hosted %s exactly once without reopening a local tool", type => {
+    const value = type === "error" ? errorValue : "Saved once"
+    const call = { type: "tool-call", id, name: "write", input: {}, providerExecuted: true }
+    const reply = { type: "tool-result", id, name: "write", result: { type, value }, providerExecuted: true }
+    const prompt = hookPrompt([], preserveNativeToolResults([{ role: "assistant", content: [
+      call, reply, { type: "text", text: "Finished" },
+    ] }]))
+    expect(extractTrailingToolResults(prompt)).toEqual([])
+    const history = extractPromptHistory(prompt, { toolResults: "all" })
+    expect(history.map(message => message.role)).toEqual(["user", "assistant"])
+    expect(history[0]!.content).toContain(type === "error" ? '"status":"error"' : '"status":"completed"')
+    expect(history[0]!.content.split(type === "error" ? "Permission denied: edit" : "Saved once")).toHaveLength(2)
+    expect(history[1]!.content).toBe("Finished")
+  })
   test("carries a hosted abort through SDK lowering without changing the original", () => {
     const input = native("error", { error: { type: "aborted", message: "Stopped" } })
     const hosted = { ...input[0], role: "assistant" }

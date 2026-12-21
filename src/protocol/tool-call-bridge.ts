@@ -601,8 +601,8 @@ function openCodeSubagentType(raw: unknown): string | undefined {
   if (subtype.debug != null) return mapCursorSubagentTypeToOpenCode("debug")
   if (subtype.computer_use != null) return mapCursorSubagentTypeToOpenCode("computer_use")
   if (subtype.browser_use != null) return mapCursorSubagentTypeToOpenCode("browser_use")
-  if (subtype.media_review != null) return mapCursorSubagentTypeToOpenCode("media_review")
-  if (subtype.watch_video != null) return mapCursorSubagentTypeToOpenCode("watch_video")
+  // Display-only completions also bypass the native SubagentArgs guard.
+  if (subtype.media_review != null || subtype.watch_video != null) return undefined
   if (subtype.vm_setup_helper != null) return mapCursorSubagentTypeToOpenCode("vm_setup_helper")
   if (subtype.unspecified != null) return mapCursorSubagentTypeToOpenCode("unspecified")
   return undefined

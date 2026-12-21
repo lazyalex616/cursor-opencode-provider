@@ -58,10 +58,10 @@ export function generationNotice(media: RunMedia, id: string, value: unknown): s
       : "generation failed"
     notice = `Cursor ${tool}: ${reason}.`
   } else if (video?.uploaded) notice = "Cursor reported a remote video upload. No local save is implied."
-  else if ((video?.success || (requested && image?.success)) && !media.savedCalls.has(id) && !requested?.confirmed) {
+  else if ((video?.success || (requested && image?.success)) && !media.savedCalls.has(kind + ":" + id)) {
     notice = `Cursor ${tool} reported success without a corresponding local save receipt.`
   }
-  if (notice && requested) requested.reported = true
+  if (notice && requested && (!requested.callId || requested.callId === id)) requested.reported = true
   return notice
 }
 
@@ -83,9 +83,12 @@ export function uploadKey(target: string): string {
 export function recordNativeReceipt(media: RunMedia, metadata: Record<string, unknown> | undefined, savedPath: string): void {
   const upload = media.uploads.get(uploadKey(savedPath))
   if (upload && upload.hash === metadata?.imageHash) upload.saved = true
-  const id = metadata?.generateVideoCallId ?? metadata?.generateImageCallId
-  if (typeof id === "string" && id) media.savedCalls.add(id)
-  if (media.command && metadata?.generatedKind === media.command.kind) media.command.confirmed = true
+  const kind = metadata?.generatedKind
+  if (kind !== "image" && kind !== "video") return
+  const id = kind === "video" ? metadata?.generateVideoCallId : metadata?.generateImageCallId
+  if (typeof id !== "string" || !id) return
+  media.savedCalls.add(kind + ":" + id)
+  if (media.command?.kind === kind && (!media.command.callId || media.command.callId === id)) media.command.confirmed = true
 }
 
 export type ArtifactPlan = {

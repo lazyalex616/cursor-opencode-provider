@@ -130,6 +130,50 @@ function statusForConnectCode(error: CursorProviderError): number {
   return CONNECT_CODE_HTTP_STATUS[error.code]!
 }
 
+/** OpenCode persists the HTTP response body. Use closed templates here:
+ * auth loaders, remote ErrorDetails and retry causes can contain arbitrary
+ * text. The retry-word sanitizer alone is not a privacy boundary. */
+function terminalResponseMessage(error: CursorProviderError, status: number): string {
+  const { message, code } = error
+  if (error instanceof CursorAuthError) {
+    if (/^(?:Grok Build|Cursor) rejected the API key(?: \(HTTP [45]\d\d\))?; create a new key and sign in with it$/.test(message)) return message
+    if (code === "api_key_rejected") return "Grok Build rejected the API key. Create a new key and sign in with it."
+    if (code === "sign_in_policy_violation") return "Grok Build sign-in policy blocks this login. Sign in with an allowed account."
+    if (code === "no_credential") return "No Grok Build login found. Connect Grok Build first."
+    if (code === "session_expired" || code === "session_logout") return "Grok Build login expired. Please sign in again."
+    if (message === "Grok Build API key must start with crsr_ or grok_" ||
+        message === "Grok Build provider: a raw API key was supplied as an access token; pass it as apiKey" ||
+        message === "Grok Build provider: no access token or API key provided") return message
+    return "Grok Build authentication failed. Please reauthenticate with Grok Build."
+  }
+  if (error instanceof CursorContentRefusalError) {
+    return "Grok Build refused the request: The provider refused to serve this request based on the content"
+  }
+  if (error instanceof CursorRetryExhaustedError) return `Grok Build Run failed after ${error.attempts} attempts. Check the connection and provider status.`
+  if (/; automatic retry unsafe \(attempt \d+\/\d+\)$/.test(message)) {
+    return "Grok Build stopped because an automatic retry could repeat work. Check completed tools before continuing."
+  }
+  if (/^Grok Build Run stopped after \d+ resume attempts made no progress; send a message to continue from the last saved state$/.test(message)) return message
+  if (code === "CURSOR_FRAME_SIZE_LIMIT" && /^Cursor Run frame exceeds the \d{1,12}-byte limit$/.test(message)) return message
+  if (code === "CURSOR_INBOUND_LIMIT" || code === "CURSOR_HELD_QUEUE_LIMIT" || code === "CURSOR_FRAME_SIZE_LIMIT") {
+    return "Grok Build exceeded the response buffer limit. Check completed tools before continuing."
+  }
+  if (code === "out_of_range" && /^Grok Build attachment rejected: (?:Inline video|The entire decoded request, including context,) exceeds the server limit of \d{1,12} bytes for this request\.$/.test(message)) return message
+  if (status === 429) {
+    return /your team has reached its usage limit/i.test(message)
+      ? "Your team has reached its usage limit. Check the Grok Build team plan."
+      : "Grok Build reported a usage or request limit. Check the current plan and usage."
+  }
+  if (status === 403) return "Grok Build denied this request. Check model access and permissions."
+  if (code === "invalid_argument" && message.startsWith("Grok Build API error (code=invalid_argument): Request blocked by Anthropic ")) {
+    return "Request blocked by Anthropic under its usage policy."
+  }
+  if (code === "invalid_argument" && message.startsWith("Cursor variant selection ")) return "The selected Grok Build model variant cannot be used. Pick a variant again."
+  if (code === "invalid_argument") return "Grok Build rejected the request. Check the model, settings and attachments."
+  if (code === "canceled" || code === "aborted") return "The Grok Build request was cancelled."
+  return "Grok Build could not complete this request. Check the model and provider status."
+}
+
 /**
  * The error the host receives. Like Cursor CLI, a request Cursor declared not
  * retryable (see `cursorCliRetryable`), a spent/unsafe provider retry, or an
@@ -167,12 +211,16 @@ export function hostFacingError(error: unknown): Error {
   if (!auth && (!(error instanceof CursorProviderError) || error.retryable !== false)) return error
   const refused = error instanceof CursorContentRefusalError
   const status = auth ? (error.statusCode === 403 ? 403 : 401) : refused ? 400 : statusForConnectCode(error)
+  // OpenCode 2.6.6 packages/core/src/aisdk.ts failure() builds a Response
+  // from responseBody before data. Keep the content-filter code in both.
+  const message = sanitizeHostTerminalMessage(terminalResponseMessage(error, status))
   return new APICallError({
-    message: sanitizeHostTerminalMessage(error.message),
+    message: auth || refused ? message : sanitizeHostTerminalMessage(error.message),
     url: "cursor://agent.v1.AgentService/Run",
     requestBodyValues: {},
     statusCode: status >= 500 ? NON_RETRYABLE_SERVER_STATUS : status,
     responseHeaders: { "x-should-retry": "false" },
+    responseBody: JSON.stringify({ error: { message, ...(refused ? { code: "content_filter" } : {}) } }),
     // OpenCode 2 reports this code as `provider.content-filter`; 1.x shows the message.
     ...(refused ? { data: { error: { code: "content_filter" } } } : {}),
     isRetryable: false,
@@ -231,10 +279,11 @@ export class CursorContentRefusalError extends CursorServerError {
 }
 
 export class CursorProtocolError extends CursorProviderError {
-  constructor(message: string, options: Partial<CursorErrorDiagnostics> & { cause?: unknown } = {}) {
+  constructor(message: string, options: Partial<CursorErrorDiagnostics> & { cause?: unknown; retryable?: boolean } = {}) {
     super(message, {
       ...options,
       origin: "protocol",
+      retryable: options.retryable === false ? false : undefined,
       transient: false,
       replaySafe: false,
     })

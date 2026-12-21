@@ -16,6 +16,7 @@ import {
   type CursorExecVariant,
 } from "./exec-variants.js"
 import {
+  assertUniformEndings,
   buildAddFilePatch,
   buildUpdateFilePatch,
   hostPatchTool,
@@ -589,10 +590,6 @@ const CURSOR_SUBAGENT_TYPE_TO_OPENCODE: Record<string, string> = {
   computerUse: "general",
   browser_use: "general",
   browserUse: "general",
-  media_review: "general",
-  mediaReview: "general",
-  watch_video: "general",
-  watchVideo: "general",
   vm_setup_helper: "general",
   vmSetupHelper: "general",
   explore: "explore",
@@ -745,6 +742,7 @@ export function resolveCursorSubagentType(
   subagentType: string,
   catalog?: HostSubagentCatalog,
 ): string | undefined {
+  if (/^(watch[_-]?video|video[_-]?review|media[_-]?review)$/i.test(subagentType)) return undefined
   const available = new Set(catalog?.agents.map((agent) => agent.name) ?? [])
 
   // Explicit host/custom names win. `unspecified` and general aliases are
@@ -1121,7 +1119,7 @@ function planWholeFileEdit(
  * does an empty file, which has no text for an `edit` to replace. A name is
  * withheld when those remaps would refuse the file or not produce that tool:
  * no workspace for a relative path, not a regular file, too large,
- * unreadable, or `patch` with carriage returns.
+ * unreadable, or `patch` with ambiguous line endings.
  */
 export function hostToolForCursorEdit(
   filePath: string,
@@ -1137,7 +1135,7 @@ export function hostToolForCursorEdit(
     if (stat.size === 0) return catalog.has("write") ? "write" : patchTool
     if (catalog.has("edit")) return "edit"
     if (!patchTool) return undefined
-    if (patchTool === "patch" && /\r(?:\n|$)/.test(fs.readFileSync(absolute, "utf8"))) return undefined
+    if (patchTool === "patch") assertUniformEndings(fs.readFileSync(absolute, "utf8"))
     return patchTool
   } catch (error) {
     if (!missingEditTarget(absolute, error)) return undefined
@@ -1187,17 +1185,30 @@ export function remapCorrelatedEditWriteForCatalog(
       ? "path"
       : "filePath"
   const native = advertised.has("edit")
+  const patch = !native && hostPatchTool(advertised) === "patch"
+  if (patch) {
+    try {
+      assertUniformEndings(source)
+      assertUniformEndings(content)
+    } catch (error) {
+      parsed.toolName = "patch"
+      parsed.localError = `Cannot safely translate this edit: ${errorMessage(error)}.`
+      parsed.args = {}
+      return true
+    }
+  }
   // Both native edit tools remove the UTF-8 BOM before matching and restore
   // it on write. Including it in oldString can trigger a fuzzy match instead.
-  const hasBom = native && source.startsWith("\uFEFF")
+  const hasBom = (native || patch) && source.startsWith("\uFEFF")
   if (hasBom) source = source.slice(1)
   const text = hasBom && content.startsWith("\uFEFF") ? content.slice(1) : content
   const classic = native ? filePathKey === "filePath" : hostPatchTool(advertised) === "apply_patch"
-  const crlf = (native || classic) && source.includes("\r\n")
+  const crlf = source.includes("\r\n")
   const mixed = crlf && /(?<!\r)\n/.test(source)
   // Compare in the source convention only for uniformly CRLF text edits.
   // Keep explicit ending-only changes literal.
-  const target = native && crlf && !mixed && !/\r(?!\n)/.test(source) && !text.includes("\r")
+  const target = patch ? text.replaceAll("\r\n", "\n").replaceAll("\n", crlf ? "\r\n" : "\n")
+    : native && crlf && !mixed && !/\r(?!\n)/.test(source) && !text.includes("\r")
     ? text.replaceAll("\n", "\r\n")
     : text
   const matchSource = mixed && !classic && source.replaceAll("\r", "") !== text.replaceAll("\r", "")
@@ -1236,14 +1247,24 @@ function preserveDirectPatchLineEndings(parsed: ParsedExecRequest, workspaceRoot
   const patchText = stringValue(parsed.args.patchText)
   if (patchText === undefined) return
   try {
-    if (parsed.toolName === "patch" && /\r(?:\n|$)/.test(patchText)) {
-      throw new Error("the patch tool strips carriage returns from line endings; this content cannot be preserved")
-    }
-    const lines = patchText.split("\n")
+    const native = parsed.toolName === "patch"
+    // A patch envelope isn't a file: Grok Build can emit LF headers and
+    // CRLF payloads in the same Update. Preserve the target's verified EOL
+    // and handle the host's extra delimiter CR idempotently. For Add there
+    // is no target convention to disambiguate an unencoded mixed payload.
+    if (native && /\r(?!\r?\n)/.test(patchText)) throw new Error("a bare carriage return cannot be preserved in a patch")
+    const mixedEnvelope = native && patchText.includes("\r\n") && /(?<!\r)\n/.test(patchText)
+    const rawLines = patchText.split("\n")
+    const lines = native ? rawLines.map(line => line.replace(/\r$/, "")) : rawLines
     let crlf = false
+    let adding = false
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index]!
+      if (native && line.includes("\r") && !/^[ +\-][^\r]*\r$/.test(line)) {
+        throw new Error("unexpected carriage return in a patch header")
+      }
       if (line.startsWith("*** Update File:")) {
+        adding = false
         crlf = false
         const target = path.resolve(workspaceRoot ?? process.cwd(), line.slice("*** Update File:".length).trim())
         let source: string
@@ -1262,20 +1283,26 @@ function preserveDirectPatchLineEndings(parsed: ParsedExecRequest, workspaceRoot
         if (source && !source.endsWith("\n")) {
           throw new Error("the patch tool cannot safely update content without a final newline")
         }
+        if (native) assertUniformEndings(source)
         crlf = source.includes("\r\n")
         if (!crlf) continue
-        if (parsed.toolName === "patch") {
-          throw new Error("the patch tool strips carriage returns from line endings; the source content cannot be preserved")
-        }
         if (/(^|[^\r])\n/.test(source)) {
           throw new Error("direct patch context has mixed line endings; use a Cursor-native targeted edit to preserve them")
         }
       } else if (line.startsWith("***") && !line.startsWith("*** Move to:")) {
         crlf = false
-      } else if (crlf && /^[ +\-]/.test(line)) {
+        adding = line.startsWith("*** Add File:")
+      } else if (native && adding && line.startsWith("+")) {
+        if (line.endsWith("\r")) lines[index] = line + "\r"
+        else if (mixedEnvelope && rawLines[index]!.endsWith("\r")) {
+          throw new Error("cannot safely patch mixed line endings")
+        }
+      } else if (crlf && (/^[ +\-]/.test(line) || (native && line === ""))) {
         // Context is copied into the result by the host, so it needs the same
         // CRLF restoration as additions. File headers and Add File stay exact.
-        lines[index] = `${line.replace(/\r$/, "")}\r`
+        lines[index] = native ? (line.replace(/\r$/, "") || " ") + "\r\r" : line.replace(/\r$/, "") + "\r"
+      } else if (native && line.endsWith("\r")) {
+        throw new Error("cannot safely use CRLF payloads in a non-CRLF target")
       }
     }
     parsed.args.patchText = lines.join("\n")
@@ -1375,23 +1402,23 @@ export function remapEditToolsForCatalog(
         refuse(`the target file could not be read (${(e as Error).message})`)
         return
       }
-      if (patchTool === "patch" && /\r(?:\n|$)/.test(source)) {
-        refuse("the patch tool strips carriage returns from line endings; the source content cannot be preserved")
-        return
+      if (patchTool === "patch") {
+        assertUniformEndings(source)
+        assertUniformEndings(oldString)
+        assertUniformEndings(newString)
       }
       // Preserve native edit semantics rather than Cursor's whole-file wire
       // representation. OpenCode 1.x normalizes both edit arguments to the
       // source's newline convention; Cursor may send LF even after reading CRLF.
       // https://github.com/anomalyco/opencode/blob/v1.19.1/packages/opencode/src/tool/edit.ts
       const lineEnding = source.includes("\r\n") ? "\r\n" : "\n"
-      const editText = (value: string): string => patchTool === "apply_patch"
-        ? value.replace(/\r\n/g, "\n").replace(/\n/g, lineEnding)
-        : value
+      const editText = (value: string): string => value.replace(/\r\n/g, "\n").replace(/\n/g, lineEnding)
       const plan = planSubstringEdit(
         source,
         editText(oldString),
         editText(newString),
         parsed.args.replaceAll === true,
+        patchTool,
       )
       if (!plan.ok) {
         refuse(plan.reason)
@@ -2530,17 +2557,6 @@ export function buildUnsupportedExecDeny(input: {
         }),
       )
       break
-    case "subagent_await_result":
-      frames.push(
-        encodeMessage("AgentClientMessage", {
-          exec_client_message: {
-            id: execId,
-            local_execution_time_ms: 0,
-            subagent_await_result: { error: { error: reason } },
-          },
-        }),
-      )
-      break
     case "shell_allowlist_precheck_result":
     case "mcp_allowlist_precheck_result":
     case "web_fetch_allowlist_precheck_result":
@@ -2582,15 +2598,14 @@ export function buildUnsupportedExecDeny(input: {
       )
       break
     case "conversation_search_result":
-      // No local Cursor conversation index. Empty success is truthful and
-      // avoids a retry loop; the model can continue with listed tools.
+      // The host has no Cursor conversation index. Never imply a search ran.
       frames.push(
         encodeMessage("AgentClientMessage", {
           exec_client_message: {
             id: execId,
             local_execution_time_ms: 0,
             conversation_search_result: {
-              success: { hits: [], truncated: false, partial: false, rebuilding: false },
+              error: { error: "Cursor conversation search is unavailable on this host. Do not retry." },
             },
           },
         }),
@@ -3621,6 +3636,9 @@ export function buildTypedExecResult(
       }
     }
     case "subagent_result": {
+      if (!error && typeof resultMetadata?.hostChildID === "string") {
+        return { success: { agent_id: resultMetadata.hostChildID, tool_call_count: 0, background_reason: 2 } }
+      }
       const task = parseOpenCodeTaskOutput(output)
       if (error || task.state === "error") {
         return {
