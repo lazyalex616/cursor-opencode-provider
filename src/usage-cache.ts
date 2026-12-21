@@ -24,6 +24,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { decodeJwtPayload } from "./auth.js"
 import { opencodeGlobalCacheDir } from "./context/paths.js"
 import { errorMessage } from "./debug.js"
+import { replaceFile } from "./fs-replace.js"
 import { processShared } from "./process-shared.js"
 import { USAGE_CACHE_DIR } from "./shared.js"
 import { parseCursorUsageSnapshot, type CursorUsageSnapshot } from "./usage-limits.js"
@@ -182,7 +183,7 @@ async function writeRecord(files: AccountFiles, record: UsageRecord): Promise<Us
     await writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: "wx" })
     const existing = await readRecord(files.file)
     if (existing && existing.updatedAt >= record.updatedAt) return existing
-    await rename(temporary, files.file)
+    await replaceFile(temporary, files.file)
     return record
   } finally {
     await unlink(temporary).catch(() => {})
