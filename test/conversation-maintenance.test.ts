@@ -447,14 +447,20 @@ describe("bounded conversation maintenance", () => {
     const cacheDir = await root()
     const filePath = await snapshot(cacheDir)
     expect(await getPersistedConversation(cacheDir, sessionKey, now)).toBeDefined()
+    // The initial read starts a collector that can remove an empty quarantine directory.
+    await waitForConversationMaintenanceForTests(cacheDir, now)
     const directory = path.join(conversationCacheDirectoryPath(cacheDir), ".gc", path.basename(filePath))
     await mkdir(directory, { recursive: true })
     const moved = path.join(directory, "moved.snapshot")
     await rename(filePath, moved)
+    let restored = false
     setConversationPersistenceHookForTests(async (phase, candidate) => {
-      if (phase === "before-invalidate" && candidate === moved) await rename(moved, filePath)
+      if (phase !== "before-invalidate" || candidate !== moved) return
+      await rename(moved, filePath)
+      restored = true
     })
     await discardPersistedConversation(cacheDir, sessionKey)
+    expect(restored).toBe(true)
     resetConversationPersistenceForTests()
     expect(await getPersistedConversation(cacheDir, sessionKey, now)).toBeUndefined()
   })

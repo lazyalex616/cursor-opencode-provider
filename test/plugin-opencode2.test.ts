@@ -3298,6 +3298,7 @@ describe("opencode2 setup", () => {
       return { command: create.command, shell: create.shell, resource, sessionID: `ses_${callID}`, requestID: `per_${callID}` }
     }
 
+    // Cold PowerShell startup can exceed Bun's default timeout on a hosted Windows runner.
     test("disposing another Location's setup keeps a pending ask's shell, which runs once approved", async () => {
       const cwd = mkdtempSync(join(tmpdir(), "cursor-pending-ask-"))
       try {
@@ -3318,7 +3319,7 @@ describe("opencode2 setup", () => {
         await a.hooks.get("tool.execute.after")!({ tool: "shell", id: "cursor_pending_a", status: "completed", input: { command: ask.command }, result: { output: ran.stdout.toString(), metadata: {} } })
         expect(existsSync(ask.resource)).toBe(false)
       } finally { rmSync(cwd, { recursive: true, force: true }) }
-    })
+    }, windows ? 20_000 : undefined)
 
     test("a setup reloaded while another Location stays open takes over pending asks, and the last setup to go releases them", async () => {
       const cwd = mkdtempSync(join(tmpdir(), "cursor-pending-reload-"))
