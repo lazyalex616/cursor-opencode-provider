@@ -2,17 +2,21 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-21
+
+[Pull request #13](https://github.com/lazyalex616/cursor-opencode-provider/pull/13) by @lazyalex616
+
 ### Added
 
 - Set `nativeMedia.videoFps` to request 0.25–20 frames per second on supported video turns. The original video stays intact.
 - Grok Build can now query a background subagent it started in the same Run. Only a verified child can return a final message.
 - Set `nativeMedia.maxAttachmentBytes` to handle larger explicit attachments within the model and request limits. The default shared budget is 20 MiB.
-- Set `nativeMedia.originalImages` to preserve the original bytes for explicitly attached supported images of any size within budget.
+- Set `nativeMedia.originalImages` to preserve the original bytes for explicitly attached supported images of any size within budget. An image-only configuration works with PDF, video and image paths disabled.
 
 ### Fixed
 
 - Preserve intervening tool results when switching providers, including repeated replies, edited files and interrupted compactions. Carry pending requests through a summary once.
-- Keep queued images in order and reject a current batch that exceeds its shared budget. Check desktop attachments and block generic delegation of video analysis.
+- Keep queued images in order and reject a current batch that exceeds its shared budget. Report missing or malformed local attachments in the conversation. Check desktop attachments and block generic delegation of video analysis.
 - Limit queued response data and decoded frame sizes per Run. Stop oversized responses without replaying completed work.
 - Explain authentication and capacity failures in OpenCode 2.6. On Windows, report the job id if a command is still running at its cancellation deadline.
 - Report an unavailable conversation index explicitly instead of returning an empty successful search.
