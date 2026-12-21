@@ -1410,7 +1410,7 @@ describe("host notes through a full provider Run", () => {
       if (anotherCopy) {
         const graph = path.join(root, "copy")
         fs.cpSync(path.resolve(import.meta.dir, "../src"), path.join(graph, "src"), { recursive: true })
-        fs.symlinkSync(path.resolve(import.meta.dir, "../node_modules"), path.join(graph, "node_modules"), "dir")
+        fs.symlinkSync(path.resolve(import.meta.dir, "../node_modules"), path.join(graph, "node_modules"), process.platform === "win32" ? "junction" : "dir")
         const load = (file: string) => import(pathToFileURL(path.join(graph, "src/protocol", file)).href)
         const otherState: typeof import("../src/protocol/conversation-state.js") = await load("conversation-state.ts")
         const otherCheckpoint: typeof import("../src/protocol/checkpoint.js") = await load("checkpoint.ts")

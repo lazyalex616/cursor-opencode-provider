@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto"
+import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
+import { matchEarlySteers, type EarlySteer } from "./host-steer.js"
+import { extractUserText, hostTailNote, liveUserTurn } from "./prompt-history.js"
+import { beganWithRequest, isHostSummary } from "./protocol/turn-provenance.js"
 import { processShared } from "./process-shared.js"
 import { rememberBounded } from "./values.js"
 
@@ -9,9 +13,42 @@ export type LostRequest = {
   text: string
   /** That attempt's own live text, before anything was prepended. */
   latest: string
+  /** No Run has sent it: the host compacted first, and the next Run sends it. */
+  unsent?: true
 }
 
 const MAX_RECORDS = 1_024
+
+/**
+ * OpenCode can compact after accepting a request but before it reaches a Run.
+ * The next prompt may only contain the host's copy of the summary. Carry the
+ * unanswered tail on the new checkpoint, excluding notes and delivered steers.
+ */
+export function unsentRequest(
+  sessionKey: string,
+  history: LanguageModelV3CallOptions["prompt"],
+  opts: { checkpointed: boolean; midTask: boolean; omitted?: string; continueText: string },
+): string | undefined {
+  const tail = liveUserTurn(history)
+  if (!tail) return undefined
+  const texts: string[] = []
+  const steers: EarlySteer[] = []
+  for (let index = tail.start; index < history.length; index++) {
+    const message = history[index]!
+    if (message.role !== "user" || hostTailNote(message) || isHostSummary(message)) continue
+    if (opts.checkpointed && beganWithRequest(sessionKey, history, index + 1)) {
+      texts.length = 0
+      continue
+    }
+    const text = extractUserText(message)
+    const [steer] = matchEarlySteers(sessionKey, [text], record => !steers.includes(record))
+    if (steer) steers.push(steer)
+    if (!steer?.answered && text && text !== ".") texts.push(text)
+  }
+  if (opts.omitted && history.slice(tail.start).some(isHostSummary)) texts.unshift(opts.omitted)
+  else if (texts.length && opts.midTask) texts.unshift(opts.continueText)
+  return texts.join("\n\n") || undefined
+}
 
 const records = () => processShared("lost-request.v2", () => new Map<string, LostRequest>())
 
@@ -50,8 +87,11 @@ export function carryLostRequest(input: {
   if (input.text === record.latest) return record.text
   // The host already resends the lost text ahead of this one (OpenCode 1.x
   // merges user messages left without a reply into one live turn).
-  if (input.text === record.text || input.text.startsWith(`${record.text}\n\n`)) return input.text
+  if (input.text === record.text || input.text.startsWith(`${record.text}\n\n`)
+    || input.text.startsWith(`${record.text}\n<system-reminder>`)) return input.text
   map.delete(input.sessionKey)
+  // "." stands for a turn without text of its own, such as a summary copy left out.
+  if (input.text === ".") return record.text
   return `${record.text}\n\n${input.text}`
 }
 
@@ -62,6 +102,7 @@ export function rememberLostRequest(input: {
   checkpoint: Uint8Array | undefined
   text: string
   latest?: string
+  unsent?: boolean
 }): void {
   if (!input.sessionKey || !input.text || input.text === ".") return
   setRecord(input.sessionKey, {
@@ -69,6 +110,7 @@ export function rememberLostRequest(input: {
     checkpointKey: checkpointKey(input.checkpoint),
     text: input.text,
     latest: input.latest ?? input.text,
+    ...(input.unsent ? { unsent: true } : {}),
   })
 }
 
@@ -124,6 +166,7 @@ export function restoreLostRequest(sessionKey: string, raw: string | undefined):
     checkpointKey: parsed.checkpointKey,
     text: parsed.text,
     latest: parsed.latest ?? parsed.text,
+    ...(parsed.unsent === true ? { unsent: true } : {}),
   })
 }
 

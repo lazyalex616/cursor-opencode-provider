@@ -8,8 +8,11 @@ import type { SentImageSource } from "./write-decision.js"
 import { hostedResults } from "./protocol/history-projection.js"
 import { withdrawalStatus } from "./protocol/turn-provenance.js"
 import { toolResultFailure } from "./opencode2/tool-results.js"
+import { HOST_INLINE_BYTES, MAX_RUN_BYTES } from "./attachment-limits.js"
+import { rejectMedia } from "./native-media.js"
+import { asRecord } from "./values.js"
 
-export const MAX_CURSOR_IMAGE_INPUT_BYTES = 20 * 1024 * 1024
+export const MAX_CURSOR_IMAGE_INPUT_BYTES = HOST_INLINE_BYTES
 
 export type CursorImageInput = {
   data: Uint8Array
@@ -86,14 +89,14 @@ function assertImageSize(size: number, remaining: number): void {
   if (size > remaining) {
     unsupported(
       "image input",
-      `Cursor provider image attachments exceed the ${MAX_CURSOR_IMAGE_INPUT_BYTES / 1024 / 1024} MiB limit`,
+      `Cursor provider image attachments exceed the remaining limit of ${remaining} bytes (${size} bytes requested)`,
     )
   }
 }
 
 function cursorImageBudget(value: number): number {
   if (!Number.isFinite(value)) return MAX_CURSOR_IMAGE_INPUT_BYTES
-  return Math.min(MAX_CURSOR_IMAGE_INPUT_BYTES, Math.max(0, Math.floor(value)))
+  return Math.min(MAX_RUN_BYTES, Math.max(0, Math.floor(value)))
 }
 
 /** Release an unread response body; the primary rejection stays the error the caller sees. */
@@ -325,6 +328,7 @@ export async function extractCursorHistoryImages(
     seenHashes?: ReadonlySet<string>
     signal?: AbortSignal
     maxBytes?: number
+    perImageBytes?: number
     filenameOffset?: number
   } = {},
 ): Promise<CursorHistoryImageExtraction> {
@@ -342,12 +346,12 @@ export async function extractCursorHistoryImages(
     let image: CursorImageInput
     try {
       image = await decodeCursorImagePart(
-        file, MAX_CURSOR_IMAGE_INPUT_BYTES, options.signal,
+        file, cursorImageBudget(options.perImageBytes ?? MAX_CURSOR_IMAGE_INPUT_BYTES), options.signal,
         `image-${(options.filenameOffset ?? 0) + images.length + 1}`,
       )
     } catch (error) {
       options.signal?.throwIfAborted()
-      if (!toolResult || (error instanceof Error && error.name === "AbortError")) throw error
+      if ((!toolResult && !UnsupportedFunctionalityError.isInstance(error)) || (error instanceof Error && error.name === "AbortError")) throw error
       omittedCount++
       continue
     }
@@ -419,6 +423,8 @@ export async function extractCursorPromptImages(
   prompt: readonly unknown[],
   lastUser: Record<string, unknown> | undefined,
   options: {
+    /** The same live user batch that supplies Run text. Absent on recovery. */
+    liveBatchStart?: number
     seenHistoryHashes?: ReadonlySet<string>
     sessionKey?: string
     signal?: AbortSignal
@@ -426,6 +432,29 @@ export async function extractCursorPromptImages(
   } = {},
 ): Promise<CursorHistoryImageExtraction> {
   const maxBytes = cursorImageBudget(options.maxBytes ?? MAX_CURSOR_IMAGE_INPUT_BYTES)
+  // A queued prompt may have several user messages. Keep explicit images in
+  // order and give the entire batch priority over older history. Use the
+  // caller's last-user projection, which already excludes native documents
+  // and clips. Synthetic tool captions remain eligible only as tool media.
+  if (options.liveBatchStart !== undefined) {
+    const batch = prompt.slice(options.liveBatchStart).map(asRecord)
+    let last = batch.length - 1
+    while (last >= 0 && batch[last]?.role !== "user") last--
+    const earlier: unknown[] = []
+    for (let i = 0; i < last; i++) {
+      const message = batch[i]
+      if (message?.role !== "user" || isToolMediaCaption(message) || !Array.isArray(message.content)) continue
+      for (const part of message.content) {
+        const file = toolImagePart(part)
+        if (file?.type === "file") earlier.push(file)
+      }
+    }
+    if (earlier.length) {
+      if (Array.isArray(lastUser?.content) && !isToolMediaCaption(lastUser)) earlier.push(...lastUser.content)
+      lastUser = { role: "user", content: earlier }
+      prompt = [...prompt.slice(0, options.liveBatchStart), ...batch.filter(isToolMediaCaption), lastUser]
+    }
+  }
   const toolCaption = isToolMediaCaption(lastUser)
   const caption = toolCaption
     ? await extractCursorToolResultImages(lastUser!.content as unknown[], { signal: options.signal, maxBytes })
@@ -442,7 +471,10 @@ export async function extractCursorPromptImages(
     seenHashes.add(hash)
     captionHashes.push(hash)
     return true
-  }) : await extractCursorUserImages(lastUser, options.signal, maxBytes)
+  }) : await extractCursorUserImages(lastUser, options.signal, maxBytes).catch(error => {
+    if (options.liveBatchStart !== undefined && UnsupportedFunctionalityError.isInstance(error)) rejectMedia(error.message)
+    throw error
+  })
   const userBytes = userImages.reduce((total, image) => total + image.data.length, 0)
   const userHashes = toolCaption ? captionHashes : userImages.map((image) => imageContentHash(image.data))
   // Seed history dedupe with this-turn last-user hashes so the same bytes on an
@@ -453,6 +485,7 @@ export async function extractCursorPromptImages(
     seenHashes,
     signal: options.signal,
     maxBytes: maxBytes - userBytes,
+    perImageBytes: Math.max(MAX_CURSOR_IMAGE_INPUT_BYTES, maxBytes),
     filenameOffset: userImages.length,
   })
   const sources = [

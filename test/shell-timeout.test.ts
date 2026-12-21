@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createManagedTerminal } from "../src/terminal-runner.js"
 import { runtimeLayout } from "../src/runtime-files.js"
+import { nativeShellNumber } from "../src/shell-native.js"
 import {
   BACKGROUND_SHELL_MARKER,
   CURSOR_TIMEOUT_BACKGROUND,
@@ -38,7 +39,7 @@ afterEach(() => resetCursorShellCalls())
 
 async function independentShellCopy(root: string): Promise<typeof import("../src/shell-timeout.js")> {
   cpSync(path.join(import.meta.dir, "../src"), path.join(root, "src"), { recursive: true })
-  symlinkSync(path.join(import.meta.dir, "../node_modules"), path.join(root, "node_modules"), "dir")
+  symlinkSync(path.join(import.meta.dir, "../node_modules"), path.join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir")
   return import(pathToFileURL(path.join(root, "src/shell-timeout.ts")).href)
 }
 
@@ -52,6 +53,55 @@ const metadata = (overrides: Record<string, unknown> = {}) => ({
 })
 
 describe("Cursor shell timeout translation", () => {
+  describe("Windows native cancellation handoff", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+    const id = "cursor_native_cancel_1"
+    const hostID = "sh_019aa"
+    const ongoing = { status: "running", shellID: hostID, pid: 777 }
+    const header = `Command moved to the background (shell ID: ${hostID}).`
+    const deadline = "The command did not finish within its timeout of 2 seconds and was moved to the background."
+    const handoff = `${header}\r\nPID: 777\r\n${deadline}`
+    const capture = (text: string, fields: Record<string, unknown>, behavior = CURSOR_TIMEOUT_CANCEL) => {
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+      try {
+        registerCursorShellCall(id, metadata({ native_opencode2: true, timeout_ms: 2_000, timeout_behavior: behavior }))
+        expect(captureCursorShellResult(id, text, fields)).toBe(text)
+        expect(sanitizeRegisteredCursorShellOutput(id, text)).toBe(text)
+      } finally {
+        Object.defineProperty(process, "platform", platform)
+      }
+    }
+
+    it.each([0, null])("keeps a still-running job at the cancel deadline with exit %p", exit => {
+      capture(handoff, { ...ongoing, exit })
+      const { output, outcome, notice } = consumeCursorShellResult(id, "partial")
+      const shellId = nativeShellNumber(hostID)
+      expect(outcome).toMatchObject({ kind: "backgrounded", shellId, pid: 777, msToWait: 2_000 })
+      expect(output).toBe("partial")
+      expect(notice).toContain(`Shell ${shellId} (OpenCode ${hostID})`)
+      expect(notice).toContain("still running in the background after the 2000ms timeout")
+      expect(notice).toContain("check its result before retrying")
+    })
+
+    it("ignores printed handles, notices before a manual move, and requested background jobs", () => {
+      capture(handoff, { exit: 0 })
+      expect(consumeCursorShellResult(id, handoff)).toEqual({ output: handoff, outcome: { kind: "exit", code: 0 } })
+      const moved = `${handoff}\n${header}\nPID: 777`
+      capture(moved, ongoing)
+      const manual = consumeCursorShellResult(id, moved)
+      expect(manual).toMatchObject({ output: moved, outcome: { kind: "backgrounded", msToWait: 0 } })
+      expect(manual.notice).toBeUndefined()
+      capture(handoff, ongoing, CURSOR_TIMEOUT_BACKGROUND)
+      const requested = consumeCursorShellResult(id, handoff)
+      expect(requested).toMatchObject({ output: handoff, outcome: { kind: "backgrounded" } })
+      expect(requested.notice).toBeUndefined()
+      capture(handoff.replace(hostID, "sh_printed"), ongoing)
+      const { notice } = consumeCursorShellResult(id, "")
+      expect(notice).toContain(hostID)
+      expect(notice).not.toContain("sh_printed")
+    })
+  })
+
   it.each(["feature/cp16  \r\n\t\n\n", "no newline  ", "\r", " \t\n\n", "(no output)", ""])("preserves wrapped stdout bytes: %j", output => {
     const id = "cursor_verbatim_wrapper"
     registerCursorShellCall(id, metadata({ timeout_behavior: CURSOR_TIMEOUT_BACKGROUND }))

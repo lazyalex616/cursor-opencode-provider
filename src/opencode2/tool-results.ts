@@ -1,5 +1,72 @@
 import { isLegacyEditPlaceholder } from "../early-tool-rows.js"
 import { asRecord as record } from "../values.js"
+import { sessionManager, type CursorSession } from "../session.js"
+import type { SessionDomain } from "./types.js"
+
+/** OpenCode 2.6 publishes a background id in the structured tool result.
+ * Its model-facing content is prose and omits the structured metadata. Capture
+ * the id before lowering, only for the host call owned by this parent Run. */
+export function captureChildLaunch(parent: string, callID: string, value: unknown): boolean {
+  const result = record(value)
+  const metadata = record(result?.metadata)
+  const output = record(result?.output)
+  const id = metadata?.sessionID ?? output?.sessionID
+  if (!parent || typeof id !== "string" || id === parent || !/^ses_[A-Za-z0-9_-]{1,220}$/.test(id)) return false
+  if ((metadata?.status ?? output?.status) !== "running") return false
+  for (const source of [metadata, output]) {
+    if (source?.status != null && source.status !== "running") return false
+    if (source?.sessionID != null && source.sessionID !== id) return false
+  }
+  const session = sessionManager.findOpenByOpenCodeSessionId(parent)
+  if (!session || session.openCodeSessionId !== parent || session.hostInterrupted) return false
+  for (const [exec, pending] of session.pending) {
+    if (pending.state !== "pending" || pending.bridged || pending.toolName !== "subagent"
+      || (pending.resultField !== "subagent_result" && pending.resultField !== "mcp_result")
+      || (pending.hostCallId ?? `cursor_${session.sessionId}_${exec}`) !== callID) continue
+    pending.resultMetadata = { ...pending.resultMetadata, hostChildID: id }
+    return true
+  }
+  return false
+}
+
+/** Only after a native background Task returned its id to this Run. Verify the
+ * parent again before releasing a result. Never forward reasoning, shell output,
+ * errors or the child's transcript. */
+export function childTaskReader(host: Pick<SessionDomain, "get" | "context">): NonNullable<CursorSession["readChildTask"]> {
+  const millis = (value: unknown) => {
+    const n = typeof value === "number" ? value : record(value)?.epochMillis
+    return typeof n === "number" && Number.isFinite(n) ? n : undefined
+  }
+  return async (parent, child) => {
+    const request = { sessionID: child }
+    const info = await host.get(request)
+    if (info.id !== child || info.parentID !== parent || parent === child) return { state: "missing" }
+    const busy = millis(info.time?.busy)
+    const idle = millis(info.time?.idle)
+    if (idle === undefined || (busy !== undefined && busy > idle)) return { state: "running" }
+    if (!host.context || info.outcome !== "succeeded") return { state: "failed" }
+    const history = await host.context(request)
+    let calls = 0
+    let text = ""
+    for (const entry of history) {
+      const message = record(entry)
+      if (message?.type === "user") {
+        text = ""
+        calls = 0
+      }
+      if (message?.type !== "assistant" || !Array.isArray(message.content)) continue
+      const parts = message.content.map(record)
+      calls += parts.filter(item => item?.type === "tool").length
+      text = message.finish === "stop" ? parts.flatMap(part =>
+        part?.type === "text" && typeof part.text === "string" ? [part.text] : []).join("") : ""
+    }
+    const latest = await host.get(request)
+    if (latest.id !== child || latest.parentID !== parent) return { state: "missing" }
+    if (millis(latest.time?.busy) !== busy || millis(latest.time?.idle) !== idle) return { state: "running" }
+    if (latest.outcome !== "succeeded" || !text.trim() || Buffer.byteLength(text) > 256 * 1024) return { state: "failed" }
+    return { state: "complete", text, calls }
+  }
+}
 
 /**
  * Preserve native result status before OpenCode's AI SDK lowers errors to text.
@@ -40,7 +107,8 @@ export function nativeToolRefusal(error: unknown): ToolRefusal | undefined {
 
 /** OpenCode 2 replays a hosted call and its result together in the assistant
  * message. An old Cursor display row is not a server tool of the next provider.
- * Replace only complete pairs in a request copy. Never mark them for local execution. */
+ * Replace only complete pairs in a request copy. Move notices before local
+ * calls so strict providers always see the calls followed by their results. */
 export function projectLegacyEditNotices(messages: unknown[]): unknown[] {
   let projected: unknown[] | undefined
   for (let m = 0; m < messages.length; m++) {
@@ -48,8 +116,11 @@ export function projectLegacyEditNotices(messages: unknown[]): unknown[] {
     if (message?.role !== "assistant" || !Array.isArray(message.content)) continue
     const parts = message.content
     let content: unknown[] | undefined
-    for (let i = parts.length - 2; i >= 0; i--) {
+    let firstCall: number | undefined
+    for (let i = 0; i < parts.length; i++) {
       const call = record(parts[i])
+      if (call?.type === "tool-call" && call.providerExecuted !== true) firstCall ??= content?.length ?? i
+      content?.push(parts[i])
       if (call?.type !== "tool-call" || call.providerExecuted !== true || call.executed === false
         || !isLegacyEditPlaceholder(call.id, call.name, call.input)) continue
       const reply = record(parts[i + 1])
@@ -60,8 +131,12 @@ export function projectLegacyEditNotices(messages: unknown[]): unknown[] {
       const detail = result.type === "error" ? nativeToolFailure(result.value).text
         : result.type === "text" ? result.value : undefined
       if (typeof detail !== "string") continue
-      content ??= parts.slice()
-      content.splice(i, 2, { type: "text", text: `\n[Cursor ${call.name} notice] ${detail}\n` })
+      content ??= parts.slice(0, i + 1)
+      content.pop()
+      const row = { type: "text", text: `\n[Cursor ${call.name} notice] ${detail}\n` }
+      if (firstCall === undefined) content.push(row)
+      else content.splice(firstCall++, 0, row)
+      i++
     }
     if (content) {
       projected ??= messages.slice()

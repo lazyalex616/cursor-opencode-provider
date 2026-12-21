@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { PACKAGE_NAME } from "../package-identity.js"
+import { ATTACHMENT_OPTION, attachmentLimits } from "../attachment-limits.js"
 import { nativeAccess, type NativeMediaOptions } from "../native-media.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import {
@@ -276,12 +277,23 @@ export function modelConfigEntryToInfo(id: string, entry: Record<string, any>): 
 /** Full model map for the in-memory provider inventory. */
 export function modelsToCatalogModelMap(models: ModelInfo[], media?: NativeMediaOptions): Record<string, CatalogModelInfo> {
   const config = modelsToConfig(models)
+  const byWire = new Map(models.map(model => [model.id, model]))
   const out: Record<string, CatalogModelInfo> = Object.create(null)
   for (const [id, entry] of Object.entries(config)) {
     const info = modelConfigEntryToInfo(id, entry as Record<string, any>)
     const access = nativeAccess(media, info.modelID)
     if (access.pdf) info.capabilities.input.push("pdf")
     if (access.video) info.capabilities.input.push("video")
+    if (media && info.capabilities.input.some(input => input !== "text")) {
+      const model = byWire.get(info.modelID)
+      const { maxRequestBytes, maxAttachmentBytes, maxInlineVideoBytes } = attachmentLimits(media, model)
+      info.settings = { ...info.settings, [ATTACHMENT_OPTION]: {
+        maxRequestBytes, maxAttachmentBytes, ...(access.video && { maxInlineVideoBytes }),
+        ...(model?.maxRequestBytes && { reportedMaxRequestBytes: model.maxRequestBytes }),
+        ...(model?.maxAttachmentBytes && { reportedMaxAttachmentBytes: model.maxAttachmentBytes }),
+        ...(access.video && model?.maxInlineVideoBytes && { reportedMaxInlineVideoBytes: model.maxInlineVideoBytes }),
+      } }
+    }
     out[id] = info
   }
   return out

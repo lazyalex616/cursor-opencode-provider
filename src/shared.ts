@@ -59,7 +59,7 @@ export const SERVER_CONFIG_PATH = "/aiserver.v1.ServerConfigService/GetServerCon
 
 export const MODEL_CACHE_FILE = "cursor-models.json"
 /** Bumped when the on-disk model cache shape/semantics change (forces refetch). */
-export const MODEL_CACHE_SCHEMA_VERSION = 6
+export const MODEL_CACHE_SCHEMA_VERSION = 7
 /** Recheck a live catalog on activity after ten minutes. */
 export const MODEL_CACHE_TTL_MS = 10 * 60_000
 export const CONVERSATION_CACHE_DIR = "cursor-conversations"

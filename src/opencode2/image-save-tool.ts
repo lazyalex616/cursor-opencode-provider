@@ -88,7 +88,7 @@ function registerSaver(draft: ToolDraft, ctx: PluginContext, mode: "image" | "ar
     description: onDemand ? IMAGE_PATH_DESCRIPTION : artifact ? ARTIFACT_DESCRIPTION : cursorImageSaveTool.description,
     input: onDemand ? {
       type: "object", additionalProperties: false, required: ["index"],
-      properties: { index: { type: "integer", minimum: 1, description: "One-based index in the latest user message with images" } },
+      properties: { index: { type: "integer", minimum: 1, description: "One-based index across the latest user image batch, in message order" } },
     } : artifact ? {
       type: "object", additionalProperties: false, required: ["artifact_id"],
       properties: { artifact_id: { type: "string", description: "Single-use staged Cursor artifact" } },

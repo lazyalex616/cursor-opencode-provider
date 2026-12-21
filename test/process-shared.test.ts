@@ -19,7 +19,7 @@ function secondGraph() {
   const dir = mkdtempSync(path.join(tmpdir(), "cursor-module-graph-"))
   graphDirs.push(dir)
   cpSync(path.join(import.meta.dir, "../src"), path.join(dir, "src"), { recursive: true })
-  symlinkSync(path.join(import.meta.dir, "../node_modules"), path.join(dir, "node_modules"), "dir")
+  symlinkSync(path.join(import.meta.dir, "../node_modules"), path.join(dir, "node_modules"), process.platform === "win32" ? "junction" : "dir")
   return {
     load: <T>(file: string): Promise<T> => import(pathToFileURL(path.join(dir, "src", file)).href) as Promise<T>,
   }

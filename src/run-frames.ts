@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto"
 import { CursorTransportError } from "./errors.js"
-import { decodeFramePayload } from "./protocol/framing.js"
+import { decodeFramePayload, FrameSizeError, MAX_FRAME_BYTES } from "./protocol/framing.js"
 import { decodeMessage } from "./protocol/messages.js"
 import { readAllFieldsStrict, type StrictRawField } from "./protocol/struct.js"
 import { analyzeReplayFrame, soleExecAbortId, type ReplayBarrierReason, type ReplayToolLifecycle } from "./replay-safety.js"
@@ -185,6 +185,22 @@ function execAbortIdOf(frame: Frame): number | null {
 
 export function heldFrameCount(session: CursorSession): number {
   return session.heldFrames?.length ?? 0
+}
+
+/** Account for both compressed bytes and small decoded payloads retained by the
+ * decoder. Recheck the actual bounded queue: abort handling can splice it. */
+export function fitsHeldQueue(session: CursorSession, next: Frame, limit = MAX_FRAME_BYTES): boolean {
+  const retained = (frame: Frame) => {
+    const decoded = decodedFrames.get(frame)
+    const extra = decoded?.kind === "message" && decoded.payload !== frame.payload ? decoded.payload.length : 0
+    return frame.payload.length + extra
+  }
+  let remaining = limit - retained(next)
+  for (const frame of session.heldFrames ?? []) {
+    remaining -= retained(frame)
+    if (remaining < 0) return false
+  }
+  return remaining >= 0
 }
 
 /**
@@ -372,7 +388,8 @@ function decodeWireFrame(frame: Frame): ServerFrame {
     if (frame.payload.length === 0) return { kind: "end-stream", frame, text: "", undecodable: false }
     try {
       return { kind: "end-stream", frame, text: new TextDecoder().decode(decodeFramePayload(frame)), undecodable: false }
-    } catch {
+    } catch (error) {
+      if (error instanceof FrameSizeError) return { kind: "gzip-failed", frame, error }
       return { kind: "end-stream", frame, text: "", undecodable: true }
     }
   }

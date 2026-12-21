@@ -896,10 +896,10 @@ describe("CreatePlan host persistence routing", () => {
   })
 
   it("refuses lossy plan patches and reports a filesystem failure in the test writer", () => {
-    const call = buildPlanPersistenceCall({ kind: "patch", toolName: "patch" }, "/workspace/plan.md", "CRLF\r\n")
+    const call = buildPlanPersistenceCall({ kind: "patch", toolName: "patch" }, "/workspace/plan.md", "bare\rCR\n")
     expect(call.ok).toBe(false)
     if (call.ok) throw new Error("Expected an unrepresentable patch")
-    expect(call.error).toContain("carriage returns")
+    expect(call.error).toContain("bare carriage return")
     const parent = path.join(workspace, "blocked")
     fs.writeFileSync(parent, "keep")
     const result = writeOpencodePlanFile({ name: "Blocked", overview: "", plan: "Steps.", todos: [], isProject: false }, workspace, 1, path.join(parent, "plan.md"))

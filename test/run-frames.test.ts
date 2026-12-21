@@ -23,6 +23,7 @@ import {
   discardUnreadFrames,
   endFrameTurn,
   holdForPump,
+  fitsHeldQueue,
   noteServerFrame,
   queuedExecAbortId,
   readSessionFrame,
@@ -166,6 +167,18 @@ function streamSession() {
 const settleReactions = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 describe("each frame has exactly one owner", () => {
+  it("bounds held wire bytes and releases the budget when queued work is removed", () => {
+    const { session } = streamSession()
+    const frame = { flags: 0, payload: new Uint8Array(20) }
+    expect(fitsHeldQueue(session, frame, 19)).toBe(false)
+    expect(fitsHeldQueue(session, frame, 20)).toBe(true)
+    holdForPump(session, frame)
+    expect(fitsHeldQueue(session, frame, 39)).toBe(false)
+    expect(fitsHeldQueue(session, frame, 40)).toBe(true)
+    takeHeldFrames(session, () => true)
+    expect(fitsHeldQueue(session, frame, 20)).toBe(true)
+  })
+
   it("gives a frame to one of two concurrent readers and reads the next frame for the other", async () => {
     const { session, reads } = streamSession()
     const [a, b] = ["a", "b"].map(textFrame)

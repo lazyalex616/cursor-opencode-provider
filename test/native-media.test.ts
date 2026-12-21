@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
+import { withTempHostCache } from "./host-cache.js"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
+import { attachmentLimits, USER_ATTACHMENTS } from "../src/attachment-limits.js"
 import { imageContentHash } from "../src/image-bytes.js"
 import { cursorImageSaveTool } from "../src/image-save-tool.js"
 import {
@@ -15,7 +18,8 @@ import {
 import { modelsToCatalogModelMap } from "../src/opencode2/catalog.js"
 import { leaveFailedMediaInHistory, scopeMediaRequest } from "../src/opencode2/media-commands.js"
 import { selectTurnVideos } from "../src/opencode2/native-video.js"
-import type { SessionContext } from "../src/opencode2/types.js"
+import { admitAttachments, includeAttachments } from "../src/opencode2/attachment-input.js"
+import type { PluginContext, SessionContext, SessionPrompt } from "../src/opencode2/types.js"
 import { collectReachableConversationBlobIds } from "../src/protocol/blob-reachability.js"
 import { inspectConversationBlobGraph, setConversationBlob, clearConversationBlobs } from "../src/protocol/blob-store.js"
 import { decodeGenerateImageQuery } from "../src/protocol/generate-image.js"
@@ -181,6 +185,21 @@ describe("Grok Build native media wire", () => {
     }
   })
 
+  it("does not credit another generation or an unrelated artifact with a local save", () => {
+    const media = nativeRunMedia(access, undefined, "video")
+    media.command!.callId = "current"
+    media.command!.started = true
+    const completed = decodeMessageSparse("ToolCall", vector("completed"))
+    recordNativeReceipt(media, { generatedKind: "video" }, "unmatched.mp4")
+    recordNativeReceipt(media, { generatedKind: "video", generateVideoCallId: "previous" }, "old.mp4")
+    recordNativeReceipt(media, { generatedKind: "image", generateImageCallId: "current" }, "image.png")
+    expect(missingGenerationNotice(media)).toContain("no local save")
+    expect(generationNotice(media, "current", completed)).toContain("without a corresponding")
+    recordNativeReceipt(media, { generatedKind: "video", generateVideoCallId: "current" }, "new.mp4")
+    expect(generationNotice(media, "current", completed)).toBeUndefined()
+    expect(generationNotice(media, "other", completed)).toContain("without a corresponding")
+  })
+
   it("reads aspect, keyframes and completion, without executing displays or exposing uploads", () => {
     expect(decodeGenerateImageQuery(vector("imageQuery"))).toEqual({ description: "lake", filePath: "a.png",
       referenceImagePaths: ["i.png"], toolCallId: "img-1", aspectRatio: "16:9" })
@@ -217,6 +236,260 @@ const event = (messages: SessionContext["messages"]): SessionContext => ({
 })
 
 describe("request-local native media", () => {
+  it("keeps an explicit image or budget policy even when other media features are off", () => {
+    const off = { pdfModels: [], videoModels: [], generatedVideo: false, imagePaths: false }
+    expect(parseNativeMedia({ ...off, originalImages: true })).toMatchObject({ ...off, originalImages: true })
+    expect(parseNativeMedia({ ...off, maxRequestBytes: 9000 })).toMatchObject({ ...off, maxRequestBytes: 9000 })
+    expect(parseNativeMedia({ ...off, maxRequestBytes: -1 })).toBeUndefined()
+  })
+
+  it("checks read permission before stat and reports missing files and invalid URIs in context", () =>
+    withTempHostCache(async cache => {
+      const directory = realpathSync.native(cache)
+      const calls: string[] = []
+      let denied = true
+      const host = { location: { directory },
+        permission: { assert: async ({ action }: { action: string }) => {
+          calls.push(action)
+          if (denied) throw new Error("read denied")
+        } },
+        session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) },
+      } as unknown as PluginContext
+      const file = pathToFileURL(path.join(directory, "missing.png")).href
+      const opts = { ...config, originalImages: true }
+      const limits = attachmentLimits(opts)
+      const admit = async (uri: string) => {
+        const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+          prompt: { text: "inspect", files: [{ uri }] } }
+        await admitAttachments(host, prompt, opts, () => ({ wire: videoModel, limits }))
+        expect(prompt.prompt.files).toEqual([])
+        expect(prompt.delivery).toBe("queue")
+        expect(JSON.stringify(prompt.metadata)).not.toContain("missing.png")
+        const turn = event([{ role: "user", id: "m", metadata: prompt.metadata, content: [] }])
+        await expect(includeAttachments(host, turn, opts, videoModel, limits)).rejects.toThrow(MEDIA_REJECTION_PREFIX)
+      }
+      await expect(admit(file)).rejects.toThrow("read denied")
+      denied = false
+      await admit(file)
+      await admit(file.replace("missing", "invalid%2Fmissing"))
+      expect(calls).toEqual(["read", "read"])
+    }))
+
+  it.each([true, false])("carries the original PNG through message lowering (small image opt-in: %p)", async small => {
+    const raw = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(small ? 32 : 300 * 1024)])
+    const opts = parseNativeMedia({ maxAttachmentBytes: 49283072, originalImages: small })!
+    const limits = attachmentLimits(opts)
+    const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) } } as unknown as PluginContext
+    const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "queue", prompt: {
+      text: "inspect", files: [{ name: "input.png", uri: "data:image/png;base64," + raw.toString("base64") }],
+    } }
+    await admitAttachments(host, prompt, opts, () => ({ wire: videoModel, limits }))
+    expect(prompt.prompt.files).toEqual([])
+    const active = event([{ role: "user", id: "m", metadata: prompt.metadata, content: [] }])
+    await includeAttachments(host, active, opts, videoModel, limits)
+    selectTurnVideos(active, videoModel, limits, true, true)
+    const lowered = restoreSelectedVideos({ prompt: active.messages, providerOptions: { cursor: JSON.parse(JSON.stringify(active.options)) } }, videoModel, opts)
+    const part = lowered.prompt[0]?.content[0]
+    expect(part).toMatchObject({ type: "file", mediaType: "image/png", filename: "input.png" })
+    expect(typeof part === "object" && part.type === "file" && part.data === raw.toString("base64")).toBe(true)
+  })
+
+  it("authorizes the desktop clip twice, forwards it once and refuses a stale file", () =>
+    withTempHostCache(async cache => {
+      const directory = realpathSync.native(cache)
+      const file = path.join(directory, "clip.mp4")
+      writeFileSync(file, mp4)
+      const actions: string[] = []
+      const host = { location: { directory },
+        permission: { assert: async ({ action }: { action: string }) => { actions.push(action) } },
+        session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) },
+      } as unknown as PluginContext
+      const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+        prompt: { text: "Attached file: `" + file + "`", files: [{ uri: pathToFileURL(file).href }] },
+        metadata: { model: { providerID: "cursor", modelID: videoModel }, attachments: [{ path: file, name: "clip.mp4" }] } }
+      const limits = attachmentLimits(config)
+      await admitAttachments(host, prompt, config, () => ({ wire: videoModel, limits }))
+      expect(prompt.delivery).toBe("queue")
+      expect(prompt.prompt.files).toEqual([])
+      const turn = () => event([{ role: "user", id: "m", metadata: prompt.metadata, content: [] }])
+      const active = turn()
+      await includeAttachments(host, active, config, videoModel, limits)
+      expect(actions).toEqual(["read", "read"])
+      scopeMediaRequest(active, config, videoModel, true)
+      selectTurnVideos(active, videoModel, limits, true, true)
+      const lowered = restoreSelectedVideos({ prompt: active.messages, providerOptions: { cursor: JSON.parse(JSON.stringify(active.options)) } }, videoModel, config)
+      const selected = nativeSelection(lowered.prompt, access)
+      expect(selected.videos).toHaveLength(1)
+      expect(Buffer.from(selected.videos[0]!.data)).toEqual(mp4)
+      writeFileSync(file, "changed")
+      await expect(includeAttachments(host, turn(), config, videoModel, limits)).rejects.toThrow("changed")
+    }))
+
+  it("rejects explicit desktop paths and data URIs before a host can drop unsupported media", async () => {
+    const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: pdfModel } }) } } as unknown as PluginContext
+    for (const ext of ["mp4", "mov", "wav", "mkv", "heic"]) {
+      const file = path.resolve("clip." + ext)
+      const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+        prompt: { text: "Attached file: `" + file + "`", files: [] },
+        metadata: { model: { providerID: "cursor", modelID: pdfModel }, attachments: [{ path: file, name: path.basename(file) }] } }
+      const limits = attachmentLimits(config)
+      const target = () => ({ wire: pdfModel, limits })
+      const prose = { ...prompt, metadata: {} }
+      await admitAttachments(host, prose, config, target)
+      expect(prose.delivery).toBe("steer")
+      const mention = { ...prompt, metadata: { ...prompt.metadata, attachments: [{ path: file, name: path.basename(file), mentions: [{}] }] } }
+      await admitAttachments(host, mention, config, target)
+      expect(mention.delivery).toBe("steer")
+      await admitAttachments(host, prompt, config, target)
+      expect(prompt.delivery).toBe("queue")
+      const turn = event([{ role: "user", id: "m", metadata: prompt.metadata, content: [{ type: "text", text: prompt.prompt.text }] }])
+      await expect(includeAttachments(host, turn, config, pdfModel, limits)).rejects.toThrow(MEDIA_REJECTION_PREFIX)
+    }
+    const audio: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+      prompt: { text: "listen", files: [{ uri: "data:audio/wav;base64,AQID" }] } }
+    await admitAttachments(host, audio, config, () => ({ wire: pdfModel, limits: attachmentLimits(config) }))
+    expect(audio.prompt.files).toEqual([])
+    expect(audio.metadata?.[USER_ATTACHMENTS]).toMatchObject({ rejection: expect.stringContaining("audio") })
+  })
+
+  it("rejects unsupported fresh media only and recovers on a later text prompt", async () => {
+    for (const mime of ["audio/mp3", "video/quicktime", "image/heic"]) {
+      const first = { role: "user", id: "a", content: [{ type: "media", media: { mediaType: mime } }] }
+      const next = { role: "user", id: "b", content: [{ type: "text", text: "continue" }] }
+      const other = event([first])
+      other.model.providerID = "another"
+      scopeMediaRequest(other, config, videoModel, true)
+      scopeMediaRequest(event([first, { role: "assistant", content: [] }, next]), config, videoModel, true)
+      scopeMediaRequest(event([first, { role: "assistant", content: [] }, { role: "tool", content: [] }]), config, videoModel, true)
+      let message = ""
+      try { scopeMediaRequest(event([first]), config, videoModel, true) } catch (error) { message = (error as Error).message }
+      expect(message).toStartWith(MEDIA_REJECTION_PREFIX)
+      const retry = event([first, next])
+      await leaveFailedMediaInHistory(retry, async () => [
+        { type: "user", id: "a" }, { type: "idle", outcome: "failed", error: { message } }, { type: "user", id: "b" },
+      ])
+      expect(retry.messages).toEqual([next])
+    }
+  })
+
+  it("merges larger attachments in source order, preserving host text and old descriptor behavior", async () => {
+    const doc = (name: string, before?: number) => ({ mime: document.mediaType, name, before, size: pdf.length, base64: pdf.toString("base64") })
+    const hostDoc = { type: "media", filename: "second.pdf", media: { mediaType: document.mediaType } }
+    const turn = event([{ role: "user", id: "m", metadata: { [USER_ATTACHMENTS]: {
+      session: "s", message: "m", wire: pdfModel, sources: [doc("first.pdf", 0), doc("third.pdf", 1), doc("legacy.pdf")],
+    } }, content: [{ type: "text", text: "inspect" }, hostDoc] }])
+    await includeAttachments({} as PluginContext, turn, config, pdfModel, attachmentLimits(config))
+    expect(turn.messages[0].content.map((p: any) => p.filename ?? p.text))
+      .toEqual(["inspect", "first.pdf", "second.pdf", "third.pdf", "legacy.pdf"])
+  })
+
+  it("uses the tightest attachment cap and counts the enclosing request separately", () => {
+    const policy = { maxAttachmentBytes: 30 << 20 }
+    expect(attachmentLimits(policy, { maxAttachmentBytes: 15_000 }, { maxAttachmentBytes: "12000" }))
+      .toEqual({ maxRequestBytes: 50_000_000, maxAttachmentBytes: 12_000, maxInlineVideoBytes: 12_000 })
+    expect(attachmentLimits(policy, { maxRequestBytes: 25 << 20 }))
+      .toEqual({ maxRequestBytes: 25 << 20, maxAttachmentBytes: 25 << 20, maxInlineVideoBytes: 15 << 20 })
+  })
+
+  it("reserves host images, PDFs and videos together without charging old messages", () => {
+    const part = (mediaType: string, data: Uint8Array) => ({
+      type: "media", media: { mediaType, source: { type: "bytes", data } },
+    })
+    const image = part("image/png", new Uint8Array(10))
+    const limits = attachmentLimits({ maxAttachmentBytes: 10 + pdf.length + mp4.length })
+    const batch = [
+      { role: "user", content: [image] },
+      { role: "assistant", content: [] },
+      { role: "user", content: [image, part(document.mediaType, pdf)] },
+      { role: "user", content: [part(video.mediaType, mp4)] },
+    ]
+    const exact = event(batch)
+    selectTurnVideos(exact, videoModel, limits, true, true)
+    expect(exact.options?.[VIDEO_OPTION]).toBeDefined()
+    const over = event(batch)
+    expect(() => selectTurnVideos(over, videoModel, { ...limits, maxAttachmentBytes: limits.maxAttachmentBytes - 1 }, true, true))
+      .toThrow("shared limit")
+    expect(over.options).toBeUndefined()
+    expect(over.messages).toBe(batch)
+  })
+
+  it("excludes a rejected attachment descriptor only for Cursor and only after local failure", async () => {
+    const meta = { session: "s", message: "a", wire: videoModel, rejection: "Attachment too large" }
+    const upload = { role: "user", id: "a", metadata: { [USER_ATTACHMENTS]: meta }, content: [] }
+    const next = { role: "user", id: "b", content: [{ type: "text", text: "continue" }] }
+    const rejected = MEDIA_REJECTION_PREFIX + meta.rejection
+    for (const [provider, reason, drop] of [
+      ["cursor", rejected, true], ["other", rejected, false], ["cursor", "network error", false],
+    ] as const) {
+      const turn = event([upload, next])
+      turn.model.providerID = provider
+      await leaveFailedMediaInHistory(turn, async () => [
+        { type: "user", id: "a" },
+        { type: "idle", outcome: "failed", error: { message: reason } },
+        { type: "user", id: "b" },
+      ])
+      expect(turn.messages).toEqual(drop ? [next] : [upload, next])
+    }
+  })
+
+  it("checks incoming files even when ordinary coding tools stay enabled", () => {
+    const clip = { role: "user", id: "a", content: [{ type: "media", media: { mediaType: "video/mp4" } }] }
+    const doc = { role: "user", id: "b", content: [{ type: "media", media: { mediaType: "application/pdf" } }] }
+    const defaults = parseNativeMedia(undefined)!
+    expect(() => scopeMediaRequest(event([clip]), defaults, pdfModel, true)).toThrow("native inline video")
+    expect(() => scopeMediaRequest(event([doc]), defaults, "text-only", true)).toThrow("Native PDF input")
+    expect(() => scopeMediaRequest(event([clip]), defaults, undefined, true)).toThrow("native inline video")
+    const allowed = event([clip, doc])
+    const tools = allowed.tools
+    scopeMediaRequest(allowed, defaults, videoModel, true)
+    expect(allowed.tools).toBe(tools)
+    // A model switch on a later question must not reject the old attachment.
+    const followup = event([clip, { role: "assistant", content: [] }, { role: "user", content: [{ type: "text", text: "next" }] }])
+    scopeMediaRequest(followup, defaults, pdfModel, true)
+    const continued = event([clip, { role: "assistant", content: [] }, { role: "tool", content: [] }])
+    scopeMediaRequest(continued, defaults, pdfModel, true)
+  })
+
+  it("never repeats a locally refused generation on a subsequent ordinary turn", async () => {
+    for (const kind of ["image", "video"]) {
+      const request = { role: "user", id: "a", metadata: { [GENERATION_OPTION]: kind }, content: [{ type: "text", text: "lake" }] }
+      const first = event([request])
+      first.tools = {}
+      let message = ""
+      try { scopeMediaRequest(first, config, videoModel, true) } catch (error) { message = (error as Error).message }
+      expect(message).toContain("cannot save")
+      const next = { role: "user", id: "b", content: [{ type: "text", text: "plain question" }] }
+      const later = event([request, next])
+      await leaveFailedMediaInHistory(later, async () => [
+        { type: "user", id: "a" }, { type: "idle", outcome: "failed", error: { message } }, { type: "user", id: "b" },
+      ])
+      scopeMediaRequest(later, config, videoModel, true)
+      expect(later.options?.[GENERATION_OPTION]).toBeUndefined()
+      expect(later.tools.shell).toBeDefined()
+      expect(later.messages).toEqual([next])
+    }
+  })
+
+  it("clears a refused Grok Build command after a provider switch without touching foreign attachments", async () => {
+    const request = { role: "user", id: "a", metadata: { [GENERATION_OPTION]: "video" }, content: [{ type: "text", text: "lake" }] }
+    const first = event([request])
+    first.model.providerID = "other"
+    let message = ""
+    try { scopeMediaRequest(first, config, undefined, true) } catch (error) { message = (error as Error).message }
+    expect(message).toContain("requires Grok Build")
+    const clip = { role: "user", id: "file", content: [{ type: "media", media: { mediaType: "video/mp4" } }] }
+    const next = { role: "user", id: "b", content: [{ type: "text", text: "plain question" }] }
+    const later = event([request, clip, next])
+    later.model.providerID = "other"
+    await leaveFailedMediaInHistory(later, async () => [
+      { type: "user", id: "a" }, { type: "user", id: "file" }, { type: "idle", outcome: "failed", error: { message } },
+      { type: "user", id: "b" },
+    ])
+    scopeMediaRequest(later, config, undefined, true)
+    expect(later.messages).toEqual([clip, next])
+    expect(later.tools.shell).toBeDefined()
+  })
+
   it("isolates rejected media from a later user turn but preserves pending attachments and a retry", async () => {
     const clip = { role: "user", id: "a", content: [{ type: "media", media: { mediaType: "video/mp4" } }] }
     const next = { role: "user", id: "b", content: [{ type: "text", text: "a new question" }] }
@@ -229,7 +502,9 @@ describe("request-local native media", () => {
     expect(actual.messages).toEqual([next])
     const transient = { type: "idle", outcome: "failed", error: { type: "provider.unknown",
       message: "Cursor API error (code=invalid_argument): Unable to reach the model provider" } }
-    for (const failure of [transient, { type: "idle", outcome: "failed" }]) {
+    const remote = { type: "idle", outcome: "failed", error: { type: "provider.unknown",
+      message: "Service unavailable during native generation, retry later" } }
+    for (const failure of [transient, remote, { type: "idle", outcome: "failed" }]) {
       const kept = event([clip, next])
       await leaveFailedMediaInHistory(kept, async () => [records[0], failure, records[2]])
       expect(kept.messages).toEqual([clip, next])
@@ -341,6 +616,12 @@ describe("request-local native media", () => {
     const tools = Object.entries(next.tools).map(([name, def]) => ({ name, description: def.description }))
     expect(modelToolAliases(tools).advertisedTools.map(t => t.name)).toEqual(["read", "shell", "other"])
     expect(videoTask({ subagent_type: "watchVideo" }, undefined)).toBe(true)
+    for (const type of ["watch_video", "media_review"]) {
+      const task = parseDisplayToolCall("video", { task_tool_call: {
+        args: { description: "watch", prompt: "inspect", subagent_type: { [type]: {} } },
+      } })
+      expect(task?.bridgeable).toBe(false)
+    }
     expect(videoTask({}, { task_tool_call: { args: { subagent_type: { media_review: {} } } } })).toBe(true)
     expect(videoTask({ subagent_type: "general" }, undefined)).toBe(false)
   })

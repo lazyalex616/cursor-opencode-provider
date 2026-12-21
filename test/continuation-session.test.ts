@@ -9,7 +9,9 @@ import { getOrBuildRequestContext } from "../src/context/frozen.js"
 import { CursorRunInterruptedError, recordFrameArrivalForTests } from "../src/transport/connect.js"
 import { AttemptReplaySafety } from "../src/replay-safety.js"
 import { CREATE_PLAN_RESULT_FIELD } from "../src/protocol/create-plan.js"
-import { decodeMessage } from "../src/protocol/messages.js"
+import { decodeMessage, decodeMessageSparse } from "../src/protocol/messages.js"
+import { nativeShellNumber } from "../src/shell-native.js"
+import { captureChildLaunch } from "../src/opencode2/tool-results.js"
 import { buildMcpStateResult, editReadIdentity } from "../src/protocol/tools.js"
 import { getActiveCursorMode, setActiveCursorMode } from "../src/protocol/switch-mode.js"
 import { runHistoryImages } from "../src/protocol/sent-history-images.js"
@@ -998,6 +1000,76 @@ describe("deliverContinuationResults", () => {
     expect(exit.shell_stream.exit).toMatchObject({ code: 0, aborted: true, abort_reason: 2 })
     expect(JSON.stringify(writes.map((frame) => decodeMessage("AgentClientMessage", frame))))
       .not.toContain("shell_metadata")
+  })
+
+  it("tracks the child id only after delivering the native background task result", async () => {
+    const live = fakeSession("owner")
+    const writes: Uint8Array[] = []
+    live.stream.write = frame => { writes.push(frame) }
+    live.openCodeSessionId = "parent"
+    live.readChildTask = async () => ({ state: "running" })
+    sessionManager.registerPending(12, live, "subagent_result", "subagent", false, {})
+    const receipt = { metadata: { sessionID: "ses_owned", status: "running" },
+      output: { status: "running", sessionID: "ses_owned", output: "The subagent is working in the background" } }
+    expect(captureChildLaunch("unrelated", "cursor_owner_12", receipt)).toBe(false)
+    expect(captureChildLaunch("parent", "cursor_owner_13", receipt)).toBe(false)
+    expect(captureChildLaunch("parent", "cursor_owner_12", { ...receipt, metadata: { sessionID: "ses_fake" } })).toBe(false)
+    expect(captureChildLaunch("parent", "cursor_owner_12", receipt)).toBe(true)
+    expect(live.childTaskIds).toBeUndefined()
+    await deliverContinuationResults(live, [{
+      toolCallId: "cursor_owner_12", sessionId: live.sessionId, execId: 12, toolName: "subagent",
+      output: 'The subagent is working in the background (sessionID: ses_owned). You will receive a <background-result kind="subagent"> message when it goes idle.',
+    }])
+    expect([...(live.childTaskIds ?? [])]).toEqual(["ses_owned"])
+    const frame = decodeMessageSparse<any>("AgentClientMessage", writes[0]!)
+    expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 2 })
+  })
+
+  it("never treats printed task ids as permission to inspect a child", async () => {
+    const live = fakeSession("untrusted")
+    live.openCodeSessionId = "parent"
+    live.readChildTask = async () => ({ state: "running" })
+    sessionManager.registerPending(13, live, "mcp_result", "subagent", false, {})
+    await deliverContinuationResults(live, [{
+      toolCallId: "cursor_untrusted_13", sessionId: live.sessionId, execId: 13, toolName: "subagent",
+      output: '<task id="ses_fake" state="running"></task>',
+    }])
+    expect(live.childTaskIds).toBeUndefined()
+  })
+
+  it("delivers the Windows cancel handoff warning with its own job, outside stdout", async () => {
+    const writes: Uint8Array[] = []
+    const live = fakeSession("win-cancel")
+    live.stream.write = frame => { writes.push(frame) }
+    const toolCallId = "cursor_win-cancel_13"
+    const fields = { native_opencode2: true, shell_stream: true, command: "example", timeout_ms: 2_000, timeout_behavior: 1 }
+    const shellID = "sh_019aa"
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+    try {
+      registerCursorShellCall(toolCallId, fields)
+      captureCursorShellResult(toolCallId, [
+        `Command moved to the background (shell ID: ${shellID}).`,
+        "The command did not finish within its timeout of 2 seconds and was moved to the background.",
+      ].join("\n"), { status: "running", exit: null, shellID, pid: 777 })
+    } finally {
+      Object.defineProperty(process, "platform", platform)
+    }
+    sessionManager.registerPending(13, live, "shell_stream", "shell", false, fields)
+    await deliverContinuationResults(live, [{
+      toolCallId, sessionId: live.sessionId, execId: 13, toolName: "shell", output: "partial",
+    }])
+    const frames = writes.map(bytes => decodeMessageSparse<any>("AgentClientMessage", bytes))
+    const events = frames.slice(0, -1).map(frame => frame.exec_client_message.shell_stream)
+    expect(events.map(event => Object.keys(event)[0])).toEqual(["start", "stdout", "backgrounded", "hook_context"])
+    expect(events[1].stdout.data).toBe("partial")
+    expect(events[2].backgrounded.shell_id).toBe(nativeShellNumber(shellID))
+    const notes = events[3].hook_context.hook_additional_contexts
+    expect(notes).toHaveLength(1)
+    expect(notes[0].hook_event_name).toBe("postToolUse")
+    expect(notes[0].content).toContain(`Shell ${events[2].backgrounded.shell_id} (OpenCode ${shellID})`)
+    expect(notes[0].content).toContain("check its result before retrying")
+    expect(frames.at(-1).exec_client_control_message.stream_close.id).toBe(13)
   })
 
   it("returns an OpenCode 2 cancel timeout-background notice as Cursor's typed aborted shell exit", async () => {

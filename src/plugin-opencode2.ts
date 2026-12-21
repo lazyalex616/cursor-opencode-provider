@@ -43,8 +43,10 @@ import {
   sanitizeRegisteredCursorShellOutput,
 } from "./shell-timeout.js"
 import { applyCursorProviderInventory, CURSOR_INTEGRATION_ID, shortVariantAliases } from "./opencode2/catalog.js"
+import { attachmentLimits } from "./attachment-limits.js"
 import { GENERATION_OPTION, nativeAccess, parseNativeMedia } from "./native-media.js"
 import { selectTurnVideos } from "./opencode2/native-video.js"
+import { admitAttachments, includeAttachments, registerAttachedPdfRead } from "./opencode2/attachment-input.js"
 import { pdfReadDefinition, pdfReaderInstalled } from "./native-pdf.js"
 import { leaveFailedMediaInHistory, registerMediaCommands, scopeMediaRequest } from "./opencode2/media-commands.js"
 import {
@@ -63,7 +65,7 @@ import { clearSessionTodos } from "./todo-store.js"
 import { markCompactionSession } from "./compaction-marker.js"
 import { compactionFailure, type CompactionFailure } from "./compaction-run.js"
 import { compactionModelSettings, hookPrompt, isBackgroundCompaction, modelRequestSettings, summarizeThroughModel } from "./opencode2/compaction-hook.js"
-import { awaitHostHistoryRewrite, noteHostHistoryRewrite } from "./host-history-rewrite.js"
+import { awaitHostHistoryRewrite, noteHostHistoryRewrite, settleHostHistoryRewrites } from "./host-history-rewrite.js"
 import { getSessionDirectory, markSessionDirectory } from "./session-directory.js"
 import { rememberHostSkillFiles } from "./context/skills.js"
 import { errorMessage, trace } from "./debug.js"
@@ -82,7 +84,7 @@ import {
   clearActiveCursorMode,
 } from "./protocol/switch-mode.js"
 import { isHostPlanAgent, type HostPrimaryAgent } from "./protocol/cursor-mode.js"
-import { nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, type ToolRefusal } from "./opencode2/tool-results.js"
+import { captureChildLaunch, childTaskReader, nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, type ToolRefusal } from "./opencode2/tool-results.js"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { CreateCursorOptions } from "./index.js"
 import type {
@@ -219,6 +221,10 @@ const plugin: Plugin2 = {
     const mediaCommands = ctx.options?.mediaCommands !== false
     const nativeMedia = mediaOptions && { ...mediaOptions, pdfPages: mediaOptions.pdfPages && pdfReaderInstalled() }
     let wireModels: ReadonlyMap<string, string> = new Map()
+    const attachmentTarget = (id: string) => {
+      const wire = wireModels.get(id)
+      if (wire) return { wire, limits: attachmentLimits(nativeMedia, models.find(model => model.id === wire)) }
+    }
     const prepareNativeMedia = (event: SessionContext, primary: boolean) => {
       if (!nativeMedia || !event.model || !Array.isArray(event.messages)) return
       if (isCursorImagePathTool(CURSOR_IMAGE_PATH_TOOL, event.tools?.[CURSOR_IMAGE_PATH_TOOL]?.description)
@@ -230,14 +236,14 @@ const plugin: Plugin2 = {
         delete event.tools[CURSOR_IMAGE_PATH_TOOL]
       }
       if (event.agent === "compaction") return
-      const wireId = wireModels.get(event.model.id)
-      scopeMediaRequest(event, nativeMedia, wireId, primary && mediaCommands)
-      if (event.model.providerID !== CURSOR_PROVIDER_ID || !wireId) return
-      const access = nativeAccess(nativeMedia, wireId)
+      const target = attachmentTarget(event.model.id)
+      scopeMediaRequest(event, nativeMedia, target?.wire, primary && mediaCommands)
+      if (event.model.providerID !== CURSOR_PROVIDER_ID || !target) return
+      const access = nativeAccess(nativeMedia, target.wire)
       if (access.pdfPages && event.tools?.read) {
         event.tools = { ...event.tools, read: pdfReadDefinition(event.tools.read) }
       }
-      if (access.video) selectTurnVideos(event, wireId)
+      selectTurnVideos(event, target.wire, target.limits, access.video, access.pdf)
     }
     // CreatePlan writes where OpenCode 2.0's Plan agent keeps plan files.
     // OpenCode 2.0 sets a plugin up once per location instance and again on a
@@ -457,6 +463,7 @@ const plugin: Plugin2 = {
       cacheDir,
       ...hostOptions,
       nativeMedia: providerID === CURSOR_PROVIDER_ID ? nativeMedia : undefined,
+      readChildTask: providerID === CURSOR_PROVIDER_ID ? childTaskReader(ctx.session) : undefined,
       // Resolve the current login for every Run, including during compaction.
       getAccessToken: (request) => requireCursorAccessToken(ctx.integration, request),
       defaultDialect: OPENCODE_2_TOOL_DIALECT,
@@ -510,6 +517,7 @@ const plugin: Plugin2 = {
         // them as direct catalog tools (`codemode: false` + output schema) if
         // the host does not already own those names. When off, register none.
         registerTodoTools(draft, ctx)
+        if (nativeMedia) registerAttachedPdfRead(draft, ctx, nativeMedia, attachmentTarget)
         registerCursorImageSaveTool(draft, ctx)
         if (nativeMedia?.imagePaths) registerCursorImagePathTool(draft, ctx)
         if (nativeMedia?.pdfModels?.length || nativeMedia?.generatedVideo) registerCursorArtifactSaveTool(draft, ctx)
@@ -542,6 +550,11 @@ const plugin: Plugin2 = {
           const refusal = nativeToolRefusal(event.error)
           if (refusal) rememberRefusal(executionID, refusal)
         } else refusals.delete(executionID)
+        if (event.tool === "subagent" && event.status === "completed") {
+          if (captureChildLaunch(event.sessionID, executionID, event.result)) {
+            trace("opencode2 subagent: matched structured background task receipt")
+          }
+        }
         if (!isShellTool(event.tool)) return
         try {
           if (event.status !== "completed") {
@@ -690,11 +703,18 @@ const plugin: Plugin2 = {
     }
 
     let refreshModelsOnContext: (() => void) | undefined
+    if (nativeMedia) {
+      await track(ctx.session.hook("prompt", event => admitAttachments(ctx, event, nativeMedia, attachmentTarget)))
+    }
     await track(
       ctx.session.hook("context", async (event) => {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
         if (nativeMedia && event.model && Array.isArray(event.messages)) await leaveFailedMediaInHistory(event, ctx.session.context)
+        if (nativeMedia && event.model?.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
+          const target = attachmentTarget(event.model.id)
+          if (target) await includeAttachments(ctx, event, nativeMedia, target.wire, target.limits)
+        }
         prepareNativeMedia(event, true)
         if (!prepareCursorRequest(event, event.agent === "compaction")) return
         event.options ??= {}
@@ -874,7 +894,13 @@ const plugin: Plugin2 = {
         // not back off discovery for the new credential.
         if (!disposed && credentialGeneration === attemptGeneration) noteRefreshFailure()
         throw error
-      }).finally(() => { ensureInflight = undefined })
+      }).finally(() => {
+        ensureInflight = undefined
+        // A login event joins the in-flight attempt. If its deadline wins,
+        // the loop never observes the new credential and a seeded picker has
+        // no retry timer. Give that login its own full deadline exactly once.
+        if (!disposed && credentialGeneration !== attemptGeneration) refreshModels()
+      })
       return ensureInflight
     }
     const refreshModels = () => {
@@ -945,9 +971,10 @@ const plugin: Plugin2 = {
     return async () => {
       disposed = true
       clearInterval(retry)
+      // The compaction receipt can arrive on the event subscription one tick later.
+      await saveOpenTurnsForShutdown()
       unsubscribe?.()
       releasePermissionCalls()
-      await saveOpenTurnsForShutdown()
       disposeHostAgentModeSwitch?.()
       disposeNativePlansDir()
       trace(`opencode2 plugin: cleanup directory=${workspaceRoot}`)
@@ -982,7 +1009,8 @@ async function saveOpenTurnsForShutdown(): Promise<void> {
     timer.unref?.()
   })
   try {
-    await Promise.race([notifyHostInterrupt(undefined, "shutdown"), timedOut])
+    const receipts = new Promise<void>((resolve) => setImmediate(resolve)).then(settleHostHistoryRewrites)
+    await Promise.race([Promise.all([notifyHostInterrupt(undefined, "shutdown"), receipts]), timedOut])
   } finally {
     clearTimeout(timer)
   }

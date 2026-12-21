@@ -73,11 +73,11 @@
  * - Every payload line is prefixed with `+`, `-`, or a space, and the parser
  *   only breaks on *unprefixed* `***` / `@@`. Content lines that themselves
  *   begin with `***` or `@@` therefore survive a round trip unharmed.
- * - `Add File` content is rejoined with `\n`; the tool appends a final newline
- *   only when nonempty content lacks one. Keep the trailing empty payload line
- *   so blank lines survive. Nonempty unterminated content cannot round-trip.
- * - OpenCode 2's `patch` parser strips a trailing `\r` from every payload
- *   line, unlike 1.x `apply_patch`. Refuse that lossy encoding on `patch`.
+ * - OpenCode 2.6.6 writes one LF per Add File line, and restores exactly
+ *   one LF after updating a file. The final empty split is a terminator.
+ * - Its parser consumes one CR at a patch line boundary. An additional CR
+ *   belongs to the file. See packages/util/src/patch.ts (parse, parseAdd,
+ *   derive) and packages/core/test/patch.test.ts at v2.6.6.
  * - Update chunks match **whole lines** via `seekSequence`, unlike OpenCode
  *   `edit`, which is substring-based. Substring edits must be expanded to line
  *   boundaries before they can be expressed as a patch — see `planSubstringEdit`.
@@ -118,11 +118,12 @@ export type UpdateChunk = {
  */
 export function buildAddFilePatch(filePath: string, content: string, tool: HostPatchTool = APPLY_PATCH_TOOL): string {
   assertPatchPath(filePath)
-  assertPatchText(content, tool)
+  if (tool === PATCH_TOOL) assertUniformEndings(content)
   if (content.startsWith("\uFEFF\uFEFF")) throw new Error("the patch tool cannot preserve repeated leading byte-order marks")
   if (content && !content.endsWith("\n")) throw new Error("the patch tool cannot preserve content without a final newline")
   const lines = content.split("\n")
-  return [BEGIN, `*** Add File: ${filePath}`, ...lines.map((line) => `+${line}`), END].join("\n")
+  if (tool === PATCH_TOOL) lines.pop()
+  return [BEGIN, `*** Add File: ${filePath}`, ...lines.map(line => "+" + encodePatchLine(line, tool)), END].join("\n")
 }
 
 /** Targeted replacement as `*** Update File:` with one `@@` chunk per change. */
@@ -134,8 +135,7 @@ export function buildUpdateFilePatch(filePath: string, chunks: UpdateChunk[], to
     for (const [prefix, lines] of [["-", chunk.oldLines], ["+", chunk.newLines]] as const) {
       for (const line of lines) {
         if (line.includes("\n")) throw new Error("a patch payload line contains a newline")
-        assertPatchText(line, tool)
-        body.push(`${prefix}${line}`)
+        body.push(prefix + encodePatchLine(line, tool))
       }
     }
   }
@@ -148,10 +148,16 @@ function assertPatchPath(filePath: string): void {
   }
 }
 
-function assertPatchText(text: string, tool: HostPatchTool): void {
-  if (tool === PATCH_TOOL && /\r(?:\n|$)/.test(text)) {
-    throw new Error("the patch tool strips carriage returns from line endings; this content cannot be preserved")
-  }
+export function assertUniformEndings(text: string): void {
+  if (/\r(?!\n)/.test(text)) throw new Error("a bare carriage return cannot be preserved in a patch")
+  if (text.includes("\r\n") && /(?<!\r)\n/.test(text)) throw new Error("cannot safely patch mixed line endings")
+}
+
+/** Preserve the CR in a CRLF file when the host strips one delimiter CR. */
+function encodePatchLine(line: string, tool: HostPatchTool): string {
+  if (tool !== PATCH_TOOL) return line
+  if (/\r(?!$)/.test(line)) throw new Error("a bare carriage return cannot be preserved in a patch")
+  return line.endsWith("\r") ? line + "\r" : line
 }
 
 export type SubstringEditPlan =
@@ -170,6 +176,7 @@ export function planSubstringEdit(
   oldString: string,
   newString: string,
   replaceAll = false,
+  tool: HostPatchTool = APPLY_PATCH_TOOL,
 ): SubstringEditPlan {
   if (oldString === "") return { ok: false, reason: "the text to replace is empty" }
 
@@ -213,12 +220,21 @@ export function planSubstringEdit(
     // The host removes one final source terminator before matching. Interior
     // empty lines are real context; stripping them deletes blank lines.
     if (end === source.length && oldLines.at(-1) === "") oldLines.pop()
-    chunks.push({ oldLines, newLines: (before + newString + after).split("\n") })
+    const newLines = (before + newString + after).split("\n")
+    if (tool === PATCH_TOOL) {
+      // derive removes the BOM before matching and restores it on write.
+      if (start === 0 && source.startsWith("\uFEFF")) {
+        if (oldLines.length) oldLines[0] = oldLines[0]!.slice(1)
+        if (newLines[0]?.startsWith("\uFEFF")) newLines[0] = newLines[0].slice(1)
+      }
+      if (end === source.length && newLines.at(-1) === "") newLines.pop()
+    }
+    chunks.push({ oldLines, newLines })
   }
   // The host also removes one terminator before applying updates, then adds it
   // back only when the last line is nonempty. Restore an untouched blank tail
   // explicitly; an EOF replacement already carries its complete terminator.
-  if (previousEnd < source.length && (target === "\n" || target.endsWith("\n\n"))) {
+  if (tool !== PATCH_TOOL && previousEnd < source.length && (target === "\n" || target.endsWith("\n\n"))) {
     chunks.push({ oldLines: [], newLines: [""] })
   }
   return { ok: true, chunks }

@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
+import { parseEarlyRowToolCallId } from "../early-tool-rows.js"
+import { hostTailNote } from "./host-notes.js"
 import { rememberBounded } from "../values.js"
 
 // A sticky Cursor conversation only knows what Cursor itself produced. When the
@@ -18,6 +21,17 @@ export const MAX_PROVENANCE_SESSIONS = 256
 const MAX_TOOL_CALL_IDS = 64
 const MAX_TEXT_CHARS = 4 * 1024
 
+type Prompt = LanguageModelV3CallOptions["prompt"]
+const HOST_SUMMARY_OPEN = "<conversation-checkpoint>\n"
+
+/** Only counts and a digest survive the turn, never the user's request text. */
+export type StepRequest = {
+  users: number
+  digest: string
+  repeats: number
+  summarized?: true
+}
+
 type EmittedStep = {
   /** A text-only final step can follow a separate assistant tool step. */
   precedingToolIds?: string[]
@@ -36,10 +50,11 @@ type EmittedStep = {
   settledToolNotice?: string
   /** A history import seeded this step with its tool results: no Run waits for them. */
   imported?: true
+  request?: StepRequest
 }
 
 /** The latest assistant step a history import seeded. */
-export type ImportedStep = { text: string; toolCallIds: readonly string[] }
+export type ImportedStep = { text: string; toolCallIds: readonly string[]; request?: StepRequest }
 
 /** The latest non-empty step, as fields of the record itself. */
 export type TurnProvenance = EmittedStep & {
@@ -61,6 +76,8 @@ export type TurnProvenance = EmittedStep & {
    * holds them yet. When that turn's Run is gone, only host history has them.
    */
   unsavedResults?: true
+  /** Also recorded if the host stopped this step before it emitted anything. */
+  begunRequest?: StepRequest
 }
 
 export type ForeignHistoryReason = "foreign-assistant"
@@ -76,6 +93,32 @@ function normalizeText(text: string): string {
   return text.replace(/\s+/g, "")
 }
 
+export function isHostSummary(message: Prompt[number]): boolean {
+  return message.role === "user" && Array.isArray(message.content)
+    && message.content.some(part => part.type === "text" && part.text.startsWith(HOST_SUMMARY_OPEN))
+}
+
+function requestText(message: Prompt[number]): string | undefined {
+  if (message.role !== "user" || !Array.isArray(message.content) || hostTailNote(message) || isHostSummary(message)) return
+  return normalizeText(message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"))
+}
+
+/** Count repeats backwards so a large prompt never needs a second full copy. */
+export function stepRequest(prompt: Prompt, end = prompt.length): StepRequest | undefined {
+  let latest: string | undefined
+  let users = 0
+  let repeats = 0
+  for (let i = end - 1; i >= 0; i--) {
+    const text = requestText(prompt[i]!)
+    if (text === undefined) continue
+    users++
+    latest ??= text
+    if (text === latest) repeats++
+  }
+  if (latest === undefined) return
+  return { users, repeats, digest: createHash("sha256").update(latest).digest("hex").slice(0, 16) }
+}
+
 function touch(sessionKey: string, entry: Entry): Entry {
   rememberBounded(provenanceBySession, sessionKey, entry, MAX_PROVENANCE_SESSIONS)
   return entry
@@ -84,7 +127,10 @@ function touch(sessionKey: string, entry: Entry): Entry {
 function entryFor(sessionKey: string, conversationId: string): Entry {
   const existing = provenanceBySession.get(sessionKey)
   if (existing && existing.conversationId === conversationId) return touch(sessionKey, existing)
+  // A recovery Run can change conversations during a single host step.
+  const begunRequest = existing?.begunRequest
   return touch(sessionKey, { conversationId, toolCallIds: [], text: "", textWithReasoning: "", stepPending: false,
+    ...(begunRequest ? { begunRequest, request: begunRequest } : {}),
     ...withdrawals(existing) })
 }
 
@@ -132,6 +178,7 @@ function copyStep(step: EmittedStep): EmittedStep {
     textWithReasoning: step.textWithReasoning,
     ...(step.settledToolNotice ? { settledToolNotice: step.settledToolNotice } : {}),
     ...(step.imported ? { imported: true } : {}),
+    ...(step.request ? { request: step.request } : {}),
   }
 }
 
@@ -147,6 +194,7 @@ function contentEntry(sessionKey: string, conversationId: string): Entry {
     entry.textWithReasoning = ""
     delete entry.settledToolNotice
     delete entry.imported
+    entry.request = entry.begunRequest
   }
   return entry
 }
@@ -156,8 +204,22 @@ function contentEntry(sessionKey: string, conversationId: string): Entry {
  * recorded until this one emits content, because hosts drop empty assistant
  * turns from history.
  */
-export function beginEmittedStep(sessionKey: string, conversationId: string): void {
-  entryFor(sessionKey, conversationId).stepPending = true
+export function beginEmittedStep(sessionKey: string, conversationId: string, prompt?: Prompt): void {
+  const entry = entryFor(sessionKey, conversationId)
+  entry.stepPending = true
+  entry.begunRequest = prompt && stepRequest(prompt)
+}
+
+export function beganWithRequest(sessionKey: string, prompt: Prompt, end: number): boolean {
+  const begun = provenanceBySession.get(sessionKey)?.begunRequest
+  const request = begun && stepRequest(prompt, end)
+  return !!request && request.digest === begun.digest && request.users === begun.users && request.repeats === begun.repeats
+}
+
+/** OpenCode 2 replaces all previous turns with a user-shaped summary. */
+export function noteHistorySummarized(sessionKey: string, conversationId: string): void {
+  const entry = entryFor(sessionKey, conversationId)
+  entry.request = { users: 0, digest: "", repeats: 0, ...entry.request, summarized: true }
 }
 
 /** Record one stream part this provider handed to the host. */
@@ -209,6 +271,8 @@ export function trackTurnProvenance(sessionKey: string, conversationId: string, 
     entry.textWithReasoning = entry.text
     entry.toolCallIds = imported.toolCallIds.slice(0, MAX_TOOL_CALL_IDS)
     entry.imported = true
+    entry.request = imported.request
+    delete entry.precedingToolIds
   }
 }
 
@@ -246,6 +310,7 @@ export function getTurnProvenance(sessionKey: string): TurnProvenance | undefine
     ...(entry.unfinished && entry.previous ? { previous: copyStep(entry.previous) } : {}),
     ...(entry.checkpointIncomplete ? { checkpointIncomplete: true } : {}),
     ...(entry.unsavedResults ? { unsavedResults: true } : {}),
+    ...(entry.begunRequest ? { begunRequest: entry.begunRequest } : {}),
   }
 }
 
@@ -258,6 +323,7 @@ export function restoreTurnProvenance(sessionKey: string, value: TurnProvenance)
     ...(value.unfinished && value.previous ? { previous: copyStep(value.previous) } : {}),
     ...(value.checkpointIncomplete ? { checkpointIncomplete: true } : {}),
     ...(value.unsavedResults ? { unsavedResults: true } : {}),
+    ...(value.begunRequest ? { begunRequest: value.begunRequest } : {}),
     stepPending: false,
   })
 }
@@ -274,8 +340,17 @@ export function serializeTurnProvenance(value: TurnProvenance): string {
   return JSON.stringify(value)
 }
 
+function parseRequest(value?: StepRequest): StepRequest | undefined {
+  if (!value || !Number.isSafeInteger(value.users) || !Number.isSafeInteger(value.repeats)
+    || value.repeats < 0 || value.users < value.repeats || typeof value.digest !== "string"
+    || !/^[0-9a-f]{16}$/.test(value.digest) && !(value.summarized && !value.digest && value.users === 0)) return
+  return { users: value.users, repeats: value.repeats, digest: value.digest, ...(value.summarized === true ? { summarized: true } : {}) }
+}
+
 function parseStep(value: Partial<EmittedStep>): EmittedStep {
+  const request = parseRequest(value.request)
   return {
+    ...(request ? { request } : {}),
     ...(Array.isArray(value.precedingToolIds) ? {
       precedingToolIds: value.precedingToolIds.filter((id): id is string => typeof id === "string").slice(0, MAX_TOOL_CALL_IDS),
     } : {}),
@@ -298,6 +373,7 @@ export function parseTurnProvenance(raw: string): TurnProvenance | undefined {
     const value = JSON.parse(raw) as Partial<TurnProvenance>
     if (typeof value.conversationId !== "string" || !value.conversationId) return undefined
     const unfinished = value.unfinished === true
+    const begunRequest = parseRequest(value.begunRequest)
     const previous = unfinished && value.previous && typeof value.previous === "object"
       ? parseStep(value.previous)
       : undefined
@@ -305,6 +381,7 @@ export function parseTurnProvenance(raw: string): TurnProvenance | undefined {
       conversationId: value.conversationId,
       ...withdrawals(value),
       ...parseStep(value),
+      ...(begunRequest ? { begunRequest } : {}),
       ...(unfinished ? { unfinished } : {}),
       ...(previous ? { previous } : {}),
       ...(value.checkpointIncomplete === true ? { checkpointIncomplete: true } : {}),
@@ -340,6 +417,7 @@ export function detectForeignHistory(input: {
     }
   }
   if (!lastAssistant || !Array.isArray(lastAssistant.content)) return undefined
+  const assistantIndex = previous + 1
 
   const toolCallIds: string[] = []
   let text = ""
@@ -359,9 +437,29 @@ export function detectForeignHistory(input: {
   const prior = input.prompt[previous]
   const preceding = prior?.role === "assistant" && Array.isArray(prior.content)
     ? prior.content.flatMap(part => part.type === "tool-call" ? [part.toolCallId] : []) : []
+  const answeredElsewhere = (step: EmittedStep): boolean => {
+    if (!step.imported) {
+      for (let i = previous; i >= 0; i--) {
+        const message = input.prompt[i]!
+        if (message.role === "user" && !hostTailNote(message)) break
+        if (message.role === "assistant" && Array.isArray(message.content) && message.content.some(part =>
+          part.type === "tool-call" && typeof part.toolCallId === "string"
+          && !part.toolCallId.startsWith("cursor_") && !parseEarlyRowToolCallId(part.toolCallId)
+          && !step.precedingToolIds?.includes(part.toolCallId))) return true
+      }
+    }
+    const answered = step.request
+    if (!answered) return false
+    if (answered.summarized && input.prompt.slice(0, assistantIndex).some(isHostSummary)) return true
+    const request = stepRequest(input.prompt, assistantIndex)
+    if (!request) return false
+    // The host can remove reminders or insert notes while redisplaying a turn.
+    return request.digest === answered.digest ? request.repeats > answered.repeats : request.users > answered.users
+  }
   const matchesStep = (step: EmittedStep) => {
     if (step.precedingToolIds && preceding.some(id => !step.precedingToolIds!.includes(id))) return false
-    return (toolCallIds.length === 0 && step.settledToolNotice === textWithReasoning) || sameStep(step, host)
+    if (toolCallIds.length) return sameStep(step, host)
+    return step.settledToolNotice === textWithReasoning || (sameStep(step, host) && !answeredElsewhere(step))
   }
   // Compare against the latest step only: a foreign "Done." must not match an
   // older Cursor turn that happened to contain the same words.
@@ -372,7 +470,7 @@ export function detectForeignHistory(input: {
     // which can miss the last parts this provider emitted.
     if (entry.previous && matchesStep(entry.previous)) return undefined
     // A tool call this provider did not emit makes the turn someone else's.
-    if (host.toolCallIds.length === 0) {
+    if (host.toolCallIds.length === 0 && !answeredElsewhere(entry)) {
       if (host.text && entry.text.startsWith(host.text)) return undefined
       if (host.textWithReasoning && entry.textWithReasoning.startsWith(host.textWithReasoning)) return undefined
     }

@@ -1,4 +1,5 @@
 import { describe, expect, it, afterEach } from "bun:test"
+import { childTaskReader } from "../src/opencode2/tool-results.js"
 import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import fs from "node:fs"
 import path from "node:path"
@@ -193,6 +194,48 @@ function fakeSession(
 describe("held Run discovery and execution", () => {
   useTempHostCache()
   afterEach(() => { sessionManager.dispose(); resetTurnStateForTests() })
+
+  it.each(["complete", "busy", "unknown", "foreign", "failed", "resumed", "denied", "interrupted"])(
+    "answers native SubagentAwait #37 only for a verified child (%s)", async mode => {
+      const writes: Uint8Array[] = []
+      // CLI SubagentAwaitArgs field 1 (string), field 2 (uint32, immediate poll).
+      const live = fakeSession([rawExecPayload(57, 37, Uint8Array.of(10, 3, 115, 101, 115, 16, 0)), turnEndedPayload()], writes)
+      live.openCodeSessionId = "parent"
+      if (mode !== "unknown") live.childTaskIds = new Set(["ses"])
+      live.allowTools = mode !== "denied"
+      let reads = 0
+      let gets = 0
+      live.readChildTask = childTaskReader({
+        async get({ sessionID }) {
+          gets++
+          expect(sessionID).toBe("ses")
+          if (mode === "interrupted") throw new Error("private host error")
+          return { id: sessionID, parentID: mode === "foreign" ? "other" : "parent", location: { directory: "." },
+            outcome: mode === "failed" ? "failed" : "succeeded",
+            time: { busy: mode === "busy" || (mode === "resumed" && gets > 1) ? 3 : 1, idle: 2 } }
+        },
+        async context() {
+          reads++
+          return [
+            { type: "user" },
+            { type: "assistant", content: [{ type: "tool", output: "private tool result" }] },
+            { type: "assistant", finish: "stop", content: [{ type: "reasoning", text: "private thought" },
+              { type: "text", text: "ready" }] },
+          ]
+        },
+      })
+      await pump(live, undefined, { textId: "t", reasoningId: "r" })
+      const frames = writes.map(bytes => decodeMessage<any>("AgentClientMessage", bytes))
+      const reply = frames.find(f => f.exec_client_message?.id === 57)?.exec_client_message?.subagent_await_result
+      expect(JSON.stringify(frames)).not.toContain("private")
+      expect(reads).toBe(mode === "complete" || mode === "resumed" ? 1 : 0)
+      if (mode === "complete") expect(reply.complete).toMatchObject({ agent_id: "ses", final_message: "ready", tool_call_count: 1 })
+      else if (mode === "unknown" || mode === "foreign") expect(reply.not_found.agent_id).toBe("ses")
+      else if (mode === "busy" || mode === "resumed") expect(reply.still_running.agent_id).toBe("ses")
+      else expect(reply.error.error).toContain("Do not launch")
+      if (mode === "unknown" || mode === "denied") expect(gets).toBe(0)
+      expect(frames.some(f => f.exec_client_control_message?.stream_close?.id === 57)).toBe(true)
+    })
   const tool = (name: string, description = name, required: string[] = []): LanguageModelV3FunctionTool => ({
     type: "function", name, description, inputSchema: { type: "object", required,
       properties: { detail: { type: "string", description: "Unique argument instructions" } } },
@@ -786,8 +829,6 @@ describe("display-only ToolCall pump bridge", () => {
     const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-opencode-edit-external-"))
     const external = path.join(externalRoot, "external.ts")
     const target = path.join(root, "linked.ts")
-    fs.writeFileSync(external, "export const external = true\n")
-    fs.symlinkSync(external, target)
 
     const session = fakeSession(
       [
@@ -811,6 +852,8 @@ describe("display-only ToolCall pump bridge", () => {
     session.requestContext.env = { workspace_paths: [root] }
 
     try {
+      fs.writeFileSync(external, "export const external = true\n")
+      fs.symlinkSync(external, target)
       await pump(session, {
         enqueue(part: unknown) { parts.push(part) },
         error(error: Error) { throw error },

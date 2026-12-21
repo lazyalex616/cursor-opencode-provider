@@ -121,7 +121,7 @@ for (const [host, tools] of [
 
     it("accepts directory symlinks and omits broken symlinks", async () => {
       const link = path.join(root, "linked")
-      symlinkSync(folder, link, "dir")
+      symlinkSync(folder, link, process.platform === "win32" ? "junction" : "dir")
       process.env.CURSOR_AGENT_TRANSCRIPTS_FOLDER = link
       expectFolder(await buildRequestContext(input()), link)
       rmSync(folder, { recursive: true })

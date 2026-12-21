@@ -235,12 +235,13 @@ describe("parallel tool-call pump", () => {
     session.permittedToolNames = new Set((model === "opus" ? [...base, ...editTools] : [...base, patchTool]).map(t => t.name))
     session.hostToolDialect = host.dialect
     session.requestContext.env = { workspace_paths: [root] }
+    const terminator = host.patchTool === "patch" ? "" : "+\n"
     const expected = model !== "opus"
       ? {
         toolName: host.patchTool,
         input: { patchText: existing
-          ? `*** Begin Patch\n*** Update File: ${target}\n@@\n-before\n+created\n+\n*** End Patch`
-          : `*** Begin Patch\n*** Add File: ${target}\n+created\n+\n*** End Patch` },
+          ? `*** Begin Patch\n*** Update File: ${target}\n@@\n-before\n+created\n${terminator}*** End Patch`
+          : `*** Begin Patch\n*** Add File: ${target}\n+created\n${terminator}*** End Patch` },
       }
       : existing
         ? { toolName: "edit", input: { [host.pathKey]: target, oldString: "before\n", newString: "created\n" } }
@@ -297,16 +298,10 @@ describe("parallel tool-call pump", () => {
         await pump(session, controller, ids)
         const replies = writes.map(bytes => decodeMessage<any>("AgentClientMessage", bytes).exec_client_message)
         expect(replies.find(message => message?.read_result)?.read_result.success.content).toBe(source)
-        if (host.patchTool === "patch") {
-          expect(toolCalls(parts)).toHaveLength(0)
-          expect(replies.find(message => message?.write_result)?.write_result.error.error)
-            .toContain("carriage return")
-        } else {
-          const calls = toolCalls(parts)
-          expect(calls.map(call => call.toolName)).toEqual(["apply_patch"])
-          expect(JSON.parse(calls[0]!.input).patchText).toContain("+TWO\r\n")
-          expect(replies.some(message => message?.write_result?.error)).toBe(false)
-        }
+        const calls = toolCalls(parts)
+        expect(calls.map(call => call.toolName)).toEqual([host.patchTool])
+        expect(JSON.parse(calls[0]!.input).patchText).toContain(host.patchTool === "patch" ? "+TWO\r\r\n" : "+TWO\r\n")
+        expect(replies.some(message => message?.write_result?.error)).toBe(false)
         expect(fs.readFileSync(target, "utf8")).toBe(source)
       } finally {
         fs.rmSync(root, { recursive: true, force: true })

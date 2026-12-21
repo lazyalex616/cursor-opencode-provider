@@ -95,8 +95,8 @@ describe("canonical Cursor exec variant map", () => {
     expect(new Set(CURSOR_EXEC_VARIANTS.map((variant) => variant.requestField)).size).toBe(41)
     expect(new Set(CURSOR_EXEC_VARIANTS.map((variant) => variant.requestName)).size).toBe(41)
     expect(CURSOR_EXEC_VARIANTS.filter((variant) => variant.handling === "opencode-tool")).toHaveLength(17)
-    expect(CURSOR_EXEC_VARIANTS.filter((variant) => variant.handling === "provider-control")).toHaveLength(5)
-    expect(CURSOR_EXEC_VARIANTS.filter((variant) => variant.handling === "unsupported")).toHaveLength(19)
+    expect(CURSOR_EXEC_VARIANTS.filter((variant) => variant.handling === "provider-control")).toHaveLength(6)
+    expect(CURSOR_EXEC_VARIANTS.filter((variant) => variant.handling === "unsupported")).toHaveLength(18)
   })
 
   it("keeps OpenCode tool classifications synchronized with executable mappings", () => {
@@ -178,14 +178,13 @@ const UNSUPPORTED_DENY_WIRE: readonly DenyWireExpect[] = [
     innerOneofField: 1,
     innerVarint: { field: 1, value: FORCE_BACKGROUND_STATUS_ERROR },
   },
-  { requestName: "subagent_await_args", kind: "result", resultField: 37, innerOneofField: 4 },
   { requestName: "smart_mode_classifier_args", kind: "result", resultField: 38, innerOneofField: 2 },
   { requestName: "canvas_diagnostics_args", kind: "result", resultField: 40, innerOneofField: 2 },
   { requestName: "shell_allowlist_precheck_args", kind: "result", resultField: 41, innerOneofField: 1, innerVarint: { field: 1, value: 0 } },
   { requestName: "mcp_allowlist_precheck_args", kind: "result", resultField: 42, innerOneofField: 1, innerVarint: { field: 1, value: 0 } },
   { requestName: "web_fetch_allowlist_precheck_args", kind: "result", resultField: 43, innerOneofField: 1, innerVarint: { field: 1, value: 0 } },
   { requestName: "mini_swe_agent_bash_args", kind: "result", resultField: 55, innerOneofField: 4 },
-  { requestName: "conversation_search_args", kind: "result", resultField: 53, innerOneofField: 1 },
+  { requestName: "conversation_search_args", kind: "result", resultField: 53, innerOneofField: 2 },
   { requestName: "agent_store_conflict_args", kind: "result", resultField: 54, innerOneofField: 2 },
   { requestName: "adopt_args", kind: "result", resultField: 56, innerOneofField: 5 },
 ]

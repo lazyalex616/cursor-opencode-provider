@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { opencodeProjectDir } from "../src/context/paths.js"
+import { USER_ATTACHMENTS } from "../src/attachment-limits.js"
 import { imageContentHash } from "../src/image-bytes.js"
 import type { ImageSaveToolContext } from "../src/image-save.js"
 import { imageSaveReceiptCount, pendingCursorImageCount } from "../src/image-staging.js"
@@ -40,6 +41,25 @@ function fixture(cache: string) {
 }
 
 describe("on-demand user image path", () => {
+  it("uses the same mixed attachment order across queued user messages and never borrows an older batch", () =>
+    withTempHostCache(async cache => {
+      const { run, messages } = fixture(cache)
+      const first = nativeSamples("111111", "111111").png
+      const third = nativeSamples("333333", "333333").png
+      messages.splice(0, 1, { id: "old", type: "user", files: [file, file, file, file] },
+        { type: "assistant", id: "old-answer" },
+        { id: "user", type: "user", files: [file], metadata: { [USER_ATTACHMENTS]: {
+          session: "one", message: "user", sources: [
+            { mime: "image/png", size: first.length, before: 0, base64: first.toString("base64") },
+          ],
+        } } },
+        { id: "queued", type: "user", files: [{ ...file, data: third.toString("base64") }] })
+      for (const [index, expected] of [first, image, third].entries()) {
+        expect(fs.readFileSync((await run({ index: index + 1 })).title)).toEqual(expected)
+      }
+      await expect(run({ index: 4 })).rejects.toThrow("No eligible image")
+    }))
+
   it("binds the request to the preceding user batch and reuses a verified copy", () => withTempHostCache(async cache => {
     const { dir, run, permissions } = fixture(cache)
     expect(fs.existsSync(dir)).toBe(false)

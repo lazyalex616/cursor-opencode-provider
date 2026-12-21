@@ -451,7 +451,7 @@ describe("containment across both write roots", () => {
   it("refuses an escape through a symlinked directory", () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-image-outside-"))
     try {
-      fs.symlinkSync(outside, path.join(projectDir, "link"))
+      fs.symlinkSync(outside, path.join(projectDir, "link"), process.platform === "win32" ? "junction" : "dir")
       expect(resolveContainedImagePath(
         path.join(projectDir, "link", "a.png"), [projectDir, workspace],
       )).toEqual({ error: "target path resolves outside the workspace and project folder" })
@@ -534,7 +534,7 @@ describe("committing a staged image", () => {
         ask: async request => {
           if (request.permission !== "edit") return
           fs.rmdirSync(assets)
-          fs.symlinkSync(redirected, assets)
+          fs.symlinkSync(redirected, assets, process.platform === "win32" ? "junction" : "dir")
         },
       })).rejects.toThrow("target changed")
       expect(fs.existsSync(path.join(redirected, "image.png"))).toBe(false)

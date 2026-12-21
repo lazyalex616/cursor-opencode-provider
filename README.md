@@ -88,7 +88,10 @@ All of the following is on by default:
 
 - **PDF pages.** The original PDF is sent first. When the model needs to see scans, figures or layout, it asks for specific pages, and a local reader ported from the Grok Build client renders them as images or extracts their text. Documents over 10 pages need a page selection; at most 20 pages per request. If the reader binary is unavailable on your platform, the original PDF is still sent. The package ships readers for Windows x64 and Linux x64.
 - **Image paths on demand.** Pasted images stay in the conversation. Only when the model asks for an image's file path is it saved, after OpenCode's permission checks; unchanged local files and repeated images are reused instead of copied again.
-- **Inline video.** MP4 and WebM attachments go to Gemini models unchanged, up to five files and 15 MiB per request.
+- **Inline video.** MP4 and WebM attachments go to Gemini models unchanged, up to five files per request and 15 MiB per file, within the shared attachment budget. The plugin rejects new PDF and video attachments that the selected model cannot receive.
+- **Video sampling.** Set `nativeMedia.videoFps` to a number from 0.25 to 20 to send an optional sampling hint to Grok Build. Leave it unset for the service default. Video support covers uploaded clips. Live streams and standalone audio are unavailable.
+- **Original images.** Use `nativeMedia.originalImages` to send explicitly attached images without host resizing or JPEG conversion. The decoded request must fit the server's limit, including conversation context. A server may allow less than the local attachment budget.
+- **Background tasks.** Grok Build can check the status of an OpenCode subagent started on the current Run. Results are limited to the verified child's final answer and tool count. If Windows keeps a timed-out command running, check the reported job before trying it again.
 - **Generation.** `/cursor-imagine <prompt>` asks the model to generate an image, and `/cursor-imagine-video <prompt>` a video. Saving the result asks for permission. Your account may be charged for the generation even if you decline the save.
 
 To turn native media off, give the plugin entry this option:
@@ -124,7 +127,7 @@ Load either this package or the original `cursor-opencode-provider`, not both.
 1. Restart OpenCode, run `/connect` and choose **Grok Build**. Sign in through the browser or paste an API key.
 2. Open the model picker and filter by **Grok Build**. Each effort, long-context and Fast variant has its own entry, for example `cursor/<model>#high`.
 
-No model list or provider block needs to be written into your config: the plugin keeps the list in memory and refreshes it every day. Model variants, retries, image saves, environment variables and the programmatic API are covered in the [reference](docs/reference.md); host details are in the [OpenCode 2 guide](docs/opencode-2.md).
+The plugin manages your model list automatically. It checks for updates on startup, reload and login changes, then on activity after ten minutes. The [reference](docs/reference.md) covers model variants, retries, image saves, environment variables and the programmatic API. See the [OpenCode 2 guide](docs/opencode-2.md) for host details.
 
 <img src="assets/grokbuild/demo.png" width="720" alt="OpenCode 2 with a Grok Build model selected: a short chat, the context panel and the Grok Build usage card in the sidebar (redrawn from a real session)">
 

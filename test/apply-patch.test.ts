@@ -26,21 +26,27 @@ let workspace: string
 
 // Independent host contract for the envelopes emitted here. Add normalization
 // and update line handling: OpenCode v1.18.31 tool/apply_patch.ts + patch/index.ts,
-// and v2.0.28 tool/plugin/patch.ts + util/src/patch.ts. No synthesis helpers are
+// and v2.6.6 tool/plugin/patch.ts + util/src/patch.ts. No synthesis helpers are
 // shared with this interpreter, so payload assertions also verify file bytes.
 function applyGeneratedPatch(patchText: string, source = "", tool = "apply_patch"): string {
   const lines = patchText.split("\n").map(line => tool === "patch" ? line.replace(/\r$/, "") : line)
   if (lines[1]!.startsWith("*** Add File:")) {
+    if (tool === "patch") return lines.slice(2, -1).map(line => line.slice(1) + "\n").join("")
     const content = lines.slice(2, -1).map(line => line.slice(1)).join("\n")
     return content && !content.endsWith("\n") ? `${content}\n` : content
   }
-  const original = source.split("\n")
+  const bom = tool === "patch" && source.startsWith("\uFEFF") ? "\uFEFF" : ""
+  const original = source.slice(bom.length).split("\n")
   if (original.at(-1) === "") original.pop()
   const chunks: Array<{ old: string[]; next: string[] }> = []
   for (const line of lines.slice(2, -1)) {
     if (line === "@@") chunks.push({ old: [], next: [] })
     else if (line.startsWith("-")) chunks.at(-1)!.old.push(line.slice(1))
     else if (line.startsWith("+")) chunks.at(-1)!.next.push(line.slice(1))
+    else if (line.startsWith(" ")) {
+      chunks.at(-1)!.old.push(line.slice(1))
+      chunks.at(-1)!.next.push(line.slice(1))
+    }
   }
   let from = 0
   const replacements = chunks.map(chunk => {
@@ -53,8 +59,8 @@ function applyGeneratedPatch(patchText: string, source = "", tool = "apply_patch
     return { at, remove: chunk.old.length, next: chunk.next }
   })
   for (const replacement of replacements.reverse()) original.splice(replacement.at, replacement.remove, ...replacement.next)
-  if (original.at(-1) !== "") original.push("")
-  return original.join("\n")
+  if (tool === "patch" || original.at(-1) !== "") original.push("")
+  return bom + original.join("\n")
 }
 
 beforeEach(() => {
@@ -428,20 +434,65 @@ describe("direct patch edit endings", () => {
     id: 40, execId: "40", toolName: tool, args: { patchText }, resultField: "mcp_result",
   })
 
+  it.each(["\n", "\r\n"])("keeps original CRLF under direct %j envelope delimiters", delimiter => {
+    const source = "Record 348042\r\nAlpha\r\n"
+    const target = path.join(workspace, "fixture.txt")
+    fs.writeFileSync(target, source)
+    const patch = ["*** Begin Patch", "*** Update File: fixture.txt", "@@", " Record 348042",
+      "-Alpha", "+Beta", "*** End Patch"].join(delimiter)
+    const parsed = call("patch", patch)
+    remapEditToolsForCatalog(parsed, ["read", "patch"], workspace)
+    expect(parsed.localError).toBeUndefined()
+    expect(Buffer.from(applyGeneratedPatch(parsed.args.patchText as string, source, "patch")))
+      .toEqual(Buffer.from("Record 348042\r\nBeta\r\n"))
+    expect(fs.readFileSync(target)).toEqual(Buffer.from(source))
+  })
+
+  it.each(["a\rb\n", "a\r\r\n", "a\r\nb\n"])("refuses nonuniform or bare CR in a 2.6.6 source or write: %j", text => {
+    fs.writeFileSync(path.join(workspace, "invalid.txt"), text)
+    const parsed = call("patch", "*** Begin Patch\n*** Update File: invalid.txt\n@@\n-a\n+b\n*** End Patch")
+    remapEditToolsForCatalog(parsed, ["patch"], workspace)
+    expect(parsed.localError).toMatch(/bare carriage return|mixed line endings/)
+    expect(parsed.args).toEqual({})
+    expect(() => buildAddFilePatch("file.txt", text, "patch")).toThrow(/bare carriage return|mixed line endings/)
+  })
+
+  it.each(["", "\uFEFF"])("preserves CRLF and the original leading mark through a full edit (%j)", bom => {
+    const source = bom + "Record 348042\r\nAlpha\r\n"
+    const target = path.join(workspace, "fixture.txt")
+    fs.writeFileSync(target, source)
+    const parsed = parseExecServerMessage({
+      id: 7, write_args: { path: target, file_text: "Record 348042\nBeta\n" },
+    }, OPENCODE_2_TOOL_DIALECT)!
+    expect(remapCorrelatedEditWriteForCatalog(parsed, ["read", "patch"], target, workspace)).toBe(true)
+    remapEditToolsForCatalog(parsed, ["read", "patch"], workspace)
+    expect(parsed.toolName).toBe("patch")
+    expect(parsed.localError).toBeUndefined()
+    expect(Buffer.from(applyGeneratedPatch(parsed.args.patchText as string, source, "patch")))
+      .toEqual(Buffer.from(bom + "Record 348042\r\nBeta\r\n"))
+    expect(fs.readFileSync(target)).toEqual(Buffer.from(source))
+  })
+
+  it.each(["a\r\n", "a\r\n\r\n", "a\r\nb\r\n\r\n"])("preserves CRLF blank tails on updates: %j", source => {
+    const target = path.join(workspace, "tail.txt")
+    fs.writeFileSync(target, source)
+    const parsed = parseExecServerMessage({ id: 9, pi_edit_args: {
+      path: target, edits: [{ old_text: "a\n", new_text: "A\nB\n" }],
+    } }, OPENCODE_2_TOOL_DIALECT)!
+    remapEditToolsForCatalog(parsed, ["read", "patch"], workspace)
+    expect(parsed.localError).toBeUndefined()
+    expect(applyGeneratedPatch(parsed.args.patchText as string, source, "patch")).toBe(source.replace("a", "A\r\nB"))
+  })
+
   it.each(["apply_patch", "patch"])("%s protects a CRLF source from LF-only direct hunks", tool => {
     const target = path.join(workspace, "direct.txt")
     const source = "one\r\ntwo\r\nthree\r\n\r\n"
     fs.writeFileSync(target, source)
     const parsed = call(tool, ["*** Begin Patch", `*** Update File: ${target}`, "@@", " one", "-two", "+TWO", " three", "*** End Patch"].join("\n"))
     remapEditToolsForCatalog(parsed, [tool, "read"], workspace)
-    if (tool === "patch") {
-      expect(parsed.localError).toContain("carriage return")
-      expect(parsed.args).toEqual({})
-    } else {
-      expect(parsed.localError).toBeUndefined()
-      expect(applyGeneratedPatch(parsed.args.patchText as string, source))
-        .toBe("one\r\nTWO\r\nthree\r\n\r\n")
-    }
+    expect(parsed.localError).toBeUndefined()
+    expect(applyGeneratedPatch(parsed.args.patchText as string, source, tool))
+      .toBe("one\r\nTWO\r\nthree\r\n\r\n")
     expect(parsed.resultField).toBe("mcp_result")
     expect(fs.readFileSync(target, "utf8")).toBe(source)
   })
@@ -464,17 +515,30 @@ describe("direct patch edit endings", () => {
     expect(parsed.args.patchText).toBe(patch)
   })
 
-  it("refuses direct CRLF Add File content on patch", () => {
+  it.each(["\n", "\r\n", "\r\r\n"])("aligns direct update payloads with the CRLF source independently of LF headers %j", eol => {
+    const source = "Record 348042\r\nAlpha\r\n"
+    fs.writeFileSync(path.join(workspace, "win.txt"), source)
+    const patch = "*** Begin Patch\n*** Update File: win.txt\n@@\n Record 348042" + eol + "-Alpha" + eol + "+Beta" + eol + "*** End Patch"
+    const parsed = call("patch", patch)
+    remapEditToolsForCatalog(parsed, ["patch"], workspace)
+    expect(parsed.localError).toBeUndefined()
+    expect(applyGeneratedPatch(parsed.args.patchText as string, source, "patch")).toBe("Record 348042\r\nBeta\r\n")
+    const repeated = call("patch", parsed.args.patchText as string)
+    remapEditToolsForCatalog(repeated, ["patch"], workspace)
+    expect(repeated.args.patchText).toBe(parsed.args.patchText)
+  })
+
+  it("refuses ambiguous mixed delimiters in a direct Add File request", () => {
     const parsed = call("patch", "*** Begin Patch\n*** Add File: new.txt\n+new\r\n*** End Patch")
     remapEditToolsForCatalog(parsed, ["patch"], workspace)
-    expect(parsed.localError).toContain("carriage return")
+    expect(parsed.localError).toContain("mixed line endings")
     expect(parsed.args).toEqual({})
   })
 
-  it("refuses mixed-ending direct updates rather than rewriting context lines", () => {
+  it.each(["patch", "apply_patch"])("%s refuses mixed-ending direct updates", tool => {
     fs.writeFileSync(path.join(workspace, "mixed.txt"), "one\ntwo\r\n")
-    const parsed = call("apply_patch", "*** Begin Patch\n*** Update File: mixed.txt\n@@\n one\n-two\n+TWO\n*** End Patch")
-    remapEditToolsForCatalog(parsed, ["apply_patch"], workspace)
+    const parsed = call(tool, "*** Begin Patch\n*** Update File: mixed.txt\n@@\n one\n-two\n+TWO\n*** End Patch")
+    remapEditToolsForCatalog(parsed, [tool], workspace)
     expect(parsed.localError).toContain("mixed line endings")
     expect(parsed.args).toEqual({})
   })
@@ -578,16 +642,11 @@ describe.each([
     expect(parsed.args).toEqual({})
   })
 
-  it("preserves CRLF on apply_patch and refuses its lossy conversion on patch", () => {
-    const parsed = writeRequest("new.txt", "one\r\ntwo\r\n")
+  it.each(["one\r\ntwo\r\n", "\r\n", "a\r\n\r\n", "\uFEFFone\r\n"])("preserves CRLF writes: %j", content => {
+    const parsed = writeRequest("new.txt", content)
     remapEditToolsForCatalog(parsed, gptCatalog, workspace)
-    if (patchTool === "patch") {
-      expect(parsed.localError).toContain("carriage return")
-      expect(parsed.args).toEqual({})
-    } else {
-      expect(parsed.localError).toBeUndefined()
-      expect(applyGeneratedPatch(parsed.args.patchText as string, "", patchTool)).toBe("one\r\ntwo\r\n")
-    }
+    expect(parsed.localError).toBeUndefined()
+    expect(applyGeneratedPatch(parsed.args.patchText as string, "", patchTool)).toBe(content)
   })
 
   it.each([
@@ -616,13 +675,8 @@ describe.each([
     const parsed = writeRequest(target, desired)
     remapCorrelatedEditWriteForCatalog(parsed, gptCatalog, target, workspace)
     remapEditToolsForCatalog(parsed, gptCatalog, workspace)
-    if (patchTool === "patch") {
-      expect(parsed.localError).toContain("carriage return")
-      expect(parsed.args).toEqual({})
-    } else {
-      expect(parsed.localError).toBeUndefined()
-      expect(applyGeneratedPatch(parsed.args.patchText as string, source, patchTool)).toBe(desired)
-    }
+    expect(parsed.localError).toBeUndefined()
+    expect(applyGeneratedPatch(parsed.args.patchText as string, source, patchTool)).toBe(desired)
     expect(fs.readFileSync(target, "utf8")).toBe(source)
   })
 
@@ -637,8 +691,8 @@ describe.each([
     const parsed = writeRequest(target, incoming)
     expect(remapCorrelatedEditWriteForCatalog(parsed, gptCatalog, target, workspace)).toBe(true)
     remapEditToolsForCatalog(parsed, gptCatalog, workspace)
-    if (patchTool === "patch") {
-      expect(parsed.localError).toContain("carriage return")
+    if (patchTool === "patch" && incoming.includes("\r\n") && /(?<!\r)\n/.test(incoming)) {
+      expect(parsed.localError).toContain("mixed line endings")
       expect(parsed.args).toEqual({})
     } else {
       expect(parsed.localError).toBeUndefined()
@@ -658,13 +712,8 @@ describe.each([
       path: target, edits: [{ old_text: oldText, new_text: newText }],
     } }, dialect)!
     remapEditToolsForCatalog(parsed, gptCatalog, workspace)
-    if (patchTool === "patch") {
-      expect(parsed.localError).toContain("carriage return")
-      expect(parsed.args).toEqual({})
-    } else {
-      expect(parsed.localError).toBeUndefined()
-      expect(applyGeneratedPatch(parsed.args.patchText as string, source, patchTool)).toBe(expected)
-    }
+    expect(parsed.localError).toBeUndefined()
+    expect(applyGeneratedPatch(parsed.args.patchText as string, source, patchTool)).toBe(expected)
   })
 
   it("preserves untouched LF lines when a CRLF substring edit inserts a line", () => {
@@ -676,7 +725,7 @@ describe.each([
     } }, dialect)!
     remapEditToolsForCatalog(parsed, gptCatalog, workspace)
     if (patchTool === "patch") {
-      expect(parsed.localError).toContain("carriage return")
+      expect(parsed.localError).toContain("mixed line endings")
     } else {
       expect(parsed.localError).toBeUndefined()
       expect(applyGeneratedPatch(parsed.args.patchText as string, source, patchTool))
@@ -714,7 +763,7 @@ describe.each([
           for (const newText of ["", "x", "x\n", "\n", "\n\n", "x\ny", "$&", "$$"]) {
             const expected = source.slice(0, offset) + newText + source.slice(offset + length)
             if (expected && !expected.endsWith("\n")) continue
-            const plan = planSubstringEdit(source, oldText, newText)
+            const plan = planSubstringEdit(source, oldText, newText, false, patchTool)
             if (!plan.ok) {
               failures.push(`${JSON.stringify(source)} ${JSON.stringify(oldText)} -> ${JSON.stringify(newText)}: ${plan.reason}`)
               continue
@@ -747,7 +796,8 @@ describe.each([
     expect(parsed.toolName).toBe(patchTool)
     expect(parsed.resultField).toBe("write_result")
     expect(parsed.args).toEqual({
-      patchText: ["*** Begin Patch", `*** Add File: ${target}`, "+alpha", "+beta", "+", "*** End Patch"].join("\n"),
+      patchText: ["*** Begin Patch", `*** Add File: ${target}`, "+alpha", "+beta",
+        ...(patchTool === "patch" ? [] : ["+"]), "*** End Patch"].join("\n"),
     })
     expect(parsed.resultMetadata).toMatchObject({ path: target })
   })

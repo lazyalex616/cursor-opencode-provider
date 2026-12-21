@@ -70,6 +70,8 @@ export type CursorShellOutcome =
       reason: 1
       /** Managed terminal record holding the command's output. */
       outputFile?: string
+      /** The host reported this job still running at a requested cancel deadline. */
+      runningAfterCancel?: string
     }
 
 type CursorShellEnvWrap = {
@@ -956,14 +958,18 @@ function parseHostBackgroundOutcome(
   policy: CursorShellPolicy | undefined,
   metadata?: Record<string, unknown>,
 ): { output: string; outcome: CursorShellOutcome } | undefined {
-  const runningMeta = metadata?.status === "running" && typeof metadata.shellID === "string"
+  const hostID = metadata?.shellID
+  const runningMeta = metadata?.status === "running" && typeof hostID === "string"
   if (!runningMeta && (metadata?.exit !== undefined || typeof metadata?.shellID !== "string")) return undefined
   if (!runningMeta && !hasHostBackgroundNotice(output)) return undefined
 
-  const timeoutMs = hostBackgroundTimeoutMs(output, policy)
   // On Windows the host can hand a still-running command back at the foreground
   // deadline. Reporting an aborted exit loses the handle and invites a second run.
   const nativeHandoff = process.platform === "win32" && policy?.nativeOpenCode2 && runningMeta
+  // A command can print earlier timeout notices. Only the final host handoff
+  // describes this job. An explicit move to the background has no deadline.
+  const header = nativeHandoff ? output.lastIndexOf(HOST_BACKGROUND_HEADER) : -1
+  const timeoutMs = hostBackgroundTimeoutMs(header < 0 ? output : output.slice(header), policy)
   if (!nativeHandoff && policy?.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined) {
     return {
       // Keep host text so the model sees why the call ended; display adds the timeout notice.
@@ -988,6 +994,8 @@ function parseHostBackgroundOutcome(
       workingDirectory: policy?.workingDirectory ?? "",
       msToWait: softMs,
       reason: 1,
+      ...(nativeHandoff && policy.timeoutBehavior === CURSOR_TIMEOUT_CANCEL && timeoutMs !== undefined
+        ? { runningAfterCancel: hostID } : {}),
       ...(outputFile ? { outputFile } : {}),
     },
   }
@@ -1099,7 +1107,9 @@ export function captureCursorShellResult(
   // Classic OpenCode returns exit:null only for its timeout/abort race. That
   // native outcome wins over any sentinel printed before the host killed it.
   // https://github.com/anomalyco/opencode/blob/v1.18.31/packages/opencode/src/tool/shell.ts#L542-L589
-  if (metadata?.exit === null) {
+  const nativeRunning = process.platform === "win32" && policy?.nativeOpenCode2
+    && metadata?.status === "running" && hostBackgroundShellId(metadata) !== undefined
+  if (metadata?.exit === null && !nativeRunning) {
     const timeout = parseOpenCodeTimeout(output)
     const outcome: CursorShellOutcome = timeout ? { kind: "timeout", timeoutMs: timeout.timeoutMs } : { kind: "aborted" }
     remember(outcomes, toolCallId, outcome)
@@ -1236,7 +1246,7 @@ export function withHostShellExitNotice(output: string, code: number): string {
 export function consumeCursorShellResult(
   toolCallId: string,
   output: string,
-): { output: string; outcome?: CursorShellOutcome; error?: string } {
+): { output: string; outcome?: CursorShellOutcome; error?: string; notice?: string } {
   if (typeof toolCallId !== "string" || !toolCallId) {
     return { output }
   }
@@ -1248,11 +1258,20 @@ export function consumeCursorShellResult(
   if (saved && restored) clean = formatShellOutcomeDisplay(restored.output, saved)
   const outcome = outcomes.get(toolCallId)
   const error = failures.get(toolCallId)
+  // The host already renders the handoff. Pass advice as postToolUse context
+  // with the final numeric handle, keeping stdout and the UI unchanged.
+  let notice: string | undefined
+  if (outcome?.kind === "backgrounded" && outcome.runningAfterCancel && !error) {
+    const id = outcome.runningAfterCancel
+    const host = /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? ` (OpenCode ${id})` : ""
+    notice = `Shell ${outcome.shellId}${host} was still running in the background after the ${outcome.msToWait}ms timeout despite the cancel request. `
+      + "Wait for completion and check its result before retrying. Do not run a second copy."
+  }
   failures.delete(toolCallId)
   outcomes.delete(toolCallId)
   releaseCursorShellEnv(toolCallId)
   policies.delete(toolCallId)
-  return { output: clean, outcome, ...(error ? { error } : {}) }
+  return { output: clean, outcome, ...(error ? { error } : {}), ...(notice ? { notice } : {}) }
 }
 
 /** Test/process cleanup. */

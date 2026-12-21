@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-21
+
+[Pull request #13](https://github.com/lazyalex616/cursor-opencode-provider/pull/13) by @lazyalex616
+
+### Added
+
+- Set `nativeMedia.videoFps` to request 0.25–20 frames per second on supported video turns. The original video stays intact.
+- Grok Build can now query a background subagent it started in the same Run. Only a verified child can return a final message.
+- Set `nativeMedia.maxAttachmentBytes` to handle larger explicit attachments within the model and request limits. The default shared budget is 20 MiB.
+- Set `nativeMedia.originalImages` to preserve the original bytes for explicitly attached supported images of any size within budget. An image-only configuration works with PDF, video and image paths disabled.
+
+### Fixed
+
+- Preserve intervening tool results when switching providers, including repeated replies, edited files and interrupted compactions. Carry pending requests through a summary once.
+- Keep queued images in order and reject a current batch that exceeds its shared budget. Report missing or malformed local attachments in the conversation. Check desktop attachments and block generic delegation of video analysis.
+- Limit queued response data and decoded frame sizes per Run. Stop oversized responses without replaying completed work.
+- Explain authentication and capacity failures in OpenCode 2.6. On Windows, report the job id if a command is still running at its cancellation deadline.
+- Report an unavailable conversation index explicitly instead of returning an empty successful search.
+- New PDF and video attachments now get a clear error when the selected model cannot receive them, including in ordinary coding sessions.
+- Only a matching image or video generation id can confirm a local save. Another tool's receipt cannot suppress the missing-save warning.
+- Locally rejected generation commands no longer repeat or block a later question after a provider switch. A network error mentioning generation no longer drops an attachment.
+- A login change triggers a fresh model check even when the previous account's check times out and the session stays idle.
+- Detect the server's decoded request size limit and reject repeated oversized uploads locally for the same login and endpoint.
+- Preserve uniform CRLF on OpenCode 2.6.6 patch updates and avoid an extra blank line on new files. Distinguish patch delimiters from file content.
+- Associate a background subagent with the host's structured launch receipt before the SDK reduces the tool output to text.
+
 ## [0.11.4] - 2026-12-19
 
 ### Added

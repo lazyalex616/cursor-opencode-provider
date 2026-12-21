@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { APICallError } from "@ai-sdk/provider"
 import {
   CursorAuthError,
+  CursorContentRefusalError,
   CursorProtocolError,
   CursorRetryExhaustedError,
   CursorServerError,
@@ -16,8 +17,67 @@ import {
   toCursorProviderError,
 } from "../src/errors.js"
 import { connectFrameError, resolveRetryPolicy } from "../src/language-model.js"
+import { MAX_RUN_BYTES, requestBudget } from "../src/attachment-limits.js"
 
 describe("Cursor provider errors", () => {
+  // OpenCode 2.6.6's AISDK failure() recreates a Response from responseBody
+  // or data on status-bearing errors. It does not forward the SDK message.
+  async function response(error: Error) {
+    const host = hostFacingError(error)
+    if (!APICallError.isInstance(host) || !host.statusCode) throw new Error("Missing HTTP failure")
+    const body = new Response(host.responseBody ?? JSON.stringify(host.data), {
+      status: host.statusCode, headers: host.responseHeaders,
+    })
+    expect(body.headers.get("x-should-retry")).toBe("false")
+    expect(host.isRetryable).toBe(false)
+    expect(host.cause).toBe(error)
+    return (await body.json() as { error: { message: string; code?: string } }).error
+  }
+
+  it("keeps actionable key rejection and sign-in advice through the OpenCode response adapter", async () => {
+    const message = "Grok Build rejected the API key (HTTP 401); create a new key and sign in with it"
+    expect(await response(new CursorAuthError(message, { statusCode: 401, code: "api_key_rejected" })))
+      .toEqual({ message })
+    expect((await response(new CursorAuthError(undefined, { statusCode: 403 }))).message)
+      .toContain("reauthenticate")
+    expect((await response(new CursorAuthError("unexpected", { code: "session_expired" }))).message)
+      .toContain("sign in")
+  })
+
+  it("does not persist upstream text, private request data or a nested auth exception in response bodies", async () => {
+    const secret = "private-fixture-token"
+    const login = new CursorAuthError(`Grok Build login could not be loaded (Bearer ${secret})`, {
+      cause: new Error(`Authorization: ${secret}`),
+    })
+    const upstream = new CursorServerError(`Your team has reached its usage limit. ${secret}`, {
+      code: "resource_exhausted", transient: false, replaySafe: false, retryable: false,
+    })
+    const rejected = new CursorContentRefusalError(`This prompt contains ${secret}`, "unauthenticated")
+    expect(hostFacingError(login).message).not.toContain(secret)
+    expect(hostFacingError(rejected).message).not.toContain(secret)
+    for (const failure of [login, upstream, rejected, retrySuppressedError(upstream, "after a write", 1, 3)]) {
+      const result = await response(failure)
+      expect(result.message.length).toBeGreaterThan(10)
+      expect(JSON.stringify(result)).not.toContain(secret)
+    }
+    expect((await response(upstream)).message).toContain("team")
+    expect(await response(rejected)).toMatchObject({ code: "content_filter" })
+    expect(hostFacingError(rejected)).toMatchObject({ data: { error: { code: "content_filter" } }, statusCode: 400 })
+  })
+
+  it("keeps terminal safeguards and byte-limit advice distinct from account exhaustion", async () => {
+    const limit = connectFrameError(JSON.stringify({ error: { code: "internal", message: "video exceeds maximum size 15728640 bytes" } }))
+    expect((await response(limit)).message).toContain("Inline video exceeds the server limit of 15728640 bytes")
+    const failed = new CursorProtocolError("private detail", { code: "CURSOR_HELD_QUEUE_LIMIT", retryable: false })
+    expect((await response(failed)).message).toContain("Check completed tools")
+    expect((await response(retrySuppressedError(cursorHttpError("request", 503), "after a tool", 1, 3))).message)
+      .toContain("automatic retry")
+    const retry = hostFacingError(hostRetryError(new CursorTransportError("interrupted"))) as APICallError
+    expect(retry.responseBody).toBeUndefined()
+    expect(retry.statusCode).toBeUndefined()
+    expect(retry.responseHeaders?.["x-should-retry"]).toBe("true")
+  })
+
   it("classifies auth, server, and transport failures without response payloads", () => {
     expect(cursorHttpError("request failed:", 401)).toBeInstanceOf(CursorAuthError)
     expect(cursorHttpError("request failed:", 429)).toMatchObject({
@@ -38,6 +98,22 @@ describe("Cursor provider errors", () => {
     expect(toCursorProviderError(new TypeError("Invalid URL"), {
       replaySafe: true,
     })).toBeInstanceOf(CursorProtocolError)
+  })
+
+  it("recognizes a decoded readMaxBytes refusal, stops retries and isolates the learned ceiling", async () => {
+    const scope = "isolated-lab"
+    const message = "message is larger than configured readMaxBytes 16777216 after decompression"
+    const error = connectFrameError(JSON.stringify({ error: { code: "resource_exhausted", message } }),
+      { scope, bytes: 22_311_804 })
+    expect(error).toMatchObject({ code: "out_of_range", retryable: false, transient: false })
+    expect((await response(error)).message).toContain("16777216")
+    expect(requestBudget(scope, MAX_RUN_BYTES)).toBe(16_777_216)
+    expect(requestBudget(scope, 2048)).toBe(2048)
+    expect(requestBudget("other", MAX_RUN_BYTES)).toBe(MAX_RUN_BYTES)
+    expect(requestBudget(scope, MAX_RUN_BYTES, Date.now() + 601_000)).toBe(MAX_RUN_BYTES)
+    connectFrameError(JSON.stringify({ error: { code: "resource_exhausted", message: "team quota exhausted" } }),
+      { scope, bytes: 22_311_804 })
+    expect(requestBudget(scope, MAX_RUN_BYTES)).toBe(MAX_RUN_BYTES)
   })
 
   it("strictly bounds retry policy options", () => {
@@ -93,6 +169,7 @@ describe("Cursor provider errors", () => {
 
     const host = hostFacingError(failure)
     expect(APICallError.isInstance(host)).toBe(true)
+    expect(JSON.parse((host as APICallError).responseBody!).error.message).toContain("Request blocked by Anthropic")
     expect(host).toMatchObject({
       message,
       statusCode: 400,

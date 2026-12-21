@@ -447,6 +447,9 @@ describe("bounded conversation maintenance", () => {
     const cacheDir = await root()
     const filePath = await snapshot(cacheDir)
     expect(await getPersistedConversation(cacheDir, sessionKey, now)).toBeDefined()
+    // The initial read schedules collection. Let it finish before creating the
+    // empty directory so only the controlled before-invalidate race runs below.
+    await waitForConversationMaintenanceForTests(cacheDir, now)
     const directory = path.join(conversationCacheDirectoryPath(cacheDir), ".gc", path.basename(filePath))
     await mkdir(directory, { recursive: true })
     const moved = path.join(directory, "moved.snapshot")

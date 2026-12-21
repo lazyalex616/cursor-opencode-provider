@@ -12,7 +12,9 @@ import {
   restoreLostRequest,
   serializeLostRequest,
   peekLostRequest,
+  unsentRequest,
 } from "../src/lost-request.js"
+import { beginEmittedStep, resetTurnProvenanceForTests } from "../src/protocol/turn-provenance.js"
 import {
   hydrateConversationState,
   persistConversationState,
@@ -27,6 +29,40 @@ const roots: string[] = []
 
 afterEach(() => {
   resetLostRequestsForTests()
+  resetTurnProvenanceForTests()
+})
+
+describe("the pending request on an OpenCode 2 summary", () => {
+  const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })
+  const summary = user("<conversation-checkpoint>\n<summary>\nsummary\n</summary>\n</conversation-checkpoint>")
+  const settings = { checkpointed: true, midTask: false, continueText: "Continue the task." }
+  const request = user("Inspect the changes")
+  const note = user("<system-update>Host instructions</system-update>")
+  const sessionKey = "pending-summary"
+
+  it("retains a repeated request once, excludes notes and preserves order after a restart", () => {
+    beginEmittedStep(sessionKey, "conversation", [request])
+    expect(unsentRequest(sessionKey, [request, note], settings)).toBeUndefined()
+    const text = unsentRequest(sessionKey, [request, note, request, user("Review the diff")], settings)
+    expect(text).toBe("Inspect the changes\n\nReview the diff")
+    const checkpoint = Uint8Array.of(1, 2)
+    rememberLostRequest({ sessionKey, conversationId: "conversation", checkpoint, text: text!, unsent: true })
+    const saved = serializeLostRequest(sessionKey)
+    resetLostRequestsForTests()
+    restoreLostRequest(sessionKey, saved)
+    const restored = peekLostRequest(sessionKey)!
+    expect(restored.unsent).toBe(true)
+    expect(unsentRequest(sessionKey, [summary, note], { ...settings, omitted: restored.text })).toBe(text)
+    expect(carryLostRequest({ sessionKey, conversationId: "conversation", checkpoint, text: ".", rebuildFromHistory: false })).toBe(text!)
+  })
+
+  it("retains a message before the first checkpoint and continues only an in-flight task", () => {
+    beginEmittedStep(sessionKey, "conversation", [request])
+    expect(unsentRequest(sessionKey, [request], { ...settings, checkpointed: false })).toBe("Inspect the changes")
+    expect(unsentRequest(sessionKey, [summary, note, user("Next")], { ...settings, midTask: true }))
+      .toBe("Continue the task.\n\nNext")
+    expect(unsentRequest(sessionKey, [summary, note], { ...settings, midTask: true })).toBeUndefined()
+  })
 })
 
 function remember(sessionKey: string, conversationId: string, checkpoint: Uint8Array | undefined, text: string): void {
@@ -43,6 +79,23 @@ function attempts(checkpoint: Uint8Array): (text: string) => string {
 }
 
 describe("lost requests", () => {
+  it("is the whole turn when the host sends no text of its own, also after a restart", () => {
+    const checkpoint = Uint8Array.from([1])
+    const carry = (text: string) =>
+      carryLostRequest({ sessionKey: "ses", conversationId: "conv", checkpoint, text, rebuildFromHistory: false })
+    rememberLostRequest({ sessionKey: "ses", conversationId: "conv", checkpoint, text: "waiting", unsent: true })
+    const saved = serializeLostRequest("ses")
+    resetLostRequestsForTests()
+    restoreLostRequest("ses", saved)
+    expect(peekLostRequest("ses")?.unsent).toBe(true)
+    // OpenCode 1.x replays it, with the plan reminder of that request.
+    for (const held of ["waiting", "waiting\n\nContinue", "waiting\n<system-reminder>\nplan\n</system-reminder>"]) {
+      expect(carry(held)).toBe(held)
+    }
+    expect(carry(".")).toBe("waiting")
+    expect(hasLostRequest("ses")).toBe(false)
+  })
+
   it("prepends text Cursor never checkpointed, and drops it on a newer checkpoint, stop, or history rebuild", () => {
     const checkpoint = Uint8Array.from([1, 2, 3])
     remember("ses", "conv", checkpoint, "first request")

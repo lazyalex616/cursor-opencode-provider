@@ -187,6 +187,37 @@ describe("tool-result images", () => {
 })
 
 describe("Cursor image input", () => {
+  it("preserves queued user image order and reserves their shared budget before older history", async () => {
+    const photo = (key: number) => ({ type: "file", mediaType: "image/png", data: new Uint8Array([key]) })
+    const user = (...content: unknown[]) => ({ role: "user", content })
+    const last = user(photo(3))
+    const prompt = [user(photo(9)), { role: "assistant", content: [] },
+      user(photo(1), { type: "file", mediaType: "application/pdf" }, photo(2)),
+      { role: "system", content: "updated" }, last]
+    const sent = await extractCursorPromptImages(prompt, last, { liveBatchStart: 2, maxBytes: 3 })
+    expect(sent.images.map(image => image.data[0])).toEqual([1, 2, 3])
+    expect(sent.sources).toEqual(["user-turn", "user-turn", "user-turn"])
+    expect(sent.omittedCount).toBe(1)
+    await expect(extractCursorPromptImages(prompt, last, { liveBatchStart: 2, maxBytes: 2 }))
+      .rejects.toThrow("Grok Build attachment rejected")
+    const next = user({ type: "text", text: "follow up" })
+    const history = await extractCursorPromptImages([...prompt, next], next, { liveBatchStart: prompt.length,
+      seenHistoryHashes: new Set(sent.hashes), maxBytes: 1 })
+    expect(history.images.map(image => image.data[0])).toEqual([9])
+    expect(history.duplicateCount).toBe(3)
+  })
+
+  it("keeps detached tool media out of the live user image batch", async () => {
+    const part = (data: string) => ({ type: "file", mediaType: "image/png", data })
+    const caption = { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, part("BAUG")] }
+    const user = { role: "user", content: [part("AQID")] }
+    const last = { role: "user", content: [{ type: "text", text: "read it" }] }
+    const result = await extractCursorPromptImages([caption, user, last], last, { liveBatchStart: 0, maxBytes: 3 })
+    expect(result.sources).toEqual(["user-turn"])
+    expect(result.images.map(im => [...im.data])).toEqual([[1, 2, 3]])
+    expect(result.omittedCount).toBe(1)
+  })
+
   it("decodes OpenCode data-URL image file parts", async () => {
     const message = {
       role: "user",
