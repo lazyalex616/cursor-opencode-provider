@@ -294,7 +294,7 @@ describe("request-local native media", () => {
     expect(typeof part === "object" && part.type === "file" && part.data === raw.toString("base64")).toBe(true)
   })
 
-  it("authorizes the desktop clip twice, forwards it once and refuses a stale file", () =>
+  it.each([true, false])("authorizes the desktop clip twice and forwards it once (explicit model: %p)", explicit =>
     withTempHostCache(async cache => {
       const directory = realpathSync.native(cache)
       const file = path.join(directory, "clip.mp4")
@@ -306,15 +306,24 @@ describe("request-local native media", () => {
       } as unknown as PluginContext
       const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
         prompt: { text: "Attached file: `" + file + "`", files: [{ uri: pathToFileURL(file).href }] },
-        metadata: { model: { providerID: "cursor", modelID: videoModel }, attachments: [{ path: file, name: "clip.mp4" }] } }
+        metadata: { ...(explicit ? { model: { providerID: "cursor", modelID: videoModel } } : {}),
+          attachments: [{ path: file, name: "clip.mp4", mime: "application/octet-stream" }] } }
       const limits = attachmentLimits(config)
+      const wrong = { ...prompt, metadata: { ...prompt.metadata, model: { providerID: "other", modelID: videoModel } },
+        prompt: { text: prompt.prompt.text } }
+      await admitAttachments(host, wrong, config, () => ({ wire: videoModel, limits }))
+      expect(wrong.delivery).toBe("steer")
+      expect(actions).toEqual([])
       await admitAttachments(host, prompt, config, () => ({ wire: videoModel, limits }))
       expect(prompt.delivery).toBe("queue")
       expect(prompt.prompt.files).toEqual([])
-      const turn = () => event([{ role: "user", id: "m", metadata: prompt.metadata, content: [] }])
+      const turn = () => event([{ role: "user", id: "m", metadata: prompt.metadata,
+        content: [{ type: "text", text: "inspect\n" + prompt.prompt.text }] }])
       const active = turn()
       await includeAttachments(host, active, config, videoModel, limits)
       expect(actions).toEqual(["read", "read"])
+      expect(active.messages[0].content[0].text).toBe("inspect\n[Original video attached inline]")
+      expect(prompt.prompt.text).toContain(file)
       scopeMediaRequest(active, config, videoModel, true)
       selectTurnVideos(active, videoModel, limits, true, true)
       const lowered = restoreSelectedVideos({ prompt: active.messages, providerOptions: { cursor: JSON.parse(JSON.stringify(active.options)) } }, videoModel, config)

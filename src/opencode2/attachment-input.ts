@@ -158,7 +158,12 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     return true
   }
   const choice = asRecord(event.metadata?.model)
-  if (Array.isArray(desktop) && choice?.providerID === selected.providerID && choice.modelID === selected.id) {
+  // Desktop 2.6.6 includes the model when creating a session, but omits
+  // it on existing chats. Only the current session can supply that default.
+  // Explicit mismatches must never grant permission to open a path.
+  const sameModel = event.metadata?.model === undefined ||
+    (choice?.providerID === selected.providerID && choice.modelID === selected.id)
+  if (Array.isArray(desktop) && sameModel) {
     const lines = new Set(event.prompt.text.split(/\r?\n/))
     let before = 0
     for (const entry of desktop) {
@@ -277,7 +282,21 @@ export async function includeAttachments(ctx: PluginContext, event: SessionConte
       extra.push({ before: source.before,
         value: { type: "media", filename: name, media: { mediaType: mime, source: { type: "bytes", data: bytes } } } })
     }
-    m.content = mergeAttachments(content, extra, part => part?.type === "media")
+    // Keep Desktop's original message intact in history. Replace only the
+    // generated path line for verified inline clips in the outgoing prompt.
+    const markers = new Set<string>()
+    for (const item of input.sources) {
+      const source = asRecord(item)
+      if (typeof source?.path === "string" && typeof source.mime === "string" && source.mime.startsWith("video/")) {
+        markers.add("Attached file: `" + source.path + "`")
+      }
+    }
+    const outgoing = markers.size ? content.map((part: { type: string; text?: string }) =>
+      part?.type === "text" && typeof part.text === "string"
+        ? { ...part, text: part.text.split(/(\r?\n)/).map((line: string) =>
+          markers.has(line) ? "[Original video attached inline]" : line).join("") }
+        : part) : content
+    m.content = mergeAttachments(outgoing, extra, part => part?.type === "media")
   }
 }
 

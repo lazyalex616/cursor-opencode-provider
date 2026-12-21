@@ -98,6 +98,9 @@ import { onRunHandoff, requestRunHandoff } from "./run-handoff.js"
 import { decodeFramePayload, FrameSizeError } from "./protocol/framing.js"
 import { debugWalkTurnEnded, decodeMessage, encodeMessage } from "./protocol/messages.js"
 import { readAllFieldsStrict } from "./protocol/struct.js"
+import { encodedVideoHashes, videoReceipt } from "./protocol/video-receipt.js"
+import { getConversationBlob } from "./protocol/blob-store.js"
+import { userBatchStart, rejectMedia } from "./native-media.js"
 import { hex as bytesHex } from "./protocol/bytes.js"
 import {
   parseExecServerMessage,
@@ -3242,7 +3245,13 @@ async function startSession(
     isCompaction,
     abortSignal: callOptions.abortSignal,
   })
-  const tools = toolState.advertisedTools
+  // A video question is a real session turn even when execution is disabled.
+  // Keep the host's catalog for the next coding turn. Do not let a cached
+  // shell, MCP executor or delegate substitute local frame extraction.
+  const nativeVideoTurn = !isCompaction && !!options.nativeMedia &&
+    !providerOptions?.[GENERATION_OPTION] && prompt.slice(userBatchStart(prompt)).some(message =>
+      message.role === "user" && message.content.some(part => part.type === "file" && part.mediaType.startsWith("video/")))
+  const tools = nativeVideoTurn ? [] : toolState.advertisedTools
   const webToolAliases = modelToolAliases(tools)
   const cursorTools = webToolAliases.advertisedTools
   for (const [alias, candidates] of webToolAliases.ambiguous) {
@@ -3251,7 +3260,7 @@ async function startSession(
   for (const [alias, original] of webToolAliases.aliases) {
     trace(`web tool alias: ${alias} -> ${original}`)
   }
-  const allowTools = toolState.allowTools
+  const allowTools = !nativeVideoTurn && toolState.allowTools
   const currentTools = currentDefinitions(tools, incomingTools, allowTools, callOptions.toolChoice)
   const currentToolNames = new Set(currentTools.map(tool => tool.name))
   const liveAliases = modelToolAliases(currentTools)
@@ -3259,7 +3268,7 @@ async function startSession(
   const unfinishedPriorRun = recovery?.kind === "rebase" && recovery.reason === "unfinished-prior-run"
   let resumeRecovery = recovery?.kind === "resume" ? recovery : undefined
   let resuming = !!resumeRecovery
-  const lifecycle = !allowTools && !isCompaction && (!recovery || unfinishedPriorRun)
+  const lifecycle = !nativeVideoTurn && !allowTools && !isCompaction && (!recovery || unfinishedPriorRun)
   // Isolated helpers must not share the parent's openCodeSessionId or sticky
   // conversation: registerSession would otherwise supersede the held parent Run.
   const ephemeralRun = lifecycle || isolateHelper
@@ -3700,7 +3709,7 @@ async function startSession(
   const runId = crypto.randomUUID()
   const reqBytes = buildRunRequest({
     messageId: runId,
-    text: userText,
+    text: nativeVideoTurn ? userText + "\n\nUse the original attached video directly. If it is unavailable, say so. Do not extract frames, run tools or delegate. Leave any follow-up operations for a separate turn." : userText,
     images,
     selection,
     modelId: cursorModelId,
@@ -3716,6 +3725,10 @@ async function startSession(
     action: resuming ? "resume" : "user",
     mode: cursorAgentModeWireValue(cursorMode),
   })
+  if (nativeVideoTurn && !resuming && !selection?.videos.length) rejectMedia("Missing native video in the current request.")
+  const videoHashes = selection?.videos.length ? encodedVideoHashes(reqBytes, selection.videos) : undefined
+  if (videoHashes && !videoHashes.length) rejectMedia("The encoded request did not preserve the original video and sampling settings.")
+  if (videoHashes && selection) trace(`native video: encoded originals=${videoHashes.length} bytes=${selection.videos.map(v => v.data.length)} fps=${selection.videos.map(v => v.fps ?? "default")} tools=${allowTools}`)
   // The limit applies before gzip. A long prompt or checkpoint leaves less
   // room than the catalog ceiling. Keep the host's text compaction separate.
   const imageBytes = images.reduce((total, image) => total + image.data.length, 0)
@@ -3836,6 +3849,7 @@ async function startSession(
     conversationId,
     cacheDir,
     resumeCheckpoint: undefined,
+    ...(videoHashes ? { videoHashes } : {}),
     ...(historyImages ? { historyImages } : {}),
     tokenDetails: priorTokenDetails,
     tokenDetailsFresh: false,
@@ -7446,6 +7460,12 @@ export async function pump(
       // Include final edit notices in the snapshot used on a resumed conversation.
       settleOpenEarlyRows()
       const missingGeneration = missingGenerationNotice(session.nativeMedia)
+      if (session.videoHashes && !session.hostInterrupted) {
+        const verified = videoReceipt(session.resumeCheckpoint ?? getCheckpoint(session.conversationId),
+          session.runId ?? "", session.videoHashes, id => getConversationBlob(session.conversationId, id))
+        trace(`native video: checkpoint matched=${verified} originals=${session.videoHashes.length}`)
+        if (!verified) emitEditNotice("Grok Build did not confirm the original video in this turn's checkpoint. Treat the video analysis as unverified.")
+      }
       if (missingGeneration && !session.hostInterrupted && !isPlanTurnEnding()) emitEditNotice(missingGeneration)
       trace(`turn_ended raw wire fields: ${debugWalkTurnEnded(payload)}`)
       endFrameTurn(session)

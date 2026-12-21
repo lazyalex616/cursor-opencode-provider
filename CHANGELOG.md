@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-21
+
+[Pull request #14](https://github.com/lazyalex616/cursor-opencode-provider/pull/14) by @lazyalex616
+
+### Fixed
+
+- Desktop MP4 and WebM attachments now use the session model when a follow-up omits the model selection. Native video questions run without tools. The provider checks the original bytes and reports an unverified result if the returned checkpoint cannot confirm delivery.
+
 ## [0.12.0] - 2026-12-21
 
 [Pull request #13](https://github.com/lazyalex616/cursor-opencode-provider/pull/13) by @lazyalex616
