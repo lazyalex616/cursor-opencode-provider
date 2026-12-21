@@ -324,6 +324,8 @@ export type CursorSession = {
   copyInputImages?: boolean
   /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
   mediaRequest?: { scope: string; bytes: number }
+  /** Ordered original clip digests, retained only until this Run ends. */
+  videoHashes?: string[]
   /** Current Run only. Authorize a managed upload copy only by its exact content digest. */
   nativeMedia?: {
     pdf: boolean

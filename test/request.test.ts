@@ -7,6 +7,8 @@ import { decodeMessage, decodeMessageSparse, encodeMessage, getMessageTypes } fr
 import { readAllFields } from "../src/protocol/struct.js"
 import { withTempHostCache } from "./host-cache.js"
 import { nativeAccess, nativeSelection, parseNativeMedia } from "../src/native-media.js"
+import { encodedVideoHashes, videoReceipt } from "../src/protocol/video-receipt.js"
+import protobuf from "protobufjs"
 
 const vendorRunRequest: {
   descriptor: string
@@ -14,6 +16,36 @@ const vendorRunRequest: {
 } = JSON.parse(readFileSync(new URL("./fixtures/cursor-agent-run-request.vendor.json", import.meta.url), "utf8"))
 
 describe("buildRunRequest", () => {
+  it("checks the encoded video bytes, FPS and the exact returned user turn", () => {
+    const clip = { filename: "v.mp4", mimeType: "video/mp4" as const, data: Buffer.from("original"), fps: 2 }
+    const clips = [clip, { ...clip, data: Buffer.from("second") }]
+    const request = buildRunRequest({ modelId: "gemini-4-neon", text: "look", conversationId: "c", messageId: "m",
+      selection: { videos: clips, documents: [], bytes: 14 } })
+    const hashes = encodedVideoHashes(request, clips)
+    expect(hashes).toHaveLength(2)
+    expect(encodedVideoHashes(request, [clips[1]!, clip])).toEqual([])
+    expect(encodedVideoHashes(request, [{ ...clip, fps: 3 }, clips[1]!])).toEqual([])
+    expect(encodedVideoHashes(request, [clip])).toEqual([])
+    const field = (id: number, bytes: Uint8Array | string) =>
+      protobuf.Writer.create().uint32(id * 8 + 2).bytes(Buffer.from(bytes)).finish()
+    const cat = Buffer.concat
+    const checkpoint = field(8, "turn")
+    const blobs = new Map<string, Uint8Array>([
+      ["turn", field(1, field(1, "user"))],
+      ["user", cat([field(2, "m"), field(3, cat([field(23, field(1, "video")), field(23, field(8, "second"))]))])],
+      ["video", clip.data],
+    ])
+    const get = (id: Uint8Array) => blobs.get(Buffer.from(id).toString())
+    expect(videoReceipt(checkpoint, "m", hashes, get)).toBe(true)
+    expect(videoReceipt(checkpoint, "other", hashes, get)).toBe(false)
+    expect(videoReceipt(checkpoint, "m", hashes.slice().reverse(), get)).toBe(false)
+    expect(videoReceipt(cat([checkpoint, field(8, "other")]), "m", hashes, get)).toBe(false)
+    blobs.set("video", Buffer.from("changed"))
+    expect(videoReceipt(checkpoint, "m", hashes, get)).toBe(false)
+    blobs.delete("video")
+    expect(videoReceipt(checkpoint, "m", hashes, get)).toBe(false)
+  })
+
   it("sends Grok Build SelectedVideo field 4 only on request, preserving both original clips", () => {
     const modelId = "gemini-4-neon"
     const shape = JSON.parse(readFileSync(new URL("./fixtures/grok-build-media.vendor.json", import.meta.url), "utf8")).mp4Shape
