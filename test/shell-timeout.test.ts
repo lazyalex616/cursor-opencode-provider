@@ -32,6 +32,7 @@ import {
 } from "../src/shell-timeout.js"
 import { reapBackgroundSpawn } from "./background-spawn.js"
 import { stopProcessesUsing } from "./process-cleanup.js"
+import { posixOnly } from "./platform.js"
 
 afterEach(() => resetCursorShellCalls())
 
@@ -276,7 +277,7 @@ describe("Cursor shell timeout translation", () => {
     expect(cursorShellEnvForCall(id)).toBeUndefined()
   })
 
-  it("keeps the host soft window while arming the hard deadline before launch", () => {
+  it.skipIf(posixOnly)("keeps the host soft window while arming the hard deadline before launch", () => {
     const id = "cursor_native_soft_deadline"
     registerCursorShellCall(id, metadata({
       native_opencode2: true, timeout_behavior: CURSOR_TIMEOUT_BACKGROUND, timeout_ms: 500, hard_timeout_ms: 1500,
@@ -300,7 +301,7 @@ describe("Cursor shell timeout translation", () => {
   })
 
   // After a handoff OpenCode shows the job's output file and notice as they are.
-  describe("native deadline wrapper output", () => {
+  describe.skipIf(posixOnly)("native deadline wrapper output", () => {
     const native = { native_opencode2: true, timeout_behavior: CURSOR_TIMEOUT_BACKGROUND, timeout_ms: 100 }
     async function runNative(id: string, command: string, hard: number, whenStarted = () => {}) {
       registerCursorShellCall(id, metadata({ ...native, command, hard_timeout_ms: hard }))
@@ -351,7 +352,7 @@ describe("Cursor shell timeout translation", () => {
   })
 
   // scripts/live-shell.py proves that OpenCode 2.x sends this group signal.
-  it("leaves the payload to the host's group signal when the hard deadline expires", async () => {
+  it.skipIf(posixOnly)("leaves the payload to the host's group signal when the hard deadline expires", async () => {
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), "cursor-deadline-group-")))
     const id = "cursor_native_deadline_group"
     const started = path.join(root, "started")
@@ -581,7 +582,7 @@ describe("Cursor shell timeout translation", () => {
     expect(await runSoftBackground(command, shell)).toEqual({ stdout: expected, stderr: "", exitCode })
   })
 
-  it("exits 0 when it hands a still-running command off to the background", async () => {
+  it.skipIf(posixOnly)("exits 0 when it hands a still-running command off to the background", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-soft-handoff-"))
     try {
       const pidFile = path.join(root, "pid")
@@ -593,7 +594,7 @@ describe("Cursor shell timeout translation", () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   }, 15_000)
 
-  it.each([
+  it.skipIf(posixOnly).each([
     ["stops promptly", "exec sleep 30"],
     ["ignores TERM until the watchdog kills it", "trap '' TERM; exec sleep 30"],
   ])("reports a hard timeout as a timeout when the command %s", async (_, command) => {
@@ -658,7 +659,7 @@ describe("Cursor shell timeout translation", () => {
     })
   })
 
-  it("exec-replaces bash -c original command via BASH_ENV injector", async () => {
+  it.skipIf(posixOnly)("exec-replaces bash -c original command via BASH_ENV injector", async () => {
     setCursorShellPath("/bin/bash")
     const id = "cursor_session_env_exec_bash"
     registerCursorShellCall(id, {
@@ -680,7 +681,7 @@ describe("Cursor shell timeout translation", () => {
     releaseCursorShellEnv(id)
   })
 
-  it("still wraps when a parent left CURSOR_OPENCODE_WRAP_ACTIVE set", () => {
+  it.skipIf(posixOnly)("still wraps when a parent left CURSOR_OPENCODE_WRAP_ACTIVE set", () => {
     setCursorShellPath("/bin/bash")
     const id = "cursor_session_env_exec_sticky_active"
     registerCursorShellCall(id, metadata({
@@ -706,7 +707,7 @@ describe("Cursor shell timeout translation", () => {
     releaseCursorShellEnv(id)
   })
 
-  it("hands the host shell the wrapped command's own exit status", () => {
+  it.skipIf(posixOnly)("hands the host shell the wrapped command's own exit status", () => {
     setCursorShellPath("/bin/bash")
     const id = "cursor_session_env_exec_status"
     const command = "echo failing; exit 5"
@@ -799,7 +800,7 @@ describe("Cursor shell timeout translation", () => {
     }
   })
 
-  it("replaces the inline background fallback with a wrapper file on sh", async () => {
+  it.skipIf(posixOnly)("replaces the inline background fallback with a wrapper file on sh", async () => {
     setCursorShellPath("/bin/sh")
     const id = "cursor_session_bg_spawn_sh"
     const command = "sleep 1"
@@ -826,10 +827,12 @@ describe("Cursor shell timeout translation", () => {
 })
 
 describe("prepareCursorShellCreate correlation", () => {
+  // The create gate and its adapter are POSIX only: on Windows
+  // `armCursorShellCreate` and `prepareCursorShellCreate` return at once.
   const createEvent = (command: string, cwd: string) => ({ command, cwd, timeout: 0, shell: "/bin/sh", env: {} as Record<string, string | undefined> })
   const hookCall = (command: string): { input: unknown } => ({ input: { command } })
 
-  it("installs the adapter only for the pending wrap whose policy command matches", () => {
+  it.skipIf(posixOnly)("installs the adapter only for the pending wrap whose policy command matches", () => {
     const id = "cursor_cmd_key"
     registerCursorShellCall(id, {
       background_shell_spawn: true,
@@ -847,7 +850,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv(id)
   })
 
-  it("uses the working directory to disambiguate identical commands", () => {
+  it.skipIf(posixOnly)("uses the working directory to disambiguate identical commands", () => {
     const first = "cursor_cmd_first"
     const second = "cursor_cmd_second"
     registerCursorShellCall(first, { background_shell_spawn: true, command: "echo same", working_directory: "/first" })
@@ -864,7 +867,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv(second)
   })
 
-  it("arms one create at a time so identical concurrent commands keep their own terminals", async () => {
+  it.skipIf(posixOnly)("arms one create at a time so identical concurrent commands keep their own terminals", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-shell-arm-"))
     try {
       runtimeLayout(root, true)
@@ -921,7 +924,7 @@ describe("prepareCursorShellCreate correlation", () => {
     }
   })
 
-  it("releases an ordinary shell at creation without taking a wrapped call's adapter", async () => {
+  it.skipIf(posixOnly)("releases an ordinary shell at creation without taking a wrapped call's adapter", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-shell-ordinary-"))
     try {
       runtimeLayout(root, true)
@@ -979,7 +982,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv("cursor_project")
   })
 
-  it("correlates a pending wrapper when the host reports the directory through a symlink", () => {
+  it.skipIf(posixOnly)("correlates a pending wrapper when the host reports the directory through a symlink", () => {
     const base = mkdtempSync(path.join(tmpdir(), "cursor-shell-cwd-"))
     try {
       const link = path.join(base, "link")
@@ -995,7 +998,7 @@ describe("prepareCursorShellCreate correlation", () => {
     }
   })
 
-  it("releases reservations across separate plugin and SDK module copies", async () => {
+  it.skipIf(posixOnly)("releases reservations across separate plugin and SDK module copies", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-shell-copies-"))
     try {
       const other = await independentShellCopy(root)
@@ -1010,7 +1013,8 @@ describe("prepareCursorShellCreate correlation", () => {
 
   it("shares global and per-directory configured shells with a separate module copy", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-shell-config-copy-"))
-    const shell = process.execPath
+    // `resolveCursorShellPath` takes a value as a path only when it contains "/".
+    const shell = process.execPath.replaceAll(path.sep, "/")
     try {
       const other = await independentShellCopy(root)
       expect(other.setCursorShellPath).not.toBe(setCursorShellPath)
@@ -1024,7 +1028,7 @@ describe("prepareCursorShellCreate correlation", () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  it("releases a reserved terminal when its call is evicted before the host runs it", () => {
+  it.skipIf(posixOnly)("releases a reserved terminal when its call is evicted before the host runs it", () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-shell-evict-"))
     try {
       runtimeLayout(root, true)
@@ -1089,7 +1093,7 @@ describe("prepareCursorShellCreate correlation", () => {
     expect(event.shell).toBe("/bin/sh")
   })
 
-  it("releases a call whose command a later hook rewrote at that call's own create", async () => {
+  it.skipIf(posixOnly)("releases a call whose command a later hook rewrote at that call's own create", async () => {
     const id = "cursor_gate_rewritten"
     registerCursorShellCall(id, { background_shell_spawn: true, command: "echo original", working_directory: "/tmp" })
     prepareCursorShellArgs(id, { command: "echo original" }, { deferToShellHook: true })
@@ -1123,7 +1127,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv(id)
   })
 
-  it("wraps no call when hooks give two lane holders the same command", async () => {
+  it.skipIf(posixOnly)("wraps no call when hooks give two lane holders the same command", async () => {
     const first = "cursor_gate_same_first"
     const second = "cursor_gate_same_second"
     registerCursorShellCall(first, { background_shell_spawn: true, command: "echo first", working_directory: "/tmp" })
@@ -1150,7 +1154,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv(first)
   })
 
-  it("keeps an armed call's adapter from a create it does not own", async () => {
+  it.skipIf(posixOnly)("keeps an armed call's adapter from a create it does not own", async () => {
     const holder = hookCall("echo same")
     await armCursorShellCreate("cursor_gate_holder_moved", holder)
     const waiting = "cursor_gate_waiter_kept"
@@ -1190,7 +1194,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv(id)
   })
 
-  it("leaves a call whose input carries no command to single-match selection", async () => {
+  it.skipIf(posixOnly)("leaves a call whose input carries no command to single-match selection", async () => {
     const id = "cursor_gate_no_command"
     registerCursorShellCall(id, { background_shell_spawn: true, command: "echo x", working_directory: "/tmp" })
     prepareCursorShellArgs(id, { command: "echo x" }, { deferToShellHook: true })
@@ -1202,7 +1206,7 @@ describe("prepareCursorShellCreate correlation", () => {
     releaseCursorShellEnv(id)
   })
 
-  it("releases a call whose working directory another hook changed without taking an identical call's adapter", async () => {
+  it.skipIf(posixOnly)("releases a call whose working directory another hook changed without taking an identical call's adapter", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "cursor-shell-moved-"))
     try {
       runtimeLayout(root, true)
@@ -1269,7 +1273,8 @@ describe("prepareCursorShellCreate correlation", () => {
 
 // OpenCode 2.2.7+ runs zsh as `zsh +o nomatch -c <command>` (`ShellSelect.args`); other POSIX shells
 // get `-c <command>` (#190). The adapter must still wrap, and the payload must keep those options.
-describe("shell create adapter argv", () => {
+// The create hook's executable adapter is POSIX only; on Windows `prepareCursorShellCreate` returns at once.
+describe.skipIf(posixOnly)("shell create adapter argv", () => {
   const spawnAdapter = (adapter: string, args: string[], cwd: string) => {
     const result = Bun.spawnSync([adapter, ...args], { cwd, stdout: "pipe", stderr: "pipe" })
     return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), code: result.exitCode }

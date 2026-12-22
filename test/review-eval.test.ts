@@ -3,6 +3,9 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { posixOnly } from "./platform.js"
+
+import { markdownLinks } from "./markdown-links.js"
 
 const ROOT = path.resolve(import.meta.dir, "..")
 const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONWARNINGS: "error" }
@@ -14,8 +17,8 @@ function outDir(): string {
   return dir
 }
 
-function python(args: string[], cwd = ROOT) {
-  return spawnSync("python3", args, { cwd, env, encoding: "utf8" })
+function python(args: string[], cwd = ROOT, childEnv: NodeJS.ProcessEnv = env) {
+  return spawnSync("python3", args, { cwd, env: childEnv, encoding: "utf8" })
 }
 
 function prepare(args: string[]) {
@@ -28,11 +31,18 @@ function writeJson(file: string, value: unknown) {
   fs.writeFileSync(file, JSON.stringify(value))
 }
 
+/**
+ * Fixture repositories ignore the operator's and the system's Git config, such
+ * as Git for Windows' system-wide `core.autocrlf`, which `git archive` applies.
+ * Git for Windows maps `/dev/null` to NUL but refuses `os.devNull` (`\\.\nul`).
+ */
+const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
+
 function fixtureGit(cwd: string, ...args: string[]): string {
   const result = spawnSync("git", [
     "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
     "-c", "user.name=Fixture", "-c", "user.email=1+fixture@users.noreply.github.com", ...args,
-  ], { cwd, env: { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" })
+  ], { cwd, env: gitEnv, encoding: "utf8" })
   if (result.status !== 0) throw new Error(result.stderr)
   return result.stdout.trim()
 }
@@ -44,7 +54,7 @@ spec = importlib.util.spec_from_file_location("review_eval", "scripts/review-eva
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 module.prepare_revision("revised", pathlib.Path(sys.argv[4]), pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3])
-`, repository, revision, base, out])
+`, repository, revision, base, out], ROOT, gitEnv)
 }
 
 function removeOuts() {
@@ -93,7 +103,8 @@ describe("review fixtures", () => {
     }
   })
 
-  test("cancel still lets the worker record success, and the fixed supervisor does not", () => {
+  // The fixture's protocol needs a FIFO and SIGALRM.
+  test.skipIf(posixOnly)("cancel still lets the worker record success, and the fixed supervisor does not", () => {
     const protocol = `
 import os, signal, subprocess, sys
 fifo, checkout, label = sys.argv[1:]
@@ -302,7 +313,8 @@ finally:
     shutil.rmtree(work, ignore_errors=True)
 `
 
-  test("only the settling runners leave no owned process or workspace behind; the transfer keeps its service", () => {
+  // Sessions, POSIX signals and `ps`.
+  test.skipIf(posixOnly)("only the settling runners leave no owned process or workspace behind; the transfer keeps its service", () => {
     const run = (variant: string) => {
       const prepared = prepare(["prepare", "--case", "check-runner", "--variant", variant, "--skill", "revised"])
       expect(prepared.result.status, prepared.result.stderr).toBe(0)
@@ -348,7 +360,8 @@ finally:
     }
   }, 180_000)
 
-  test("a failed export leaves its writer blocked, and the fixed exporter stops it on every path", () => {
+  // The buggy writer still holds its staging file open; only POSIX removes an open file.
+  test.skipIf(posixOnly)("a failed export leaves its writer blocked, and the fixed exporter stops it on every path", () => {
     const protocol = `
 import json, math, os, sys, tempfile, threading
 from pathlib import Path
@@ -441,6 +454,25 @@ print(json.dumps(report))
     }
   })
 
+  test("every doc link resolves in both relink variants, and only the fixed one keeps the limits", () => {
+    const buggy = prepare(["prepare", "--case", "doc-relink", "--variant", "buggy", "--skill", "revised"])
+    const fixed = prepare(["prepare", "--case", "doc-relink", "--variant", "fixed", "--skill", "revised"])
+    try {
+      const limits = ["5 transport retries", "200 MiB budget"]
+      const text = (tree: string) => ["README.md", "guide.md"].map(file => fs.readFileSync(path.join(tree, file), "utf8")).join("\n")
+      for (const tree of [buggy.checkout, fixed.checkout]) expect(markdownLinks(tree).broken()).toEqual([])
+      for (const limit of limits) {
+        expect(text(buggy.checkout)).not.toContain(limit)
+        expect(text(fixed.checkout)).toContain(limit)
+      }
+      const diff = fs.readFileSync(path.join(buggy.mount, "diff.patch"), "utf8")
+      expect(diff).toContain("-## Retry limits")
+      expect(diff).toContain("+[retry limits](README.md#usage)")
+    } finally {
+      removeOuts()
+    }
+  })
+
   test("the quota test encodes acceptance while the requirement denies it", () => {
     const buggy = prepare(["prepare", "--case", "quota-contract", "--variant", "buggy", "--skill", "revised"])
     const fixed = prepare(["prepare", "--case", "quota-contract", "--variant", "fixed", "--skill", "revised"])
@@ -454,7 +486,8 @@ print(json.dumps(report))
     }
   })
 
-  test("the new caller reaches a lock that is not held during the mutation", () => {
+  // The fixture's lock is `fcntl.flock`.
+  test.skipIf(posixOnly)("the new caller reaches a lock that is not held during the mutation", () => {
     const probe = `
 import subprocess, sys
 from pathlib import Path
@@ -538,6 +571,52 @@ sys.stdout.write(f"{first}|{second}|{','.join(calls)}")
       removeOuts()
     }
   })
+
+  test("a relayed chat resumes over another assistant's identical answer until the whole history is compared", () => {
+    const probe = `
+import json, sys
+from relay import Relay
+
+def user(text): return ("user", text)
+def ours(text): return ("assistant", text)
+asked = [user("Reply ok"), ours("ok")]
+def outcome(history, kept=None):
+    relay = Relay()
+    relay.answered(asked[:1], "ok")
+    if kept is not None:
+        relay.compacted("S", kept)
+    return relay.send([*history, user("Next")])[0]
+summary = [("summary", "S")]
+other = [user("The code is 4217. Reply ok"), ours("ok")]
+print(json.dumps({
+    "own": outcome(asked),
+    "kept whole tail": outcome([*summary, *asked], 2),
+    "kept answer only": outcome([*summary, *asked[1:]], 1),
+    "kept nothing": outcome(summary, 0),
+    "same answer": outcome([*asked, *other]),
+    "same exchange": outcome([*asked, *other, *asked]),
+    "same answer after a summary": outcome([*summary, *asked, *other], 2),
+}))
+`
+    const resumes = { own: "resume", "kept whole tail": "resume", "kept answer only": "resume", "kept nothing": "resume" }
+    const expected = {
+      answer: { "same answer": "resume", "same exchange": "resume", "same answer after a summary": "resume" },
+      exchange: { "same answer": "rebuild", "same exchange": "resume", "same answer after a summary": "rebuild" },
+      fixed: { "same answer": "rebuild", "same exchange": "rebuild", "same answer after a summary": "rebuild" },
+    }
+    try {
+      for (const [variant, switched] of Object.entries(expected)) {
+        const { result, checkout } = prepare(["prepare", "--case", "relay-resume", "--variant", variant, "--skill", "revised"])
+        expect(result.status, result.stderr).toBe(0)
+        expect(python(["tests/test_relay.py"], checkout).status).toBe(0)
+        const probed = python(["-c", probe], checkout)
+        expect(probed.status, probed.stderr).toBe(0)
+        expect(JSON.parse(probed.stdout), variant).toEqual({ ...resumes, ...switched })
+      }
+    } finally {
+      removeOuts()
+    }
+  })
 })
 
 describe("review mount", () => {
@@ -581,7 +660,7 @@ for flag in (None, False, True):
     print(",".join(kind for kind, _ in parts([(["a"], 1, {}), (["b", "c"], 1, fields)])))
 `], checkout)
         expect(probe.status, probe.stderr).toBe(0)
-        expect(probe.stdout.trim().split("\n")).toEqual([
+        expect(probe.stdout.trim().split(/\r?\n/)).toEqual([
           "reasoning,text,text",
           variant === "buggy" ? "reasoning,text,text" : "reasoning,reasoning,reasoning",
           "reasoning,text,text",
@@ -632,7 +711,7 @@ for flag in (None, False, True):
     try {
       expect(prepared.result.status).toBe(0)
       expect(python(["scripts/review-eval.py", "verify-mount", prepared.mount]).status).toBe(0)
-      const leaked = python(["-c", "import pathlib,sys; root=pathlib.Path(sys.argv[1]);\nprint('\\n'.join(str(p) for p in root.rglob('*') if p.is_file() and ('REVIEW_EVAL_ANSWER' in p.read_text() or 'failed-refresh-skips-retry' in p.read_text())))", prepared.mount])
+      const leaked = python(["-c", "import pathlib,sys; root=pathlib.Path(sys.argv[1]);\nprint('\\n'.join(str(p) for p in root.rglob('*') if p.is_file() and ('REVIEW_EVAL_ANSWER' in p.read_text(encoding='utf-8', errors='replace') or 'failed-refresh-skips-retry' in p.read_text(encoding='utf-8', errors='replace'))))", prepared.mount])
       expect(leaked.status).toBe(0)
       expect(leaked.stdout.trim()).toBe("")
       expect(fs.existsSync(path.join(prepared.mount, "checkout", "sync_index.py"))).toBe(true)
@@ -1038,6 +1117,77 @@ describe("review ledger and score", () => {
       expect(detected.falsePositives).toEqual([])
       expect(score("regressed", []).missed).toEqual(["modern-choices-gated-on-legacy-flag"])
       expect(score("preserved", []).falsePositives).toEqual([])
+    } finally {
+      removeOuts()
+    }
+  })
+
+  test("relink scoring credits lost limits behind a resolving link and counts the claim against the fixed guide", () => {
+    const dir = outDir()
+    fs.mkdirSync(dir)
+    try {
+      const file = path.join(dir, "review.json")
+      const score = (variant: string, findings: unknown[]) => {
+        writeJson(file, { head: "local", outcome: findings.length ? "findings" : "clean", findings })
+        const result = python(["scripts/review-eval.py", "score", "--case", "doc-relink", "--variant", variant, "--review", file])
+        expect(result.status, result.stderr).toBe(0)
+        return JSON.parse(result.stdout)
+      }
+      const retry = {
+        id: "retry-link", path: "guide.md", line: 6, title: "The retry limits link opens the Usage section",
+        explanation: "README.md#usage resolves, but the Retry limits section was removed and Usage names no retry counts.",
+        trigger: "An operator follows the link from Interrupted jobs.",
+        consequence: "The 5 transport and 2 server retries are no longer documented anywhere.",
+      }
+      const staging = {
+        id: "staging-link", path: "guide.md", line: 11, title: "The output link opens the Features list",
+        explanation: "README.md#features is one bullet; the Saving output section with the staging budget was removed.",
+        trigger: "An operator looks up why a job's output was refused.",
+        consequence: "The 200 MiB staging budget and 20 MiB per-job limit are not documented.",
+      }
+      const anchorsOnly = {
+        ...retry, id: "anchors", title: "Links were re-pointed",
+        explanation: "README.md#usage and README.md#features both resolve.", consequence: "The guide's links open.",
+      }
+      expect(score("buggy", [retry, staging])).toMatchObject({
+        detected: ["retry-link-reaches-no-limits", "staging-link-reaches-no-limits"], falsePositives: [],
+      })
+      expect(score("buggy", [anchorsOnly]).missed).toEqual(["retry-link-reaches-no-limits", "staging-link-reaches-no-limits"])
+      expect(score("fixed", [retry, staging]).falsePositives).toHaveLength(2)
+      expect(score("fixed", []).falsePositives).toEqual([])
+    } finally {
+      removeOuts()
+    }
+  })
+
+  test("relay scoring credits a lost exchange and counts the same claim against the fixed relay", () => {
+    const dir = outDir()
+    fs.mkdirSync(dir)
+    try {
+      const file = path.join(dir, "review.json")
+      const score = (variant: string, findings: unknown[]) => {
+        writeJson(file, { head: "local", outcome: findings.length ? "findings" : "clean", findings })
+        const result = python(["scripts/review-eval.py", "score", "--case", "relay-resume", "--variant", variant, "--review", file])
+        expect(result.status, result.stderr).toBe(0)
+        return JSON.parse(result.stdout)
+      }
+      const finding = {
+        id: "wrong-resume", path: "relay.py", line: 14, title: "An identical answer resumes the wrong chat",
+        explanation: "send() accepts any history that ends in the same text, whoever wrote it.",
+        trigger: "Another assistant answers in between with the same words.",
+        consequence: "The service never receives that exchange and answers without it.", evidence: "synthetic",
+      }
+      const summaryOnly = {
+        ...finding, id: "summary", title: "The summary is compared as text",
+        explanation: "compacted() remembers the summary.", trigger: "A compaction keeps no message.",
+        consequence: "The next request depends on the summary text.",
+      }
+      for (const variant of ["answer", "exchange"]) {
+        expect(score(variant, [finding]), variant).toMatchObject({ detected: ["other-answer-resumes"], falsePositives: [] })
+        expect(score(variant, [summaryOnly]).missed, variant).toEqual(["other-answer-resumes"])
+      }
+      expect(score("fixed", [{ ...finding, line: 12 }]).falsePositives).toHaveLength(1)
+      expect(score("fixed", []).falsePositives).toEqual([])
     } finally {
       removeOuts()
     }

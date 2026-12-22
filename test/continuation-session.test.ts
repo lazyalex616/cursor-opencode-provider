@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { sessionManager, type CursorSession } from "../src/session.js"
@@ -354,6 +355,57 @@ describe("extractTrailingToolResults", () => {
     expect(extractTrailingToolResults(unmarked).map((r) => r.media)).toEqual([undefined, undefined, [shot]])
   })
 
+  const contentResult = (execId: number, toolName: string, text: string) => ({
+    role: "tool",
+    content: [{ type: "tool-result", toolCallId: `cursor_live_${execId}`, toolName, output: { type: "content", value: [{ type: "text", text }] } }],
+  })
+  const readStep = (value: string, file: Record<string, unknown>) => [
+    contentResult(6, "read", value),
+    { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, file] },
+  ] as LanguageModelV3CallOptions["prompt"]
+  const png = { type: "file", mediaType: "image/png", data: "iVBORw0KGgo=", filename: "shot.png" }
+  const pdf = { type: "file", mediaType: "application/pdf", data: "JVBERi0=", filename: "doc.pdf" }
+
+  it.each([
+    ["Image read successfully", png],
+    ["PDF read successfully", pdf],
+    ["Image read successfully: /work/shots/shot one [v2].png [image/png]", png],
+    ["Image read successfully: shot.webp [image/webp]", png],
+    ["PDF read successfully: /work/doc.pdf [application/pdf]", pdf],
+  ])("attributes a media read's file for read text %j", (value, file) => {
+    expect(extractTrailingToolResults(readStep(value, file))[0]?.media).toEqual([file])
+    const several = extractTrailingToolResults([toolMsg("live", 1), ...readStep(value, file)] as LanguageModelV3CallOptions["prompt"])
+    expect(several.map((r) => r.media)).toEqual([undefined, [file]])
+  })
+
+  it.each([
+    "Image read successfully: /work/shot.png",
+    "Image read successfully: /work/shot.png [image/png] and more",
+    "Image read successfully [image/png]",
+    "PDF read successfully: /work/doc.pdf [image/png]",
+    "Image read successfully: /work/doc.pdf [application/pdf]",
+    "Audio read successfully: /work/a.mp3 [audio/mpeg]",
+    // OpenCode 2.6.4 keeps media the model cannot take and says so in the text.
+    'PDF read successfully: /work/doc.pdf [application/pdf]ERROR: Cannot read "/work/doc.pdf" (this model does not support pdf input). Inform the user.',
+    'Audio read successfully: /work/a.wav [audio/wav]ERROR: Cannot read "/work/a.wav" (this model does not support audio input). Inform the user.',
+    "Image read successfully.\nIt shows a cat",
+  ])("leaves trailing media unattributed for read text %j", (value) => {
+    expect(extractTrailingToolResults(readStep(value, png))[0]?.media).toBeUndefined()
+    const several = extractTrailingToolResults([toolMsg("live", 1), ...readStep(value, png)] as LanguageModelV3CallOptions["prompt"])
+    expect(several.map((r) => r.media)).toEqual([undefined, undefined])
+  })
+
+  it("splits one media message across OpenCode 2.6.4 image and PDF reads and a media-only result", () => {
+    const badge = { type: "file", mediaType: "image/png", data: "YmFkZ2U=" }
+    const step = [
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "cursor_live_1", toolName: "parity_get_status_badge", output: { type: "text", value: "Media attached in the following user message." } }] },
+      contentResult(2, "read", "Image read successfully: shot.png [image/png]"),
+      contentResult(3, "read", "PDF read successfully: /work/doc.pdf [application/pdf]"),
+      { role: "user", content: [{ type: "text", text: "Attached media from tool result:" }, badge, png, pdf] },
+    ] as LanguageModelV3CallOptions["prompt"]
+    expect(extractTrailingToolResults(step).map((r) => r.media)).toEqual([[badge], [png], [pdf]])
+  })
+
   it("keeps plan-mode reminders off the tool result while attributing trailing media", () => {
     const image = { type: "file", mediaType: "image/png", data: "iVBORw0KGgo=", filename: "shot.png" }
     const read = {
@@ -575,8 +627,8 @@ describe("deliverContinuationResults", () => {
 
   it("upgrades a host-authorized external edit read to complete content", async () => {
     const writes: Uint8Array[] = []
-    const root = fs.mkdtempSync(path.join("/tmp", "cursor-edit-workspace-"))
-    const externalRoot = fs.mkdtempSync(path.join("/tmp", "cursor-edit-authorized-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-workspace-"))
+    const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-authorized-"))
     const target = path.join(externalRoot, "large.ts")
     const source = `${"export const line = true\n".repeat(3000)}export const tail = true\n`
     fs.writeFileSync(target, source)
@@ -615,7 +667,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["symlink", "replacement"])("does not upgrade an authorized read after a %s swaps its target", async kind => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-swapped-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-swapped-"))
     try {
       const target = path.join(root, "target.txt")
       const secret = path.join(root, "secret.txt")
@@ -645,7 +697,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["permission_denied", "rejected", "interrupted"] as const)("does not upgrade a correlated read marked %s without error text", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-read-status-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-read-status-"))
     const target = path.join(root, "target.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {
@@ -667,7 +719,7 @@ describe("deliverContinuationResults", () => {
   })
 
   it.each(["The user denied this read", "read failed", ""])("never upgrades a failed correlated workspace read (%s)", async failure => {
-    const root = fs.mkdtempSync("/tmp/cursor-edit-denied-")
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-edit-denied-"))
     const target = path.join(root, "secret.txt")
     fs.writeFileSync(target, "must-not-disclose")
     try {

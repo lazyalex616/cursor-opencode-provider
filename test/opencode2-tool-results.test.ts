@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import path from "node:path"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { extractTrailingToolResults, extractPromptHistory, hasApprovedUncorrelatedPlanStageResult } from "../src/language-model.js"
+import { earlyRowToolCallId } from "../src/early-tool-rows.js"
 import { nativeToolFailure, nativeToolRefusal, preserveNativeToolResults, toolResultFailure, TOOL_RESULT_STATUS_KEY } from "../src/opencode2/tool-results.js"
 import { buildExecClientMessages, buildTypedExecResult } from "../src/protocol/tools.js"
 import { CURSOR_PLAN_STAGE_TOOL } from "../src/protocol/create-plan.js"
@@ -34,6 +36,38 @@ describe("native OpenCode result status", () => {
     expect(result.media).toBeUndefined()
     expect(toolResultFailure(stamped[0].content[0].providerMetadata, "cursor_other_1")).toBeUndefined()
     expect(JSON.stringify(extractPromptHistory(lower(stamped), { toolResults: "all", preserveTrailingUser: true }))).toContain("Permission denied: edit")
+  })
+
+  test("keeps a hosted edit's failure when Cursor history is rebuilt", () => {
+    const row = (key: string) => ({ id: earlyRowToolCallId("session", key), name: "edit", providerExecuted: true })
+    const failed = { error: { type: "tool.execution", message: "Cursor's edit of a.ts failed: not found." }, content: [] }
+    const input = [{ role: "assistant", content: [
+      { ...row("failed"), type: "tool-result", result: { type: "error", value: failed } },
+      { ...row("done"), type: "tool-result", result: { type: "text", value: "Cursor finished this edit." } },
+    ] }, { role: "assistant", content: [{ type: "text", text: "Next." }] }]
+    const saved = structuredClone(input)
+    const stamped = preserveNativeToolResults(input, new Map(), "cursor")
+    const history = JSON.stringify(extractPromptHistory(lower(stamped.slice(0, 1)), { toolResults: "all", preserveTrailingUser: true }))
+    expect(history).toContain(`\\"callId\\":\\"${row("failed").id}\\",\\"status\\":\\"error\\"}:\\nCursor's edit of a.ts failed: not found.`)
+    expect(history).toContain(`\\"callId\\":\\"${row("done").id}\\",\\"status\\":\\"completed\\"}:\\nCursor finished this edit.`)
+    expect(stamped[1]).toBe(input[1])
+    expect(input).toEqual(saved)
+  })
+
+  test("keeps a host call next to its result when a later edit row becomes text", () => {
+    const pair = (key: string) => {
+      const row = { id: earlyRowToolCallId("session", key), name: "write", providerExecuted: true }
+      return [{ ...row, type: "tool-call", input: {} }, { ...row, type: "tool-result", result: { type: "text", value: key } }]
+    }
+    const before = { type: "text", text: "Creating files." }
+    const call = { type: "tool-call", id: earlyRowToolCallId("session", "one"), name: "write", input: {} }
+    const second = { ...call, id: "cursor_session_4" }
+    const input = [{ role: "assistant", content: [before, ...pair("zero"), call, ...pair("two"), second, ...pair("three")] }]
+    const saved = structuredClone(input)
+    const [message] = preserveNativeToolResults(input, new Map(), "other")
+    expect(message.content.map((part: any) => part.type === "text" ? /"value":"(\w+)"/.exec(part.text)?.[1] ?? part.text : part.id))
+      .toEqual(["Creating files.", "zero", "two", "three", call.id, second.id])
+    expect(input).toEqual(saved)
   })
 
   test.each(["text", "json", "content"])("does not interpret successful %s output as an error envelope", type => {
@@ -206,7 +240,8 @@ describe("Cursor failure and refusal wire arms", () => {
       const result = wire(field, "denied", refusal)[0].exec_client_message[field]
       expect(result.success).toBeUndefined()
       expect(result[field === "ls_result" ? "rejected" : refusal]).toBeDefined()
-      if (["write_result", "delete_result", "read_result", "ls_result"].includes(field)) expect(result[field === "ls_result" ? "rejected" : refusal].path).toBe("/workspace/source.txt")
+      // A relative result path resolves under the POSIX test root by the host's rules.
+      if (["write_result", "delete_result", "read_result", "ls_result"].includes(field)) expect(result[field === "ls_result" ? "rejected" : refusal].path).toBe(path.resolve("/workspace", "source.txt"))
     }
   })
 

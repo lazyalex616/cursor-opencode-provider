@@ -2,15 +2,39 @@
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode 2.x can keep native compaction for Cursor sessions while other sessions use `agents.compaction.model`. Set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` before startup ([#273](https://github.com/oakimov/cursor-opencode-provider/issues/273), [@clouddra](https://github.com/clouddra)).
+
+### Changed
+
+- `scripts/isolated-check.sh` reads media through each OpenCode major's read tool against a local Cursor stand-in, with no key, when a trusted pull request changes how read media reaches Cursor; `--live-read` runs it for any other diff. Every live run is needed while an installed OpenCode release differs from `scripts/live-host-versions.txt`.
+- `scripts/isolated-check.sh` switches live sessions between Cursor and a scripted strict model, and compacts them with either, when a trusted pull request changes what the next model receives. `--live-switch` runs it for any other diff ([#278](https://github.com/oakimov/cursor-opencode-provider/pull/278)).
+- A re-review of a new head posts its summary on that head and marks the earlier summary superseded, so GitHub records the commit that was reviewed. Same-head re-reviews still update the summary in place.
+- `scripts/isolated-check.sh` runs the live compaction check without `--live-compaction` when a trusted pull request changes compaction. It names needed live runs in `live_needed` even when checks fail, and exits 3 instead of 0 while any of them did not run.
+
 ### Fixed
 
 - OpenCode 2.x on Windows keeps the host's own shell, command, timeout and environment for native shell calls, and reports a command the host moved to the background at its deadline as a background job instead of an aborted run. The shell, permission and reservation tests now run on Windows with native fixtures while the POSIX adapter cases keep running on Linux and macOS ([@lazyalex616](https://github.com/lazyalex616)).
+- On Windows, an edit whose target path runs through an existing file goes to the host instead of being answered as a new empty file, and the shared usage cache never takes its lease over a regular file at the lease path ([@lazyalex616](https://github.com/lazyalex616)).
+- On Windows, saving a conversation snapshot or cache file no longer fails with `EPERM` while another provider copy is reading it, so the session keeps its checkpoint instead of rebuilding from full history on the next turn ([@lazyalex616](https://github.com/lazyalex616)).
+- Switching providers in OpenCode 1.x keeps pruned Cursor edit results out of the new model's request ([#279](https://github.com/oakimov/cursor-opencode-provider/pull/279)).
+- OpenCode 2.x no longer adds Cursor request options to other providers' turns and compactions, addressing the HTTP 400 errors reported with Google AI plan. It also leaves their local tool results unchanged ([#291](https://github.com/oakimov/cursor-opencode-provider/issues/291), [#292](https://github.com/oakimov/cursor-opencode-provider/pull/292), [@adonm](https://github.com/adonm)).
+- An image read with OpenCode 2.6.4's read tool reaches Cursor with its image again. 2.6.4 answers it with `Image read successfully: <path> [image/png]`, which the provider did not recognise, so it dropped the image OpenCode attaches after the result ([#304](https://github.com/oakimov/cursor-opencode-provider/issues/304), [#305](https://github.com/oakimov/cursor-opencode-provider/pull/305), [@nkoynov](https://github.com/nkoynov)).
+- OpenAI Chat models can compact or continue an OpenCode 2.x session containing Cursor edit status rows, and continue an OpenCode 1.x one. The request keeps each row's outcome as history ([#273](https://github.com/oakimov/cursor-opencode-provider/issues/273)).
+- Switching from another model back to Cursor no longer hides that model's work when its last reply had the same words as Cursor's last one, such as "done", also when the requests were the same or a compaction lies between. Cursor now gets the rebuilt history in those cases too ([#278](https://github.com/oakimov/cursor-opencode-provider/pull/278)).
+- After Cursor compacts an OpenCode 1.x session, the next turn continues Cursor's conversation instead of rebuilding it from history. The recent turns OpenCode repeats after the summary were taken for another model's ([#278](https://github.com/oakimov/cursor-opencode-provider/pull/278)).
+- OpenCode 1.x no longer compacts a Cursor session several times in a row when another model writes the summary. Cursor kept its old conversation if the turns OpenCode kept ended on Cursor's answer, so the summary freed no context ([#278](https://github.com/oakimov/cursor-opencode-provider/pull/278)).
+- Cursor answers the message that made OpenCode compact the session. OpenCode can accept a message and compact before sending it. After Cursor's own summary, OpenCode 2.x lost that message, and OpenCode 1.x lost a long one sent right after a switch to a model with a lower limit. Cursor went on with the summarized task instead ([#278](https://github.com/oakimov/cursor-opencode-provider/pull/278)).
+- OpenCode 2.x no longer resumes the conversation from before another model's compaction when it shuts down right after that compaction ([#278](https://github.com/oakimov/cursor-opencode-provider/pull/278)).
+- A failed Cursor edit status row stays a failure when OpenCode 2.x history is rebuilt for Cursor.
 - OpenCode 2.x usage view shows the allowance of Enterprise and team members for whom Cursor's usage service reports no plan usage, read from the Cursor dashboard's usage summary for the account's team: the member's own allowance as Total, otherwise the team's pooled allowance as Team, with on-demand usage and the dashboard's billing cycle. An empty billing cycle no longer sets a wrong reset ([#272](https://github.com/oakimov/cursor-opencode-provider/issues/272), [@lazyalex616](https://github.com/lazyalex616)).
 - OpenCode 2.x keeps usage separate across accounts on case-insensitive filesystems and retains service data when the dashboard URL is invalid.
 - Keep native edits small on CRLF files and avoid wrong-line replacements on repeated or mixed-ending lines. Handle a leading UTF-8 BOM and single blank lines ([#280](https://github.com/oakimov/cursor-opencode-provider/issues/280), [#281](https://github.com/oakimov/cursor-opencode-provider/pull/281), [@lazyalex616](https://github.com/lazyalex616)).
 - Windows no longer flashes a console window at the start of each Cursor turn, or when the device id is read, under OpenCode's background service. The provider's `git`, `reg` and `ioreg` calls now run hidden and without a shell, and the `ps` PID-age check no longer runs on Windows ([#271](https://github.com/oakimov/cursor-opencode-provider/issues/271), [@lazyalex616](https://github.com/lazyalex616)).
 - OpenCode 2.x no longer repeats a background shell completion when a session returns from compaction in another location or after a plugin reload. Pending host notes also survive a failed snapshot transfer within the same process ([#269](https://github.com/oakimov/cursor-opencode-provider/issues/269), [@nkoynov](https://github.com/nkoynov)).
 - Skip automatic copies of input images into cache assets when the host plan agent is active or the session denies edits. Images stay in the conversation, and explicit workspace saves use host permissions. ([#274](https://github.com/oakimov/cursor-opencode-provider/pull/274), [@clouddra](https://github.com/clouddra))
+- Preserve same-named files during image generation, including parallel generations. Ask permission again if the target changes. Saves, refusals, failures and the save tool's path name the file as Cursor staged it, also under a symlinked folder, and only a confirmed save reports success ([#289](https://github.com/oakimov/cursor-opencode-provider/pull/289), [@lazyalex616](https://github.com/lazyalex616)).
 
 ## [0.10.0] - 2026-12-13
 

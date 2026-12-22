@@ -75,13 +75,19 @@ async function child(script: string, input: unknown): Promise<string> {
   return output
 }
 
-async function publishFromChild(filePath: string, bytes: Uint8Array) {
+async function publishFromChild(filePath: string, bytes: Uint8Array, waitForRelease = false) {
+  // `waitForRelease` publishes through the provider's own replace helper, as
+  // another provider process saves: on Windows it waits for open handles.
   await child(`
     const fs = await import("node:fs/promises")
-    const { filePath, bytes } = JSON.parse(await Bun.stdin.text())
+    const { filePath, bytes, helper } = JSON.parse(await Bun.stdin.text())
     await fs.writeFile(filePath + ".writer", Buffer.from(bytes, "base64"))
-    await fs.rename(filePath + ".writer", filePath)
-  `, { filePath, bytes: Buffer.from(bytes).toString("base64") })
+    if (helper) await (await import(helper)).replaceFile(filePath + ".writer", filePath)
+    else await fs.rename(filePath + ".writer", filePath)
+  `, {
+    filePath, bytes: Buffer.from(bytes).toString("base64"),
+    helper: waitForRelease ? new URL("../src/fs-replace.ts", import.meta.url).href : undefined,
+  })
 }
 
 afterAll(async () => {
@@ -349,10 +355,18 @@ describe("bounded conversation maintenance", () => {
         sessionKey, conversationId: "owned", blobs: [], requestContext: { rules_info_complete: true },
       }, now)
       const filePath = conversationCacheFilePath(cacheDir, sessionKey)
+      // Windows cannot replace a name while the invalidation descriptor is
+      // open; a writer waits for it to close instead, so its replacement lands
+      // after the truncation. Publish concurrently there rather than inside it.
+      const waits = process.platform === "win32" && barrier === "after-invalidate-open"
+      let published: Promise<void> | undefined
       setConversationPersistenceHookForTests(async phase => {
-        if (phase === barrier) await publishFromChild(filePath, gzipSync(protobufSnapshot(now, "replacement")))
+        if (phase !== barrier) return
+        published = publishFromChild(filePath, gzipSync(protobufSnapshot(now, "replacement")), waits)
+        if (!waits) await published
       })
       await discardPersistedConversation(cacheDir, sessionKey)
+      await published
       resetConversationPersistenceForTests()
       expect((await getPersistedConversation(cacheDir, sessionKey, now))?.conversationId).toBe("replacement")
     }
@@ -388,7 +402,10 @@ describe("bounded conversation maintenance", () => {
       else setConversationPersistenceHookForTests(async phase => {
         if (phase === "before-invalidate") await replace()
       })
-      await expect(discardPersistedConversation(cacheDir, sessionKey)).rejects.toMatchObject({ code: "ELOOP" })
+      // Windows has no O_NOFOLLOW, so the open follows the link there; the
+      // identity check still refuses to truncate the file it points to.
+      if (process.platform === "win32") await discardPersistedConversation(cacheDir, sessionKey)
+      else await expect(discardPersistedConversation(cacheDir, sessionKey)).rejects.toMatchObject({ code: "ELOOP" })
       expect(await readFile(unrelated, "utf8")).toBe("preserve these bytes")
       resetConversationPersistenceForTests()
     }
@@ -399,7 +416,10 @@ describe("bounded conversation maintenance", () => {
     const filePath = await snapshot(cacheDir)
     expect(await getPersistedConversation(cacheDir, sessionKey, now)).toBeDefined()
     await writeFile(path.join(conversationCacheDirectoryPath(cacheDir), ".gc"), "not a directory")
-    await expect(discardPersistedConversation(cacheDir, sessionKey)).rejects.toMatchObject({ code: "ENOTDIR" })
+    // Windows reports a path through a regular file as missing (ENOENT), not
+    // ENOTDIR, so there quarantine inspection finds nothing instead of failing.
+    if (process.platform === "win32") await discardPersistedConversation(cacheDir, sessionKey)
+    else await expect(discardPersistedConversation(cacheDir, sessionKey)).rejects.toMatchObject({ code: "ENOTDIR" })
     expect((await stat(filePath)).size).toBe(0)
   })
 
@@ -427,14 +447,20 @@ describe("bounded conversation maintenance", () => {
     const cacheDir = await root()
     const filePath = await snapshot(cacheDir)
     expect(await getPersistedConversation(cacheDir, sessionKey, now)).toBeDefined()
+    // The initial read starts a collector that can remove an empty quarantine directory.
+    await waitForConversationMaintenanceForTests(cacheDir, now)
     const directory = path.join(conversationCacheDirectoryPath(cacheDir), ".gc", path.basename(filePath))
     await mkdir(directory, { recursive: true })
     const moved = path.join(directory, "moved.snapshot")
     await rename(filePath, moved)
+    let restored = false
     setConversationPersistenceHookForTests(async (phase, candidate) => {
-      if (phase === "before-invalidate" && candidate === moved) await rename(moved, filePath)
+      if (phase !== "before-invalidate" || candidate !== moved) return
+      await rename(moved, filePath)
+      restored = true
     })
     await discardPersistedConversation(cacheDir, sessionKey)
+    expect(restored).toBe(true)
     resetConversationPersistenceForTests()
     expect(await getPersistedConversation(cacheDir, sessionKey, now)).toBeUndefined()
   })

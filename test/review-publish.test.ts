@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { systemPath } from "./system-path.js"
+import { posixOnly } from "./platform.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
 // under ordinary machine load, unevenly across cases.
@@ -22,7 +23,8 @@ function selectedPython(): string {
   return found
 }
 
-const python = selectedPython()
+// The publisher needs an absolute POSIX interpreter, `fcntl` and shebangs; it does not run on Windows.
+const python = posixOnly ? "" : selectedPython()
 
 function publisherArgs(args: string[], script = path.join(root, "scripts/review-publish.py")): string[] {
   // Keep the real JWT/HTTP construction; route only the HTTPS boundary to fake gh.
@@ -84,7 +86,7 @@ function generateAppKey(): { pem: Buffer; pub: Buffer } {
 // openssl, left the directory it had just created behind.
 let appKey: { pem: Buffer; pub: Buffer } | undefined
 beforeAll(() => {
-  appKey = generateAppKey()
+  if (!posixOnly) appKey = generateAppKey()
 })
 
 function writeAppKey(state: string): void {
@@ -844,7 +846,7 @@ function queuedOnLock(child: ChildProcess, state: string): boolean {
   return fs.existsSync(marker) && fs.readFileSync(marker, "utf8") === String(child.pid)
 }
 
-describe("review publication", () => {
+describe.skipIf(posixOnly)("review publication", () => {
   it("reports App configuration without reading credentials or calling GitHub", () => {
     const { directory, bin, state } = freshReview("review-auth-info-")
     const env = { PATH: `${bin}:${SYSTEM_PATH}`, GH_STATE: state, GH_TOKEN: "synthetic-user-token" }
@@ -2649,7 +2651,7 @@ function structuredResult(overrides: Record<string, unknown> = {}) {
   }
 }
 
-describe("review summary updates", () => {
+describe.skipIf(posixOnly)("review summary updates", () => {
   function fixture() {
     const f = freshReview("review-update-")
     const env = { PATH: `${f.bin}:${SYSTEM_PATH}`, GH_STATE: f.state }
@@ -2657,7 +2659,8 @@ describe("review summary updates", () => {
       id: 7, state: "COMMENTED", user: { id: 77, login: "reviewer[bot]" },
       body: `No actionable findings.\n\n<!-- cursor-review:${"d".repeat(64)} -->\n`,
       html_url: "https://github.com/oakimov/cursor-opencode-provider/pull/156#pullrequestreview-7",
-      commit_id: "a".repeat(40),
+      // An update re-reviews the same head; a new head supersedes (below).
+      commit_id: head,
     }
     fs.writeFileSync(path.join(f.state, "reviews.json"), JSON.stringify([{ request: {}, review: original }]))
     const listed = run(["reviews", "oakimov", "cursor-opencode-provider", "156"], env)
@@ -3446,7 +3449,7 @@ function resolutionsOf(state: string): string[] {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean) : []
 }
 
-describe("review artifact retention", () => {
+describe.skipIf(posixOnly)("review artifact retention", () => {
   it("defaults to the harness store rather than the process temp directory or working directory", () => {
     const { directory, bin, state } = freshReview("review-default-store-")
     try {
@@ -3572,7 +3575,7 @@ describe("review artifact retention", () => {
   })
 })
 
-describe("review thread resolution", () => {
+describe.skipIf(posixOnly)("review thread resolution", () => {
   it("reads all replies and pages, then resolves only approved fixed or refuted findings as the App", () => {
     const fixture = freshReview("review-resolve-")
     const { directory, payload, approval, state } = fixture
@@ -3883,7 +3886,7 @@ describe("review thread resolution", () => {
   })
 })
 
-describe("review evidence gate", () => {
+describe.skipIf(posixOnly)("review evidence gate", () => {
   it("requires failed checks to be adjudicated beyond their baseline provenance", () => {
     const { directory, payload, bin, state } = freshReview("review-diagnostics-")
     const env = { PATH: `${bin}:${SYSTEM_PATH}`, GH_STATE: state }
@@ -4336,5 +4339,114 @@ describe("review evidence gate", () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true })
     }
+  })
+})
+
+describe.skipIf(posixOnly)("review supersession on a new head", () => {
+  const older = "a".repeat(40)
+  const original = {
+    id: 7, state: "COMMENTED", user: { id: 77, login: "review-publisher[bot]" },
+    body: `No actionable findings.\n\n<!-- cursor-review:${"d".repeat(64)} -->\n`,
+    html_url: "https://github.com/oakimov/cursor-opencode-provider/pull/156#pullrequestreview-7",
+    commit_id: older,
+  }
+  const reviewsIn = (state: string) => JSON.parse(fs.readFileSync(path.join(state, "reviews.json"), "utf8")) as
+    Array<{ review: { id: number; body: string; commit_id: string } }>
+  const puts = (state: string) => callsOf(state).filter(line => line.startsWith("PUT ")).length
+
+  function fixture(target: Record<string, unknown> = {}, kind: "supersede" | "update" = "supersede") {
+    const f = freshReview("review-supersede-")
+    const env = { PATH: `${f.bin}:${SYSTEM_PATH}`, GH_STATE: f.state }
+    const earlier = { ...original, ...target }
+    fs.writeFileSync(path.join(f.state, "reviews.json"), JSON.stringify([{ request: {}, review: earlier }]))
+    const listed = run(["reviews", "oakimov", "cursor-opencode-provider", "156"], env)
+    expect(listed.status, listed.stderr).toBe(0)
+    const [snapshot] = JSON.parse(listed.stdout)
+    const source = path.join(f.directory, "result.json")
+    fs.writeFileSync(source, JSON.stringify({
+      ...structuredResult({ outcome: "clean", findings: [], diff: [] }),
+      [kind]: { review: snapshot.id, author: snapshot.user.id, bodySha256: snapshot.bodySha256 },
+    }))
+    const rendered = renderReview(source, f.payload, env)
+    expect(rendered.status, rendered.stderr).toBe(0)
+    expect(run(["stamp", f.payload], env).status).toBe(0)
+    expect(approve(f.payload, f.approval, env).status).toBe(0)
+    return { ...f, env }
+  }
+
+  it("refuses to edit a summary of another commit in place", () => {
+    const f = fixture({}, "update")
+    try {
+      const refused = run(["post", f.payload, f.approval], f.env)
+      expect(refused.status).not.toBe(0)
+      expect(refused.stderr).toContain("posted on another commit")
+      expect(postsOf(f.state)).toBe(0)
+      expect(puts(f.state)).toBe(0)
+      expect(reviewsIn(f.state)[0]!.review.body).toBe(original.body)
+    } finally { fs.rmSync(f.directory, { recursive: true, force: true }) }
+  })
+
+  it("posts a new summary on the new head and marks the earlier one superseded, once", () => {
+    const f = fixture()
+    try {
+      const posted = run(["post", f.payload, f.approval], f.env)
+      expect(posted.status, posted.stderr).toBe(0)
+      const rows = reviewsIn(f.state)
+      expect(rows).toHaveLength(2)
+      const created = rows[1]!.review
+      expect(created.commit_id).toBe(head)
+      expect(created.body).toContain("<!-- cursor-review:")
+      expect(rows[0]!.review.body).toBe(
+        `Superseded by the review of ${head}: https://github.com/oakimov/cursor-opencode-provider/pull/156#pullrequestreview-${created.id}`)
+      expect(rows[0]!.review.body).not.toContain("<!-- cursor-review:")
+      expect(postsOf(f.state)).toBe(1)
+      expect(puts(f.state)).toBe(1)
+      expect(run(["post", f.payload, f.approval], f.env).status).toBe(0)
+      expect(postsOf(f.state)).toBe(1)
+      expect(puts(f.state)).toBe(1)
+    } finally { fs.rmSync(f.directory, { recursive: true, force: true }) }
+  })
+
+  it("finishes an interrupted supersede on the next post without posting again", () => {
+    const f = fixture()
+    try {
+      const interrupted = run(["post", f.payload, f.approval], { ...f.env, GH_UPDATE_FAIL: "1" })
+      expect(interrupted.status).not.toBe(0)
+      expect(interrupted.stderr).toContain("run post again")
+      expect(postsOf(f.state)).toBe(1)
+      expect(reviewsIn(f.state)[0]!.review.body).toBe(original.body)
+      const resumed = run(["post", f.payload, f.approval], f.env)
+      expect(resumed.status, resumed.stderr).toBe(0)
+      expect(postsOf(f.state)).toBe(1)
+      expect(reviewsIn(f.state)[0]!.review.body).toStartWith(`Superseded by the review of ${head}:`)
+    } finally { fs.rmSync(f.directory, { recursive: true, force: true }) }
+  })
+
+  it.each(["same-head", "changed", "author"])("refuses a supersede target that is not the approved earlier summary (%s)", change => {
+    const f = fixture(change === "same-head" ? { commit_id: head } : {})
+    try {
+      const rows = reviewsIn(f.state)
+      if (change === "changed") rows[0]!.review.body += "Concurrent edit"
+      if (change === "author") (rows[0]!.review as unknown as { user: { id: number } }).user = { id: 78 }
+      fs.writeFileSync(path.join(f.state, "reviews.json"), JSON.stringify(rows))
+      expect(run(["post", f.payload, f.approval], f.env).status).not.toBe(0)
+      expect(postsOf(f.state)).toBe(0)
+      expect(puts(f.state)).toBe(0)
+    } finally { fs.rmSync(f.directory, { recursive: true, force: true }) }
+  })
+
+  it("does not render a result that both updates and supersedes", () => {
+    const f = freshReview("review-supersede-both-")
+    const env = { PATH: `${f.bin}:${SYSTEM_PATH}`, GH_STATE: f.state }
+    try {
+      const target = { review: 7, author: 77, bodySha256: "e".repeat(64) }
+      const source = path.join(f.directory, "result.json")
+      fs.writeFileSync(source, JSON.stringify({
+        ...structuredResult({ outcome: "clean", findings: [], diff: [] }), update: target, supersede: target,
+      }))
+      const rendered = renderReview(source, f.payload, env)
+      expect(rendered.status).not.toBe(0)
+      expect(rendered.stderr).toContain("supersede")
+    } finally { fs.rmSync(f.directory, { recursive: true, force: true }) }
   })
 })

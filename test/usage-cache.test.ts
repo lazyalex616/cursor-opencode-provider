@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test"
+import { afterEach, describe, expect, it, spyOn } from "bun:test"
+import * as files from "node:fs/promises"
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -14,6 +15,7 @@ import {
 import { USAGE_CACHE_DIR } from "../src/shared.js"
 import { USAGE_SNAPSHOT_VERSION, type CursorUsageSnapshot } from "../src/usage-limits.js"
 import { useTempHostCache } from "./host-cache.js"
+import { posixModes } from "./platform.js"
 
 useTempHostCache()
 
@@ -107,7 +109,7 @@ describe("readUsage", () => {
     const text = await readFile(fileA, "utf8")
     expect(text).not.toContain(tokenA)
     expect(text).not.toContain("user-a")
-    expect((await stat(fileA)).mode & 0o777).toBe(0o600)
+    if (posixModes) expect((await stat(fileA)).mode & 0o777).toBe(0o600)
     expect(await readdir(path.join(cacheRoot, USAGE_CACHE_DIR))).toHaveLength(2)
 
     // A second process starts with no memory of its own.
@@ -296,6 +298,36 @@ describe("readUsage", () => {
     }).then(() => undefined, (error: unknown) => error)
     expect(failure).toBeInstanceOf(UsageAccountChangedError)
     expect(await readdir(path.join(cacheRoot, USAGE_CACHE_DIR))).toEqual([])
+  })
+
+  it("checks the lease path again if a file appears between inspection and publication", async () => {
+    const cacheRoot = await root()
+    const lock = recordFile(cacheRoot, tokenA).replace(/\.json$/, ".lock")
+    const collision = Object.assign(new Error("publication lost"), { code: "EEXIST" })
+    const publish = spyOn(files, "rename").mockImplementationOnce(async (_candidate, target) => {
+      await writeFile(target, "other owner", { flag: "wx" })
+      throw collision
+    })
+    let fetches = 0
+    try {
+      await expect(readUsage(tokenA, { maxAgeMs: 30_000, cacheRoot, fetch: async () => snapshot(T0, ++fetches) }))
+        .rejects.toBe(collision)
+    } finally { publish.mockRestore() }
+    expect(fetches).toBe(0)
+    expect(await readFile(lock, "utf8")).toBe("other owner")
+    expect(await readdir(path.dirname(lock))).toEqual([path.basename(lock)])
+  })
+
+  it("propagates lease inspection failures other than ENOENT before fetching", async () => {
+    const cacheRoot = await root()
+    const denied = Object.assign(new Error("cannot inspect lease"), { code: "EACCES" })
+    const inspect = spyOn(files, "stat").mockRejectedValueOnce(denied)
+    let fetches = 0
+    try {
+      await expect(readUsage(tokenA, { maxAgeMs: 30_000, cacheRoot, fetch: async () => snapshot(T0, ++fetches) }))
+        .rejects.toBe(denied)
+    } finally { inspect.mockRestore() }
+    expect(fetches).toBe(0)
   })
 
   it("fails the read when its lease path is taken by a file", async () => {

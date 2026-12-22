@@ -24,6 +24,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { decodeJwtPayload } from "./auth.js"
 import { opencodeGlobalCacheDir } from "./context/paths.js"
 import { errorMessage } from "./debug.js"
+import { replaceFile } from "./fs-replace.js"
 import { processShared } from "./process-shared.js"
 import { USAGE_CACHE_DIR } from "./shared.js"
 import { parseCursorUsageSnapshot, type CursorUsageSnapshot } from "./usage-limits.js"
@@ -182,7 +183,7 @@ async function writeRecord(files: AccountFiles, record: UsageRecord): Promise<Us
     await writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: "wx" })
     const existing = await readRecord(files.file)
     if (existing && existing.updatedAt >= record.updatedAt) return existing
-    await rename(temporary, files.file)
+    await replaceFile(temporary, files.file)
     return record
   } finally {
     await unlink(temporary).catch(() => {})
@@ -209,11 +210,25 @@ async function reapStaleLease(lock: string, now: number): Promise<void> {
   }
 }
 
+/** Inspect the path at the instant of each check. Only absence is benign. */
+async function statLease(lock: string) {
+  try {
+    return await stat(lock)
+  } catch (error) {
+    if (errorCodeOf(error) !== "ENOENT") throw error
+    return undefined
+  }
+}
+
 /**
  * Publishes a lease directory that already holds its owner marker, and renews
  * it while held; undefined when another process holds one.
  */
 async function acquireLease(lock: string, now: number): Promise<(() => Promise<void>) | undefined> {
+  // Check before rename: Windows runtimes differ in how a directory rename
+  // handles an existing regular file. Never replace that file.
+  const existing = await statLease(lock)
+  if (existing && !existing.isDirectory()) throw new Error("Cursor usage lease path is not a directory")
   await reapStaleLease(lock, now)
   await mkdir(path.dirname(lock), { recursive: true, mode: 0o700 })
   const candidate = await mkdtemp(`${lock}-`)
@@ -223,7 +238,12 @@ async function acquireLease(lock: string, now: number): Promise<(() => Promise<v
     await rename(candidate, lock)
   } catch (error) {
     await rm(candidate, { recursive: true, force: true })
-    if (["EEXIST", "ENOTEMPTY", "EPERM", "EACCES", "EISDIR"].includes(errorCodeOf(error) ?? "")) return undefined
+    if (["EEXIST", "ENOTEMPTY", "EPERM", "EACCES", "EISDIR"].includes(errorCodeOf(error) ?? "")) {
+      // Windows can report the same rename error for a competing lease
+      // directory and for a blocking file. Only a directory is a lease.
+      const current = await statLease(lock)
+      if (!current || current.isDirectory()) return undefined
+    }
     throw error
   }
   // Touching the directory renews it; a lease another owner took over is left alone.
