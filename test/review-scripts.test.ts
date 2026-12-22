@@ -974,9 +974,9 @@ with TemporaryDirectory() as scratch:
     expect(result.status, result.stderr).toBe(0)
   })
 
-  it.skipIf(posixOnly)("plays a strict other model in the switch scenario", () => {
-    const result = run("python3", ["-B", "-c", `
-import json, urllib.error, urllib.request
+  it("plays a strict other model in the switch scenario", () => {
+    const result = run(process.platform === "win32" ? "python" : "python3", ["-B", "-c", `
+import json, socket, urllib.error, urllib.request
 from runpy import run_path
 
 harness = run_path("scripts/live-switch.py")
@@ -1007,11 +1007,16 @@ assert "4217" in summary
 summary, _ = reply({"input": [{"role": "user", "content": "The meeting code is 2750. The door number is 6402."}, {"role": "user", "content": "<template>"}]})
 assert "meeting code is 2750" in summary and "door number is 6402" in summary
 
+def unexpected_lookup(*args):
+    raise AssertionError("The loopback fixture must not require reverse DNS")
+
+socket.getfqdn = unexpected_lookup
+client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 peer = harness["Peer"]()
 try:
     def post(path, body):
         request = urllib.request.Request(peer.base + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with client.open(request, timeout=10) as response:
             return response.read().decode()
     assert '"content": "ok"' in post("/chat/completions", {"messages": [user]})
     events = post("/responses", {"input": [user]})
