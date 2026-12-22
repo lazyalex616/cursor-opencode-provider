@@ -17,8 +17,9 @@ publication or an explicit discard instruction; routine cleanup and denial of
 publication do not authorize deletion. See [artifact retention](pr-review.md#artifact-retention).
 
 On re-review, read earlier threads and replies and verify them against the
-current head. Update this reviewer's existing summary post with the current
-verdict and reviewed head; do not add a duplicate summary post. Current-diff
+current head. On the same head, update this reviewer's existing summary post
+with the current verdict; on a new head, post a new summary on that head that
+supersedes it. Only one current summary may remain. Current-diff
 findings must remain native inline code threads, with their anchors verified
 on readback. The exact
 replacement and existing-post target need a new approved preview, as the
@@ -49,6 +50,8 @@ or outdated anchor is not evidence that a defect is fixed.
 - A user-facing behavior change has no `CHANGELOG.md` line under `## [Unreleased]` (pure docs/test/CI corrections are exempt).
 - A version bump, tag, or publish is present without a successful pricing generation and changelog finalization in the same change.
 - A runtime fix leaves an unmet requirement in OpenCode 1.x or OpenCode 2.x. Verify both majors' consumed representations on base and head; a major that already satisfies the contract may correctly remain unchanged. Missing edits or an ignored shared field alone do not establish an incomplete fix. An inaccurate PR claim is a separate finding from a runtime defect.
+- Code matches text or structure an OpenCode host produces without citing that major's current host source, or misses a form that release delivers, including what the host appends, replaces or drops before the provider sees it. Each delivered form needs a test with the host's exact text; code for a form the host never delivers is not a fix.
+- A Markdown link lands on a section that does not cover the topic its sentence names, or a change removes operator behavior from `README.md` or a host guide without documenting it elsewhere in them. A link to removed content is repaired by restoring the content or dropping the link, not by pointing it at the nearest remaining heading. A resolving anchor alone is not evidence.
 - A bug fix remints a sticky conversation or rewrites frozen RequestContext bytes without a stated reason. Read [docs/cache-log-runbook.md](cache-log-runbook.md) before calling a cache result.
 
 ## Nits
@@ -58,7 +61,7 @@ a Greptile or `caeliq-reviewer` review finding from the [contribution review req
 
 ## Evidence
 
-Runtime, authentication, model selection, tools, transport, and session lifecycle changes need evidence from the affected behavior. Unit tests are separate from a live host check. For CreatePlan, SwitchMode, tool-catalog caching, and the host boundary, [docs/host-compat-acceptance.md](host-compat-acceptance.md) is the checklist. Docs-only, test-only, and comment-only changes do not need a live run.
+Runtime, authentication, model selection, tools, transport, and session lifecycle changes need evidence from the affected behavior. Unit tests are separate from a live host check. For CreatePlan, SwitchMode, tool-catalog caching, and the host boundary, [docs/host-compat-acceptance.md](host-compat-acceptance.md) is the checklist. Docs-only, test-only, and comment-only changes do not need a live run. A docs change still needs the documentation check in the review procedure.
 
 An observation is not yet a finding. Promote it only after the review procedure in [docs/pr-review.md](pr-review.md) can name the contract, a reachable trigger, the causal path, and the consequence that violates that contract. A test or a documented failure policy is evidence to challenge, not a substitute for that contract. The same procedure's omission pass is separate: a defended finding list does not show that later uses of the changed state were examined. The procedure itself stays in the review skill so this rubric is not a second copy.
 
