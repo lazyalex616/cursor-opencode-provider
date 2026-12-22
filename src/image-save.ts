@@ -74,34 +74,13 @@ export function resolveContainedImagePath(
   // The file need not exist yet; its closest existing ancestor must still
   // resolve inside an allowed root. A dangling symlink at `probe` makes
   // `realpathSync` throw ENOENT even though the link itself exists on disk.
-  let probe = absolute
-  let realProbe: string | undefined
-  while (true) {
-    try {
-      realProbe = fs.realpathSync(probe)
-      break
-    } catch {
-      try {
-        if (fs.lstatSync(probe)) break
-      } catch { /* probe itself does not exist; inspect its parent */ }
-      const parent = path.dirname(probe)
-      if (parent === probe) break
-      probe = parent
-    }
-  }
-  if (realProbe === undefined) return { error: "target path could not be resolved" }
-  const suffix = path.relative(probe, absolute)
-  const realTarget = suffix ? path.join(realProbe, suffix) : realProbe
-
+  const realTarget = resolveProspectivePath(absolute)
+  if (!realTarget) return { error: "target path could not be resolved" }
   for (const root of roots) {
-    let realRoot: string
-    try {
-      realRoot = fs.realpathSync(root)
-    } catch {
-      realRoot = root
-    }
+    const realRoot = resolveProspectivePath(root)
+    if (!realRoot) continue
     const relative = path.relative(realRoot, realTarget)
-    if (relative && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+    if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
       // Report the root as the caller supplied it (resolved but not realpathed)
       // so callers can compare it against their own roots — on macOS a temp dir
       // realpaths from /var to /private/var and would never match otherwise.
@@ -116,13 +95,28 @@ export function resolveContainedImagePath(
  * target against a lexical root misreads a symlinked project root (macOS
  * /var → /private/var, or a worktree reached through a link) as external.
  */
-function realRoot(root: string): string {
-  const resolved = path.resolve(root)
-  try {
-    return fs.realpathSync(resolved)
-  } catch {
-    return resolved
+function resolveProspectivePath(absolute: string): string | undefined {
+  let probe = absolute
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(probe), path.relative(probe, absolute))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return
+      try {
+        fs.lstatSync(probe)
+        return // Dangling link, not a missing directory.
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code !== "ENOENT") return
+      }
+      const parent = path.dirname(probe)
+      if (parent === probe) return
+      probe = parent
+    }
   }
+}
+
+function realRoot(root: string): string {
+  return resolveProspectivePath(path.resolve(root)) ?? path.resolve(root)
 }
 
 /**
@@ -135,7 +129,7 @@ function isInsideProject(target: string, worktree: string, directory: string): b
     if (!root || root === "/") continue
     const relative = path.relative(realRoot(root), target)
     if (relative === "") return true
-    if (relative && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return true
+    if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return true
   }
   return false
 }
@@ -314,6 +308,11 @@ async function saveAtCandidate(
     throw new Error(`${IMAGE_PERMISSION_DENIED_PREFIX} ${reason}`)
   }
 
+  // Cursor correlates ordinary image copies by the selected name. A
+  // symlinked cache root must not look like a collision or a renamed file.
+  // Keep the physical receipt for documents and generated video.
+  const reported = !image.artifact && path.resolve(candidate) === path.join(contained.root, contained.relative)
+    ? path.resolve(candidate) : contained.path
   // Permission may wait on the user. Re-resolve afterward so a directory
   // replaced during that wait cannot redirect the authorized write.
   assertStillRequested(image, ctx)
@@ -355,7 +354,7 @@ async function saveAtCandidate(
       return "taken"
     }
     trace(`image save: already holds these bytes path=${JSON.stringify(contained.path)}; nothing rewritten`)
-    return { path: contained.path, result: savedResult(editPattern, contained.path, image) }
+    return { path: reported, result: savedResult(editPattern, reported, image) }
   }
   let created: fs.BigIntStats | undefined
   try {
@@ -378,7 +377,7 @@ async function saveAtCandidate(
     `image save: wrote path=${JSON.stringify(contained.path)} ` +
       `bytes=${image.data.length} mime=${image.mime}`,
   )
-  return { path: contained.path, result: savedResult(editPattern, contained.path, image) }
+  return { path: reported, result: savedResult(editPattern, reported, image) }
 }
 
 function savedResult(editPattern: string, savedPath: string, image: PendingCursorImage): ImageSaveResult {

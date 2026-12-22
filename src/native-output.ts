@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 import path from "node:path"
 import { imageContentHash } from "./image-bytes.js"
 import { isMp4, isPdf, type NativeAccess, type NativeSelection } from "./native-media.js"
@@ -81,7 +82,17 @@ export function uploadKey(target: string): string {
 /** An ordinary CLI document upload can leave a path in context even on a failed
  * write. Do not send an unrelated pre-existing file when that path is read. */
 export function recordNativeReceipt(media: RunMedia, metadata: Record<string, unknown> | undefined, savedPath: string): void {
-  const upload = media.uploads.get(uploadKey(savedPath))
+  let upload = media.uploads.get(uploadKey(savedPath))
+  // The document saver returns a real path. The upload was registered
+  // before the file existed and may use a cache alias such as /var.
+  if (!upload && typeof metadata?.path === "string") {
+    const original = media.uploads.get(uploadKey(metadata.path))
+    if (original && original.hash === metadata.imageHash) {
+      try {
+        if (uploadKey(realpathSync(metadata.path)) === uploadKey(savedPath)) upload = original
+      } catch { /* A missing or replaced path cannot confirm a save. */ }
+    }
+  }
   if (upload && upload.hash === metadata?.imageHash) upload.saved = true
   const kind = metadata?.generatedKind
   if (kind !== "image" && kind !== "video") return

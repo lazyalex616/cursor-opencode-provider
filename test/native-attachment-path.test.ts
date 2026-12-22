@@ -1,3 +1,4 @@
+import { nativeRunMedia, recordNativeReceipt, uploadKey } from "../src/native-output.js"
 import { describe, expect, it } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
@@ -5,8 +6,8 @@ import { pathToFileURL } from "node:url"
 import { opencodeProjectDir } from "../src/context/paths.js"
 import { USER_ATTACHMENTS } from "../src/attachment-limits.js"
 import { imageContentHash } from "../src/image-bytes.js"
-import type { ImageSaveToolContext } from "../src/image-save.js"
-import { imageSaveReceiptCount, pendingCursorImageCount } from "../src/image-staging.js"
+import { executeCursorImageSave, type ImageSaveToolContext } from "../src/image-save.js"
+import { stageCursorImage, takeCursorImageSaveReceipt, imageSaveReceiptCount, pendingCursorImageCount } from "../src/image-staging.js"
 import { executeImagePath } from "../src/opencode2/image-path.js"
 import type { PluginContext, ToolExecutionContext } from "../src/opencode2/types.js"
 import { withTempHostCache } from "./host-cache.js"
@@ -39,6 +40,41 @@ function fixture(cache: string) {
   const run = (input: unknown = { index: 1 }) => executeImagePath(input, host, context, save)
   return { directory, dir, run, save, controller, permissions, context, messages, host }
 }
+
+describe("aliased cache roots", () => {
+  it("authorizes the real target before first use and returns the original cache spelling", () =>
+    withTempHostCache(async cache => {
+      const { save, permissions } = fixture(cache)
+      const alias = path.join(cache, "alias")
+      const actual = fs.mkdtempSync(path.join(cache, "real-"))
+      fs.symlinkSync(actual, alias, process.platform === "win32" ? "junction" : "dir")
+      const projectDir = path.join(alias, "new-project")
+      const target = path.join(projectDir, "assets", "first.png")
+      const id = stageCursorImage({ sessionId: "one", path: target, projectDir, mime: "image/png", data: image, inputPath: true })
+      const saved = await executeCursorImageSave({ image_id: id }, save)
+      expect(takeCursorImageSaveReceipt(id, "one")?.path).toBe(target)
+      expect(saved.title).toBe(target)
+      expect(permissions).toEqual(["external_directory", "edit"])
+      expect(fs.readFileSync(path.join(actual, "new-project", "assets", "first.png"))).toEqual(image)
+    }))
+
+  it("matches only the actual saved PDF to its authorized upload name", () =>
+    withTempHostCache(async cache => {
+      const alias = path.join(cache, "alias")
+      const actual = fs.mkdtempSync(path.join(cache, "real-"))
+      fs.symlinkSync(actual, alias, process.platform === "win32" ? "junction" : "dir")
+      const target = path.join(alias, "a.pdf")
+      fs.writeFileSync(target, "pdf")
+      const media = nativeRunMedia({ pdf: true, video: false, generatedVideo: false }, undefined, undefined)
+      const upload = { hash: "hash", saved: false }
+      media.uploads.set(uploadKey(target), upload)
+      const meta = { path: target, imageHash: upload.hash }
+      recordNativeReceipt(media, meta, path.join(actual, "b.pdf"))
+      expect(upload.saved).toBe(false)
+      recordNativeReceipt(media, meta, fs.realpathSync(target))
+      expect(upload.saved).toBe(true)
+    }))
+})
 
 describe("on-demand user image path", () => {
   it("uses the same mixed attachment order across queued user messages and never borrows an older batch", () =>
