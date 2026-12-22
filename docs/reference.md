@@ -83,7 +83,10 @@ advertise.
 Image input is advertised only for models with a positive probe in
 [`src/image-input-data.ts`](../src/image-input-data.ts). Probe with
 `bun run generate:images` (this invokes models and can incur charges); check
-coverage with `bun run generate:images:check`. Input images travel as bytes;
+coverage with `bun run generate:images:check`. The plugin forwards explicitly
+attached images to newly listed, unprobed models without claiming vision
+support. A model may silently ignore them. A negative probe blocks forwarding.
+Input images travel as bytes;
 [saving a file](#saving-images) is separate.
 
 Max mode follows the variant markers (including `*-1m` and other max tiers) or

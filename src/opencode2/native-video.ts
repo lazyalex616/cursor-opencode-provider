@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { attachmentLimits, HOST_INLINE_BYTES, USER_ATTACHMENTS } from "../attachment-limits.js"
 import { MAX_INLINE_VIDEOS, readVideoPart, rejectMedia, userBatchStart, VIDEO_OPTION } from "../native-media.js"
-import { cursorModelReadsImages } from "../model-metadata.js"
+import { canForwardCursorImages, cursorModelReadsImages } from "../model-metadata.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import { hostTailNote } from "../prompt-history.js"
 import { asRecord } from "../values.js"
@@ -48,7 +48,9 @@ export function selectTurnVideos(event: SessionContext, model: string, limits = 
       if (mime.startsWith("image/")) encodedImages += Math.ceil(size / 3) * 4
     }
   }
-  const carryImages = (originalImage || encodedImages > 25 * 1024 * 1024) && cursorModelReadsImages(model)
+  // OpenCode may drop media for models not yet advertised as image-capable.
+  const carryImages = canForwardCursorImages(model) &&
+    (originalImage || encodedImages > 25 * 1024 * 1024 || !cursorModelReadsImages(model))
   for (let i = start; i < messages.length; i++) {
     const message = messages[i]
     if (message?.role !== "user" || !Array.isArray(message.content) || hostTailNote(message)) continue

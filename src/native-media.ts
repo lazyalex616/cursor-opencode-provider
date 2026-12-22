@@ -1,7 +1,7 @@
 /** Byte-preserving agent.v1 attachment transport. No file or network I/O. */
 import { UnsupportedFunctionalityError, type LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { attachmentCaps, attachmentLimits, MAX_INLINE_VIDEO_BYTES, type AttachmentCaps } from "./attachment-limits.js"
-import { cursorModelReadsImages } from "./model-metadata.js"
+import { canForwardCursorImages } from "./model-metadata.js"
 import { hostTailNote } from "./prompt-history.js"
 import { asRecord, stringOrEmpty } from "./values.js"
 
@@ -224,7 +224,7 @@ export function restoreSelectedVideos(
       const allowed = part.text.startsWith("[cursor-video:")
         ? access.video && ++videos <= MAX_INLINE_VIDEOS && (mime === "video/mp4" || mime === "video/webm")
         : part.text.startsWith("[cursor-pdf:") ? access.pdf && mime === "application/pdf"
-        : cursorModelReadsImages(wireId) && typeof mime === "string" && /^image\/(png|jpeg|webp|gif)$/.test(mime)
+        : canForwardCursorImages(wireId) && typeof mime === "string" && /^image\/(png|jpeg|webp|gif)$/.test(mime)
       if (!file || file.slot !== part.text || typeof file.data !== "string" || typeof file.filename !== "string"
         || !allowed || typeof mime !== "string") {
         return unsupported("The host changed the inline Grok Build media selection")

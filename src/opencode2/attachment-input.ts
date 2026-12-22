@@ -3,7 +3,7 @@ import { lstat, open, realpath } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { sniffImageMime } from "../image-bytes.js"
-import { cursorModelReadsImages } from "../model-metadata.js"
+import { canForwardCursorImages } from "../model-metadata.js"
 import { attachmentLimits, HOST_INLINE_BYTES, MAX_RUN_BYTES, USER_ATTACHMENTS } from "../attachment-limits.js"
 import { isPdf, nativeAccess, rejectMedia, userBatchStart, type NativeMediaOptions } from "../native-media.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
@@ -46,7 +46,7 @@ export function mediaIssue(mime: string, wire: string, options: NativeMediaOptio
   if (mime.startsWith("audio/")) return "Standalone audio input is unavailable on this Grok Build provider."
   if (mime.startsWith("image/")) {
     if (!supported.has(mime) && mime !== "image/*") return "Only PNG, JPEG, WebP and GIF images are supported."
-    if (!cursorModelReadsImages(wire)) return "Image input is unavailable on the selected Grok Build model."
+    if (!canForwardCursorImages(wire)) return "Image input is unavailable on the selected Grok Build model."
   }
   const access = nativeAccess(options, wire)
   if (mime === "application/pdf" && !access.pdf) return "Native PDF input is unavailable on the selected Grok Build model."

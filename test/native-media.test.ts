@@ -1,3 +1,4 @@
+import { extractCursorPromptImages } from "../src/image-input.js"
 import { describe, expect, it } from "bun:test"
 import { readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -293,6 +294,47 @@ describe("request-local native media", () => {
     expect(part).toMatchObject({ type: "file", mediaType: "image/png", filename: "input.png" })
     expect(typeof part === "object" && part.type === "file" && part.data === raw.toString("base64")).toBe(true)
   })
+
+  it.each(["claude-opus-5-6", "future-provider-model"])("forwards three Desktop PNGs for unprobed %s", wire =>
+    withTempHostCache(async cache => {
+      const directory = realpathSync.native(cache)
+      const id = wire + "-1m"
+      const opts = { ...config, originalImages: true }
+      const limits = attachmentLimits(opts)
+      const images = [1, 2, 3].map(n => Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, n]))
+      const attachments = images.map((bytes, i) => {
+        const name = i + ".png"
+        const file = path.join(directory, name)
+        writeFileSync(file, bytes)
+        return { path: file, name, mime: "image/png" }
+      })
+      const actions: string[] = []
+      const host = { location: { directory },
+        permission: { assert: async ({ action }: { action: string }) => { actions.push(action) } },
+        session: { get: async () => ({ id: "s", model: { providerID: "cursor", id } }) },
+      } as unknown as PluginContext
+      const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "queue",
+        prompt: { text: attachments.map(a => "Attached file: `" + a.path + "`").join("\n") },
+        metadata: { model: { providerID: "cursor", modelID: id, variant: "xhigh" }, attachments } }
+      await admitAttachments(host, prompt, opts, () => ({ wire, limits }))
+      const active = event([{ role: "user", id: "m", metadata: prompt.metadata,
+        content: [{ type: "text", text: prompt.prompt.text }] }])
+      active.model.id = id
+      await includeAttachments(host, active, opts, wire, limits)
+      expect(actions).toEqual(Array(6).fill("read"))
+      scopeMediaRequest(active, opts, wire, true)
+      selectTurnVideos(active, wire, limits, false, false)
+      const lowered = restoreSelectedVideos({ prompt: active.messages,
+        providerOptions: { cursor: JSON.parse(JSON.stringify(active.options)) } }, wire, opts)
+      const first = lowered.prompt[0]
+      if (first?.role !== "user") throw new Error("Expected user message")
+      expect(first.content.filter(p => p.type === "file")).toEqual(images.map((bytes, i) =>
+        ({ type: "file", mediaType: "image/png", filename: i + ".png", data: bytes.toString("base64") })))
+      const sent = await extractCursorPromptImages(lowered.prompt, first, { liveBatchStart: 0 })
+      const request = buildRunRequest({ modelId: wire, conversationId: "s", text: "inspect", images: sent.images })
+      const selection = field(request, 1, 2, 1, 1, 3)
+      expect(readAllFields(selection).filter(f => f.fn === 1).map(f => Buffer.from(field(f.bytes!, 8)))).toEqual(images)
+    }))
 
   it.each([true, false])("authorizes the desktop clip twice and forwards it once (explicit model: %p)", explicit =>
     withTempHostCache(async cache => {
