@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-22
+
+[Pull request #15](https://github.com/lazyalex616/cursor-opencode-provider/pull/15) by @lazyalex616
+
+### Fixed
+
+- Forward explicit images to newly listed models while their vision support is unverified. Keep blocking models that failed the image probe.
+- Advertise verified image input for Claude Opus 5.6 and Sonnet 5.6 and include their pricing and context limits.
+
 ## [0.12.1] - 2026-12-21
 
 [Pull request #14](https://github.com/lazyalex616/cursor-opencode-provider/pull/14) by @lazyalex616

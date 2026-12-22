@@ -10,7 +10,7 @@ import {
   staleNotice,
 } from "../scripts/probe-cursor-image-input.js"
 import { CURSOR_IMAGE_INPUT } from "../src/image-input-data.js"
-import { cursorModelReadsImages } from "../src/model-metadata.js"
+import { canForwardCursorImages, cursorModelReadsImages } from "../src/model-metadata.js"
 
 describe("live image-input probe", () => {
   it("reads a transcribed probe code as image input and NO IMAGE as text only", () => {
@@ -96,6 +96,19 @@ describe("live image-input probe", () => {
     expect(Object.values(CURSOR_IMAGE_INPUT).map((value) => typeof value)).toEqual(
       Object.values(CURSOR_IMAGE_INPUT).map(() => "boolean"),
     )
+  })
+
+  it("distinguishes an unprobed model from a negative probe and an unresolved model", () => {
+    const record = CURSOR_IMAGE_INPUT as Record<string, boolean>
+    const id = "future-unprobed-test-id"
+    expect(canForwardCursorImages(id)).toBe(true)
+    expect(["", " ", "__proto__", "constructor"].some(canForwardCursorImages)).toBe(false)
+    try {
+      record[id] = false
+      expect(canForwardCursorImages(id)).toBe(false)
+    } finally {
+      delete record[id]
+    }
   })
 
   it("advertises image input only for a model recorded as reading images", () => {
