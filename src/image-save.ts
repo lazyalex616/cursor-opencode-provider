@@ -96,17 +96,23 @@ export function resolveContainedImagePath(
  * /var → /private/var, or a worktree reached through a link) as external.
  */
 function resolveProspectivePath(absolute: string): string | undefined {
+  // POSIX reports ENOTDIR below an existing file. Resolve that file
+  // first, then let mkdir report the blocked component after permission.
+  const missing = (error: unknown) => {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === "ENOENT" || code === "ENOTDIR"
+  }
   let probe = absolute
   for (;;) {
     try {
       return path.join(fs.realpathSync(probe), path.relative(probe, absolute))
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return
+      if (!missing(error)) return
       try {
         fs.lstatSync(probe)
         return // Dangling link, not a missing directory.
       } catch (statError) {
-        if ((statError as NodeJS.ErrnoException).code !== "ENOENT") return
+        if (!missing(statError)) return
       }
       const parent = path.dirname(probe)
       if (parent === probe) return
