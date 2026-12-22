@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-22
+
+[Pull request #16](https://github.com/lazyalex616/cursor-opencode-provider/pull/16) by @lazyalex616
+
+### Fixed
+
+- macOS can save images in a new cache under a symlinked directory. Image receipts retain the requested name, and PDF uploads recognize the matching real path.
+- Amazon Ergo now has token prices for its 300k and 1M entries, including the discounted cache-read rate.
+
 ## [0.12.2] - 2026-12-22
 
 [Pull request #15](https://github.com/lazyalex616/cursor-opencode-provider/pull/15) by @lazyalex616
