@@ -4342,7 +4342,7 @@ describe.skipIf(posixOnly)("review evidence gate", () => {
   })
 })
 
-describe("review supersession on a new head", () => {
+describe.skipIf(posixOnly)("review supersession on a new head", () => {
   const older = "a".repeat(40)
   const original = {
     id: 7, state: "COMMENTED", user: { id: 77, login: "review-publisher[bot]" },
