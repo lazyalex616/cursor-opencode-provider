@@ -3853,23 +3853,46 @@ describe("opencode2 setup", () => {
     })
   })
 
-  test("session.generate explicitly clears the request-local compaction option", async () => {
+  test("session.generate marks non-mutating generate and clears compaction for cursor only", async () => {
     const { ctx, hooks, sessionLocations } = fakeContext()
     sessionLocations.set("s-g", "/proj")
     await setupPlugin(ctx)
-    const event: any = {
+    const generateEvent: any = {
       sessionID: "s-g",
       agent: "build",
-      model: { providerID: "cursor" },
+      model: { providerID: "cursor", id: "composer-2.5" },
       system: [],
       messages: [],
       tools: {},
     }
-    await hooks.get("session.generate")!(event)
-    expect(event.options.opencodeCompaction).toBe(false)
+    await hooks.get("session.generate")!(generateEvent)
+    expect(generateEvent.options.opencodeCompaction).toBe(false)
+    expect(generateEvent.options.opencodeSessionGenerate).toBe(true)
+
+    const contextEvent: any = {
+      sessionID: "s-g",
+      agent: "build",
+      model: { providerID: "cursor", id: "composer-2.5" },
+      system: [],
+      messages: [],
+      tools: {},
+    }
+    await hooks.get("session.context")!(contextEvent)
+    expect(contextEvent.options.opencodeSessionGenerate).toBeUndefined()
+
+    const compactionEvent: any = {
+      sessionID: "s-g",
+      agent: "compaction",
+      model: { providerID: "cursor", id: "composer-2.5" },
+      system: [],
+      messages: [],
+      tools: {},
+    }
+    await hooks.get("session.compaction")!(compactionEvent)
+    expect(compactionEvent.options.opencodeSessionGenerate).toBeUndefined()
   })
 
-  test("session.title explicitly clears the request-local compaction option", async () => {
+  test("session.title explicitly clears the request-local compaction option without setting generate", async () => {
     const { ctx, hooks, sessionLocations } = fakeContext()
     sessionLocations.set("s-title", "/proj")
     await setupPlugin(ctx)
@@ -3881,6 +3904,7 @@ describe("opencode2 setup", () => {
     }
     await hooks.get("session.title")!(event)
     expect(event.options.opencodeCompaction).toBe(false)
+    expect(event.options.opencodeSessionGenerate).toBeUndefined()
   })
 })
 

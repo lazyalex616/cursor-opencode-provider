@@ -248,9 +248,11 @@ export async function resolveTurnToolState(input: {
   incomingTools: OpencodeToolDef[]
   toolChoice?: LanguageModelV3CallOptions["toolChoice"]
   isCompaction: boolean
+  /** A `session.generate` call: keep the frozen advertisement without changing the catalog or allowing exec. */
+  readOnly?: boolean
   abortSignal?: AbortSignal
 }): Promise<{ advertisedTools: OpencodeToolDef[]; allowTools: boolean }> {
-  const { sessionKey, incomingTools, isCompaction } = input
+  const { sessionKey, incomingTools, isCompaction, readOnly = false } = input
 
   // Advertisement and permission are deliberately independent.
   //
@@ -284,9 +286,9 @@ export async function resolveTurnToolState(input: {
     throw new CursorLocalCancellationError("Cursor tool-catalog wait cancelled")
   }
   const advertisedTools = incomingTools.length ? mergeCatalog(sessionKey ? catalogs.get(sessionKey) ?? [] : [], incomingTools) : []
-  if (sessionKey && incomingTools.length) rememberToolCatalog(sessionKey, advertisedTools)
+  if (sessionKey && incomingTools.length && !readOnly) rememberToolCatalog(sessionKey, advertisedTools)
   return {
     advertisedTools,
-    allowTools: !isCompaction && computeAllowTools(incomingTools.length, input.toolChoice),
+    allowTools: !isCompaction && !readOnly && computeAllowTools(incomingTools.length, input.toolChoice),
   }
 }
