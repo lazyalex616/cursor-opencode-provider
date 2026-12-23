@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-23
+
+### Fixed
+
+- OpenCode 2.x `/btw` side questions and cache-warming pings no longer overwrite the session's Cursor checkpoint, blobs or turn history, so the next turn resumes warmly instead of resetting the conversation or saving an attached image again. They run isolated when the saved state cannot be resumed, and a `/btw` answer keeps all its text ([upstream #313](https://github.com/oakimov/cursor-opencode-provider/pull/313) by @adonm).
+
 ## [0.14.2] - 2026-12-23
 
 [Pull request #21](https://github.com/lazyalex616/cursor-opencode-provider/pull/21) by @lazyalex616
