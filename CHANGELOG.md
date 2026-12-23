@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- A MOV, MKV, AVI or other FFmpeg-readable video attached to a Gemini model is no longer rejected. The model opens it with `cursor_watch_video`, which converts it to MP4.
+- `nativeMedia.videoInjectSeconds` sets the longest range `cursor_watch_video` attaches to the current conversation (default 180; 0 always uses a separate request).
+
+### Changed
+
+- On a Gemini model, `cursor_watch_video` attaches a range of up to three minutes to the current conversation, so the model watches it itself and follow-up questions need no second upload. The clip stays in context, at about 200 tokens per second on Gemini 4 Neon. Longer ranges, other models, calls that name a `model` and conversations already full of video still use a separate request. If Grok Build does not take the clip into the turn, the model is told it has not seen it.
+
 ## [0.13.0] - 2026-12-23
 
 [Pull request #17](https://github.com/lazyalex616/cursor-opencode-provider/pull/17) by @lazyalex616

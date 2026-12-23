@@ -28,15 +28,24 @@ export function encodedVideoHashes(request: Uint8Array, expected: readonly Nativ
   return hashes
 }
 
-/** Follow only the most recent top-level turn of the returned checkpoint.
- * A matching byte string elsewhere in the blob store proves nothing. */
-export function videoReceipt(checkpoint: Uint8Array | undefined, runId: string,
-  expected: readonly string[], resolve: (id: Uint8Array) => Uint8Array | undefined): boolean {
+/** Check the clips of the returned checkpoint's top-level turn whose user
+ * message is `messageId`. It must be the most recent turn, except for later
+ * messages that `mayFollow` accepts: an attachment sent mid-run is a turn of its
+ * own. A matching byte string elsewhere in the blob store proves nothing. */
+export function videoReceipt(checkpoint: Uint8Array | undefined, messageId: string,
+  expected: readonly string[], resolve: (id: Uint8Array) => Uint8Array | undefined,
+  mayFollow: (messageId: string) => boolean = () => false): boolean {
+  if (!messageId) return false
   const lookup = (id?: Uint8Array) => id?.length ? resolve(id) : undefined
-  const ref = fields(checkpoint)?.filter(p => p.fn === 8).at(-1)?.bytes
-  const user = lookup(bytes(bytes(lookup(ref), 1), 1))
-  const message = bytes(user, 2)
-  if (!message || !runId || Buffer.from(message).toString() !== runId) return false
+  let user: Uint8Array | undefined
+  for (const turn of (fields(checkpoint)?.filter(p => p.fn === 8) ?? []).reverse()) {
+    const message = lookup(bytes(bytes(lookup(turn.bytes), 1), 1))
+    const id = bytes(message, 2)
+    const text = id ? Buffer.from(id).toString() : ""
+    if (text === messageId) { user = message; break }
+    if (!mayFollow(text)) return false
+  }
+  if (!user) return false
   const clips = fields(bytes(user, 3))?.filter(p => p.fn === 23) ?? []
   return expected.length > 0 && clips.length === expected.length && clips.every((clip, i) => {
     const parts = fields(clip.bytes)
