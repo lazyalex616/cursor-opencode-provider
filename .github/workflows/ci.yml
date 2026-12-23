@@ -45,8 +45,9 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # The Intel runners can stall for seconds, so allow more than Bun's 5 s default per test.
       - name: Test
-        run: bun test
+        run: bun test --timeout 30000
 
   # The whole unit suite on native Windows. Tests of POSIX-only features (the
   # bash/python review and live harness, managed background terminals) are

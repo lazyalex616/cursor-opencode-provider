@@ -415,10 +415,11 @@ The tool first checks `external_directory` where applicable and `read` for the a
 
 For both routes:
 
+- Picture and sound are uploaded to Cursor. Do not use the tool for material that must stay on the computer.
 - `videoFps` applies.
 - An MP4 or WebM within the inline limit travels unchanged. Any other container, a larger file or a range is re-encoded to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
 - A MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
-- A separate Run's result names the reader, the bytes sent and the range offset. `verified: false` means the returned checkpoint did not confirm the clip.
+- A separate Run's result names the reader, the bytes sent and the range offset. `verified: false` means the returned checkpoint did not confirm the clip. An answer without a normal finish starts with an `INCOMPLETE` notice and has `complete: false`. Cursor's end-of-turn message has no known stop reason, so an answer the server itself shortened but ended normally cannot be detected.
 - Each call uses quota on the signed-in account. OpenCode does not add a separate Run to the session's displayed cost; the tool metadata has its token counts.
 
 ### Generation and saving

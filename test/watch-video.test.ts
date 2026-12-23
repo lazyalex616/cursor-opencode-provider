@@ -9,6 +9,7 @@ import { getCheckpoint, setCheckpoint } from "../src/protocol/checkpoint.js"
 import { forgetConversation } from "../src/protocol/conversation-bind.js"
 import type { PluginContext, ToolDefinition, ToolExecutionContext } from "../src/opencode2/types.js"
 import { isWatchVideoTool, pickVideoReader, registerWatchVideoTool, watchVideo, WATCH_VIDEO_DESCRIPTION, WATCH_VIDEO_TOOL,
+  watchVideoDescription,
   type OpenVideoReader } from "../src/opencode2/watch-video.js"
 
 const box = (type: string, body: Buffer) => {
@@ -34,7 +35,8 @@ function setup(root: string) {
   const asked: { action: string; resources: readonly string[] }[] = []
   const calls: any[] = []
   const opened: (string | undefined)[] = []
-  const state = { reply: "A red square.", deny: false, fail: false, released: 0, limit: 15 * 1024 * 1024 }
+  const state = { reply: "A red square.", deny: false, fail: false, released: 0, limit: 15 * 1024 * 1024,
+    finish: "stop" as string | undefined }
   const host = {
     session: { get: async () => ({ id: "one", location: { directory } }) },
     permission: { assert: async (input: any) => {
@@ -51,7 +53,7 @@ function setup(root: string) {
         if (state.fail) throw new Error("run failed")
         return { stream: new ReadableStream({ start(c) {
           c.enqueue({ type: "text-delta", id: "t", delta: state.reply })
-          c.enqueue({ type: "finish", finishReason: { unified: "stop", raw: undefined }, usage: {
+          if (state.finish) c.enqueue({ type: "finish", finishReason: { unified: state.finish as "stop", raw: undefined }, usage: {
             inputTokens: { total: 9, noCache: 9, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 3, text: 3, reasoning: 0 } } })
           c.close()
         } }) }
@@ -73,8 +75,35 @@ describe("cursor_watch_video", () => {
     expect(Buffer.from(file.data)).toEqual(mp4)
     expect(text.text).toStartWith("What is it?")
     expect(f.calls[0].headers).toEqual({ "x-opencode-directory": "d" })
-    expect(result.output).toEqual({ answer: "A red square.", model: "gemini-4-neon-1m", bytes: mp4.length, converted: false, start: 0, verified: true })
+    expect(result.output).toEqual({ answer: "A red square.", model: "gemini-4-neon-1m", bytes: mp4.length, converted: false, start: 0, verified: true, complete: true })
+    expect(result.content).toStartWith("A red square.")
   }))
+
+  it("marks a cut-off answer as incomplete and unverified", () => fixture(async f => {
+    fs.writeFileSync(path.join(f.directory, "clip.mp4"), mp4)
+    for (const finish of ["length", "content-filter", "tool-calls", "error", "other", undefined]) {
+      f.state.finish = finish
+      const result = await f.watch({ path: "clip.mp4", question: "?" })
+      expect(result.output).toMatchObject({ answer: "A red square.", complete: false, verified: false })
+      expect(result.content).toStartWith("[INCOMPLETE:")
+      expect(result.content).toContain(finish ? `finish reason: ${finish}` : "no finish reason")
+      expect(result.content).toContain("A red square.")
+      expect(result.content).toContain(VIDEO_UNVERIFIED_NOTICE)
+    }
+    f.state.finish = "length"
+    f.state.reply = ""
+    await expect(f.watch({ path: "clip.mp4", question: "?" })).rejects.toThrow("no answer for this video (finish reason: length)")
+    expect(f.state.released).toBe(7)
+  }))
+
+  it("tells the model before anything else that the video is uploaded", () => {
+    for (const seconds of [0, 180]) {
+      const text = watchVideoDescription(seconds)
+      expect(text).toContain("uploaded to Cursor")
+      expect(text).toContain("must stay on this computer")
+      expect(text.indexOf("uploaded to Cursor")).toBeLessThan(text.indexOf("Use this for any video path"))
+    }
+  })
 
   it("asks for an outside directory first and sends nothing when refused", () => fixture(async f => {
     const file = path.join(f.root, "clip.mp4")

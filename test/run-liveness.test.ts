@@ -8,6 +8,10 @@ import { sessionFixture } from "./session-fixture.js"
 
 type TimedFrame = { afterMs: number; frame: Frame }
 
+// Five gaps outlast the limit, while one gap leaves a slow CI machine 850 ms to spare.
+const FRAME_GAP_MS = 250
+const IDLE_LIMIT_MS = 1_100
+
 function serverFrame(message: Record<string, unknown>): Frame {
   return { flags: 0, payload: encodeMessage("AgentServerMessage", message) }
 }
@@ -123,10 +127,10 @@ describe("Run liveness", () => {
   it("keeps a Run alive on heartbeats alone for longer than the idle limit", async () => {
     const parts: Array<{ type: string; delta?: string }> = []
     const session = livenessSession([
-      ...Array.from({ length: 6 }, () => ({ afterMs: 25, frame: heartbeat() })),
+      ...Array.from({ length: 6 }, () => ({ afterMs: FRAME_GAP_MS, frame: heartbeat() })),
       { afterMs: 0, frame: serverFrame({ interaction_update: { text_delta: { text: "answer" } } }) },
       { afterMs: 0, frame: turnEnded() },
-    ], 60)
+    ], IDLE_LIMIT_MS)
     live.push(session)
 
     await pump(session, collect(parts), { textId: "t", reasoningId: "r" })
@@ -137,18 +141,18 @@ describe("Run liveness", () => {
 
   it("keeps a Run alive while the model composes a tool input", async () => {
     const composing: TimedFrame[] = [
-      { afterMs: 25, frame: serverFrame({ interaction_update: { partial_tool_call: { call_id: "c1", args_text_delta: "{\"path\":" } } }) },
-      { afterMs: 25, frame: tokenDelta() },
-      { afterMs: 25, frame: serverFrame({ interaction_update: { tool_call_delta: { call_id: "c1", tool_call_delta: Uint8Array.of(1) } } }) },
-      { afterMs: 25, frame: tokenDelta() },
-      { afterMs: 25, frame: heartbeat() },
+      { afterMs: FRAME_GAP_MS, frame: serverFrame({ interaction_update: { partial_tool_call: { call_id: "c1", args_text_delta: "{\"path\":" } } }) },
+      { afterMs: FRAME_GAP_MS, frame: tokenDelta() },
+      { afterMs: FRAME_GAP_MS, frame: serverFrame({ interaction_update: { tool_call_delta: { call_id: "c1", tool_call_delta: Uint8Array.of(1) } } }) },
+      { afterMs: FRAME_GAP_MS, frame: tokenDelta() },
+      { afterMs: FRAME_GAP_MS, frame: heartbeat() },
     ]
     const parts: Array<{ type: string; delta?: string }> = []
     const session = livenessSession([
       ...composing,
       { afterMs: 0, frame: serverFrame({ interaction_update: { text_delta: { text: "written" } } }) },
       { afterMs: 0, frame: turnEnded() },
-    ], 60)
+    ], IDLE_LIMIT_MS)
     live.push(session)
 
     await pump(session, collect(parts), { textId: "t", reasoningId: "r" })
