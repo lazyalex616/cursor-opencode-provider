@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-23
+
+[Pull request #18](https://github.com/lazyalex616/cursor-opencode-provider/pull/18) by @lazyalex616
+
 ### Added
 
 - A MOV, MKV, AVI or other FFmpeg-readable video attached to a Gemini model is no longer rejected. The model opens it with `cursor_watch_video`, which converts it to MP4.
