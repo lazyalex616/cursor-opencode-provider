@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The `cursor_watch_video` description tells the model that picture and sound are uploaded to Cursor and that material which must stay on the computer is not for this tool.
+
+### Fixed
+
+- A separate `cursor_watch_video` request that ends without a normal finish no longer returns its partial text as the full answer. The result starts with an `INCOMPLETE` notice and has `complete: false` and `verified: false`.
+
 ## [0.14.0] - 2026-12-23
 
 [Pull request #18](https://github.com/lazyalex616/cursor-opencode-provider/pull/18) by @lazyalex616

@@ -20,6 +20,7 @@ export function watchVideoDescription(injectSeconds: number): string {
   const separate = "a Gemini model receives the clip natively in a separate one-off request and only its text answer returns. " +
     "That request has no access to this conversation, so put all needed context in the question. "
   return WATCH_VIDEO_INTRO +
+    "The picture and sound are uploaded to Cursor on every route: do not use it for material that must stay on this computer. " +
     "Use this for any video path (mp4, mov, webm, mkv, avi...) instead of `read`, which cannot open video, and instead of extracting frames. " +
     "It works on every Grok Build model. " +
     (injectSeconds > 0
@@ -213,6 +214,7 @@ export async function watchVideo(input: unknown, host: Pick<PluginContext, "perm
   signal.throwIfAborted()
   let answer = ""
   let tokens: { input?: number; output?: number } = {}
+  let finish: string | undefined
   try {
     // No session id: this Run never touches the caller's conversation or checkpoint.
     const { stream } = await reader.language.doStream({
@@ -229,24 +231,32 @@ export async function watchVideo(input: unknown, host: Pick<PluginContext, "perm
       if (done) break
       if (value.type === "error") throw value.error instanceof Error ? value.error : new Error(String(value.error))
       if (value.type === "text-delta") answer += value.delta
-      if (value.type === "finish") tokens = { input: value.usage.inputTokens.total, output: value.usage.outputTokens.total }
+      if (value.type === "finish") {
+        finish = value.finishReason.unified
+        tokens = { input: value.usage.inputTokens.total, output: value.usage.outputTokens.total }
+      }
     }
   } finally {
     reader.release()
   }
   signal.throwIfAborted()
-  const verified = !answer.includes(VIDEO_UNVERIFIED_NOTICE)
+  const complete = finish === "stop"
+  const ending = finish ? `finish reason: ${finish}` : "no finish reason"
+  // The receipt is only checked at a normal end, so a cut-off answer is never verified.
+  const verified = complete && !answer.includes(VIDEO_UNVERIFIED_NOTICE)
   answer = answer.replace(VIDEO_UNVERIFIED_NOTICE, "").trim()
-  if (!answer) throw new Error(`${reader.id} returned no answer for this video.`)
+  if (!answer) throw new Error(`${reader.id} returned no answer for this video${complete ? "" : ` (${ending})`}.`)
   const notes = [
     `[${reader.id} watched ${path.basename(file)} natively, ${clip.converted ? "re-encoded to" : "original"} ${clip.data.length} bytes.` +
       (clip.start ? ` Clip times start at ${clip.start} s of the source: add that offset.` : "") +
       (separateBecause ? ` A separate request was used because ${separateBecause}.` : "") + "]",
     ...(verified ? [] : [VIDEO_UNVERIFIED_NOTICE]),
   ]
+  const cutOff = complete ? "" : `[INCOMPLETE: the answer below was cut off (${ending}). Do not present it as the full answer. ` +
+    "Call again with a shorter range or a narrower question.]\n\n"
   return {
-    output: { answer, model: reader.id, bytes: clip.data.length, converted: clip.converted, start: clip.start, verified },
-    content: `${answer}\n\n${notes.join("\n")}`,
+    output: { answer, model: reader.id, bytes: clip.data.length, converted: clip.converted, start: clip.start, verified, complete },
+    content: `${cutOff}${answer}\n\n${notes.join("\n")}`,
     metadata: { model: reader.id, tokens },
   }
 }
@@ -277,6 +287,7 @@ export function registerWatchVideoTool(draft: ToolDraft, ctx: PluginContext, ope
       properties: {
         answer: { type: "string" }, model: { type: "string" }, bytes: { type: "number" },
         converted: { type: "boolean" }, start: { type: "number" }, verified: { type: "boolean" },
+        complete: { type: "boolean" },
         attached: { type: "boolean" }, path: { type: "string" },
       },
     },
