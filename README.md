@@ -123,6 +123,11 @@ Or add it to `opencode.json(c)` yourself:
 
 Load either this package or the original `cursor-opencode-provider`, not both.
 
+### Side questions and warming
+
+OpenCode 2.x [side questions and warming](docs/opencode-2.md#side-questions-and-warming)
+can read the session's context without running tools or replacing its checkpoint.
+
 ## Set up
 
 1. Restart OpenCode, run `/connect` and choose **Grok Build**. Sign in through the browser or paste an API key.

@@ -1,4 +1,6 @@
-import type { LanguageModelV3FinishReason, LanguageModelV3StreamPart as V3Part } from "@ai-sdk/provider"
+import type {
+  LanguageModelV3FinishReason, LanguageModelV3StreamPart as V3Part, LanguageModelV3Usage,
+} from "@ai-sdk/provider"
 import type { CursorSession } from "./session.js"
 import { trace } from "./debug.js"
 import { finishEmittedStep, resumeEmittedStep } from "./protocol/turn-provenance.js"
@@ -11,7 +13,9 @@ import {
   cursorUsageCountersFromTurnEnded, emptyLanguageModelV3Usage, formatCursorCacheDiagnostics,
   formatFinishTrace, formatTurnUsageValidation, occupancyValidationCounters, turnEndedCounter,
 } from "./usage.js"
-import { billingLedger, hostStepPrices, maxOutputWithinUsd, nanoAiuForUsd, shapeStepUsage, turnEndedCostUsd } from "./billing.js"
+import {
+  billingLedger, hostStepPrices, hostUsageCostUsd, maxOutputWithinUsd, nanoAiuForUsd, shapeStepUsage, turnEndedCostUsd,
+} from "./billing.js"
 
 /** A queued user message has priority over an optional progress nudge. Both
  * reopen from a completed turn, but only a failed nudge can finish normally. */
@@ -70,7 +74,9 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
     }
     return true
   }
-  function finish(te: Record<string, unknown> | undefined, reason: LanguageModelV3FinishReason, unbilled = false) {
+  /** `settled` replaces the occupancy-shaped usage with Cursor's own counters (`session.generate`). */
+  function finish(te: Record<string, unknown> | undefined, reason: LanguageModelV3FinishReason, unbilled = false,
+    settled?: LanguageModelV3Usage) {
     const cacheDiagnostics = session.cacheDiagnostics
     if (unbilled && !te) {
       // Calls released from a hold belong to a Cursor step already booked with
@@ -142,7 +148,7 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
             ? maxOutputWithinUsd(occupancyDetails.usedTokens, estimatePrices, targetUsd)
             : Number.POSITIVE_INFINITY,
         )
-    const shaped = occupancyDetails
+    const shaped = occupancyDetails && !settled
       ? shapeStepUsage({
           usedTokens: occupancyDetails.usedTokens,
           prefixTokens: billing.prefixTokens,
@@ -152,8 +158,10 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
           ...(targetUsd !== undefined ? { targetUsd } : {}),
         })
       : undefined
-    const stepCostUsd = shaped?.costUsd ?? 0
-    const usage = shaped?.usage ?? emptyLanguageModelV3Usage()
+    const settledPrices = settled ? hostStepPrices(billing.cost, settled.inputTokens.total ?? 0) : undefined
+    const stepCostUsd = shaped?.costUsd
+      ?? (settled && settledPrices ? hostUsageCostUsd(settledPrices, settled) : 0)
+    const usage = settled ?? shaped?.usage ?? emptyLanguageModelV3Usage()
     const counters = te ? cursorUsageCountersFromTurnEnded(te) : undefined
     const ledger = billingLedger.totals(billing.key)
     // Metadata describes the total *if delivered*. Commit it only after the
@@ -202,14 +210,14 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
         : undefined,
       estimate: est,
       source: te
-        ? contextSource ?? "unavailable"
+        ? settled ? "turn-ended-generate" : contextSource ?? "unavailable"
         : occupancyDetails ? `occupancy-${contextSource ?? "unavailable"}` : "intermediate-zero",
     }))
     // Validate the usage we actually send. Occupancy finishes (tool-call and
     // TurnEnded/stop) use prior-prefix cacheRead — never compare that against
     // aggregate TurnEnded request cache ratios (false mismatch). Raw request
     // counters stay on `finish:` and cache diagnosis only.
-    if (occupancyDetails) {
+    if (occupancyDetails && !settled) {
       // The shaped split is the intended partition; validate totals against it.
       const cached = (usage.inputTokens.cacheRead ?? 0) + (usage.inputTokens.cacheWrite ?? 0)
       trace(formatTurnUsageValidation(
@@ -224,7 +232,7 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
         "occupancy",
       ))
     } else if (counters) {
-      trace(formatTurnUsageValidation(counters, usage, tokenDetails, contextSource))
+      trace(formatTurnUsageValidation(counters, usage, settled ? undefined : tokenDetails, contextSource))
     }
     if (counters && cacheDiagnostics) {
       trace(formatCursorCacheDiagnostics(
@@ -240,12 +248,12 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
       finishReason: reason,
       ...(providerMetadata ? { providerMetadata } : {}),
     } as Extract<V3Part, { type: "finish" }>)
-    if (delivered && shaped && occupancyDetails) {
-      billingLedger.recordBilled(billing.key, shaped.costUsd, te ? undefined : billing, {
-        output: shaped.usage.outputTokens.total ?? 0,
-        reasoning: shaped.usage.outputTokens.reasoning ?? 0,
+    if (delivered && ((shaped && occupancyDetails) || settled)) {
+      billingLedger.recordBilled(billing.key, stepCostUsd, te ? undefined : billing, {
+        output: usage.outputTokens.total ?? 0,
+        reasoning: usage.outputTokens.reasoning ?? 0,
       })
-      billing.prefixTokens = occupancyDetails.usedTokens
+      if (occupancyDetails) billing.prefixTokens = occupancyDetails.usedTokens
     }
     const booked = billingLedger.totals(billing.key)
     const bookedOutput = billingLedger.outputTotals(billing.key)
@@ -254,7 +262,7 @@ export function stepSettlement(session: CursorSession, enqueue: (part: V3Part) =
         `delivered=${delivered} stepUsd=${(delivered ? stepCostUsd : 0).toFixed(6)} ` +
         `sessionRealUsd=${booked.realUsd.toFixed(6)} sessionBilledUsd=${booked.billedUsd.toFixed(6)} ` +
         `sessionEstimatedUsd=${billingLedger.estimated(billing.key).toFixed(6)} ` +
-        `stepOutput=${delivered && shaped ? shaped.usage.outputTokens.total ?? 0 : 0} ` +
+        `stepOutput=${delivered && (shaped || settled) ? usage.outputTokens.total ?? 0 : 0} ` +
         `sessionRealOutput=${bookedOutput.real.output} sessionReportedOutput=${bookedOutput.reported.output} ` +
         `key=${billing.key}`,
     )

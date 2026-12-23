@@ -86,6 +86,10 @@ export class RunDisplay {
 
   breakParagraph(): void { this.paragraph = true }
 
+  /** The break owed before the next text, to restore after a frame the model did not cause. */
+  get breakPending(): boolean { return this.paragraph }
+  set breakPending(value: boolean) { this.paragraph = value }
+
   private separated(before: string, text: string): string {
     const broken = this.paragraph && before && !/\n\s*$/.test(before) && !/^\s*\n/.test(text)
     this.paragraph = false

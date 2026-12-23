@@ -267,10 +267,12 @@ import {
 import { CURSOR_EFFECTIVE_CONTEXT, MEASURED_CONTEXT_SHARE } from "./effective-context-data.js"
 import {
   bindConversationId,
+  boundConversationId,
   isActiveConversationBinding,
   peekConversationId,
   resolveConversationGroupId,
   restoreConversationBinding,
+  sessionIdToUuid,
 } from "./protocol/conversation-bind.js"
 import {
   beginEmittedStep,
@@ -338,6 +340,7 @@ import {
   getFrozenRequestContext,
   getLatestRequestContext,
   getOrBuildRequestContext,
+  peekOrMaterializeRequestContext,
   resetFrozenRequestContextsForTests,
   setFrozenRequestContext,
   transferFrozenRequestContext,
@@ -347,6 +350,7 @@ import { loadMergedConfig, type OpencodeJson } from "./context/rules.js"
 import {
   admitContextEpoch,
   appendMidConversationMessage,
+  previewHostUpdates,
   reopenContextAdmissionAfterSummary,
   resetContextEpochsForTests,
 } from "./context/epoch.js"
@@ -368,6 +372,7 @@ import {
   CURSOR_HISTORY_REWRITE_OPTION,
   CURSOR_HOST_AGENT_OPTION,
   CURSOR_SESSION_EDITS_DENIED_OPTION,
+  CURSOR_SESSION_GENERATE_OPTION,
   CURSOR_SESSION_PERMISSIONS_UNAVAILABLE_OPTION,
 } from "./shared.js"
 import { isCompactionSession } from "./compaction-marker.js"
@@ -477,6 +482,7 @@ import {
 } from "./write-receipts.js"
 import { echoGuardFor, echoGuardsOverflowed, echoPathConfirmed, recordUnsavedEcho, releaseEchoGuard } from "./echo-guard.js"
 import {
+  buildLanguageModelV3UsageFromCounters,
   cursorUsageCountersFromTurnEnded,
   emptyCacheCounters,
   emptyLanguageModelV3Usage,
@@ -1065,13 +1071,19 @@ function decideBinaryWrite(
   }
 }
 
+/** A reply Cursor never reads failed only because Cursor had already ended the Run. */
+function runEndedBeforeReply(session: CursorSession, error: unknown): boolean {
+  return session.stream.isClosed() && (error instanceof CursorRunInterruptedError
+    || (error instanceof StreamWriteDrainError && error.cause instanceof CursorRunInterruptedError))
+}
+
 function observeCheckpoint(session: CursorSession, bytes: Uint8Array, frame: Frame,
   mode: "active" | "drain" | "cancelling" | "plan-ending") {
   const stats = session.cacheDiagnostics
   if (stats) stats.checkpointUpdates++
   const observation = checkpointObservation(session, frame)
   recordCheckpointedHostNotes(session, bytes)
-  setCheckpoint(session.conversationId, bytes, observation)
+  if (!session.readOnlyConversation) setCheckpoint(session.conversationId, bytes, observation)
   noteCheckpoint(session.openCodeSessionId, bytes)
   if (mode !== "plan-ending") acceptResumeCheckpoint(session, bytes, frame)
   markEarlySteersCheckpointed(session.openCodeSessionId, session.sessionId)
@@ -1208,7 +1220,9 @@ export function createCursorLanguageModel(
     callOptions = restoreSelectedVideos(callOptions,
       resolveCursorWireModelId(callOptions.providerOptions?.cursor, modelId), options.nativeMedia)
     const retryPolicy = resolveRetryPolicy(options.retry)
-    const retryBudget = turnRetryBudget(opencodeSessionKey(callOptions), retryTurnKey(callOptions.prompt))
+    // A `session.generate` call spends and clears none of the session's turn budget.
+    const budgetSessionKey = isSessionGenerateCall(callOptions) ? undefined : opencodeSessionKey(callOptions)
+    const retryBudget = turnRetryBudget(budgetSessionKey, retryTurnKey(callOptions.prompt))
     const requestedAt = Date.now()
     let outage: OfflineWait | undefined
     for (;;) {
@@ -1217,7 +1231,7 @@ export function createCursorLanguageModel(
       } catch (error) {
         try {
           if (error instanceof CursorLocalCancellationError || callOptions.abortSignal?.aborted) {
-            forgetRetryBudget(opencodeSessionKey(callOptions), retryBudget)
+            forgetRetryBudget(budgetSessionKey, retryBudget)
             throw new CursorLocalCancellationError("Cursor Run setup cancelled", error)
           }
           // Already shaped for the host: a context-overflow 413 must keep its
@@ -1234,12 +1248,12 @@ export function createCursorLanguageModel(
             try {
               await waitForNetwork(outage, failure, {
                 signal: callOptions.abortSignal,
-                stoppedWithSessionId: opencodeSessionKey(callOptions),
+                stoppedWithSessionId: budgetSessionKey,
                 requestedAt,
               })
             } catch (waitError) {
               if (waitError instanceof CursorLocalCancellationError || callOptions.abortSignal?.aborted) {
-                forgetRetryBudget(opencodeSessionKey(callOptions), retryBudget)
+                forgetRetryBudget(budgetSessionKey, retryBudget)
               }
               throw waitError
             }
@@ -2137,13 +2151,20 @@ async function doStreamImpl(
   retryBudget: RetryBudget,
   requestedAt: number,
 ): Promise<LanguageModelV3StreamResult> {
-  await restoreSessionState(opencodeSessionKey(callOptions), opencodeGlobalCacheDir())
-  if (isCompactionCall(callOptions, opencodeSessionKey(callOptions))) {
+  const sessionKeyForCall = opencodeSessionKey(callOptions)
+  // OpenCode 2's `session.generate` (`packages/core/src/session/generate.ts`)
+  // never mutates session history, runs tools, or supersedes a held Run.
+  const sessionGenerate = !isCompactionCall(callOptions, sessionKeyForCall) && isSessionGenerateCall(callOptions)
+  if (!(sessionGenerate && sessionManager.hasOpenRunElsewhere(sessionKeyForCall))) {
+    await restoreSessionState(sessionKeyForCall, opencodeGlobalCacheDir())
+  }
+  if (isCompactionCall(callOptions, sessionKeyForCall)) {
     return compactionStream(modelId, options, callOptions, retryPolicy, requestedAt)
   }
-  const rewriteSessionKey = opencodeSessionKey(callOptions)
+  const rewriteSessionKey = sessionKeyForCall
   const rewriteTools = extractTools(callOptions)
   const hostHistoryRewrite = rewriteSessionKey
+    && !sessionGenerate
     && !isCompactionCall(callOptions, rewriteSessionKey)
     && computeAllowTools(rewriteTools.length, callOptions.toolChoice)
     // An in-session helper is isolated below and must leave the held parent,
@@ -2160,7 +2181,9 @@ async function doStreamImpl(
     }
   }
   const hostPrompt = callOptions.prompt
-  const withoutAnswered = await leaveOutAnsweredEarlySteers(hostPrompt, opencodeSessionKey(callOptions))
+  const withoutAnswered = sessionGenerate
+    ? undefined
+    : await leaveOutAnsweredEarlySteers(hostPrompt, sessionKeyForCall)
   if (withoutAnswered === "all") return { stream: finishedHostStepStream() }
   if (withoutAnswered) callOptions = { ...callOptions, prompt: withoutAnswered }
   const prompt = callOptions.prompt
@@ -2190,9 +2213,15 @@ async function doStreamImpl(
   // live continuation. Treating mid-prompt history as continuation caused
   // false "orphaned tool results" errors after Cursor turn_ended and OpenCode
   // started the next step with old tools still in the prompt body.
-  let trailingToolResults = extractTrailingToolResults(prompt)
-  let session = findContinuationSession(trailingToolResults)
-  if (trailingToolResults.length === 0) {
+  // A `session.generate` call is neither: it opens its own Run and leaves the
+  // session's held Run, results and notes alone.
+  let trailingToolResults = sessionGenerate ? [] : extractTrailingToolResults(prompt)
+  let session = sessionGenerate ? undefined : findContinuationSession(trailingToolResults)
+  if (sessionGenerate) {
+    prefetchedToken = await credential.token()
+    session = await openSession()
+  }
+  if (!sessionGenerate && trailingToolResults.length === 0) {
     const steered = continuationAfterEarlySteers(prompt, opencodeSessionKey(callOptions))
     if (steered) ({ results: trailingToolResults, session } = steered)
   }
@@ -2251,14 +2280,15 @@ async function doStreamImpl(
   // tool after the Cursor Run has ended. The next call carries that tool result
   // without a Cursor exec id; reconcile the approved mode before a fresh Run.
   if (
-    hasApprovedUncorrelatedPlanStageResult(prompt)
+    !sessionGenerate
+    && hasApprovedUncorrelatedPlanStageResult(prompt)
     && !sessionEditsDeniedFromCallOptions(callOptions)
     && !sessionPermissionsUnavailableFromCallOptions(callOptions)
   ) {
     setActiveCursorMode(opencodeSessionKey(callOptions), "agent")
   }
 
-  if (session) {
+  if (session && !sessionGenerate) {
     // Write pending results onto the held-open Run. A dead stream closes the
     // session and returns undefined so we fall through to history rebase
     // instead of pumping a connection that can no longer accept writes.
@@ -2439,6 +2469,7 @@ async function doStreamImpl(
               retryPolicy,
               retryBudget,
               canRebaseFromHistory: (failed) => {
+                if (sessionGenerate) return false
                 const completed = new Set(extractToolResults(prompt)
                   .map(result => `${result.sessionId}:${result.execId}`))
                 // The provider's own answers ran nothing on the host and have no result of their own.
@@ -2463,7 +2494,7 @@ async function doStreamImpl(
             pumpingThisStream = false
           }
           if (activeSession.closed && activeSession.pending.size === 0) {
-            forgetRetryBudget(opencodeSessionKey(callOptions), retryBudget)
+            forgetRetryBudget(sessionGenerate ? undefined : sessionKeyForCall, retryBudget)
           }
           try {
             controller.close()
@@ -2481,7 +2512,7 @@ async function doStreamImpl(
           })
         } catch (e) {
           if (e instanceof CursorLocalCancellationError || callOptions.abortSignal?.aborted) {
-            forgetRetryBudget(opencodeSessionKey(callOptions), retryBudget)
+            forgetRetryBudget(sessionGenerate ? undefined : sessionKeyForCall, retryBudget)
           }
           activeSession.pumpActive = false
           trace(`pull: pump threw (cleaning up): ${(e as Error).message}`)
@@ -2564,6 +2595,9 @@ export async function pumpWithRecovery(input: {
   let turnCheckpoint: Uint8Array | undefined
   // The history images `turnCheckpoint` holds, for the Run that resumes it.
   let turnCheckpointImages: string[] | undefined
+  // Blobs a read-only `session.generate` turn wrote: they are never in the
+  // shared store, so an in-turn resume carries them.
+  let turnReadOnlyBlobs: Map<string, Uint8Array> | undefined
   let resumedAttempt = false
   let noProgressResumes = 0
   let openingFailure: CursorProviderError | undefined
@@ -2589,6 +2623,7 @@ export async function pumpWithRecovery(input: {
     if (!resumedAttempt) {
       turnCheckpoint = undefined
       turnCheckpointImages = undefined
+      turnReadOnlyBlobs = undefined
     }
     // Host notes the failed Run never checkpointed belong to this turn.
     const unackedNotes = takeHostNoteInjections(pumpedSession)
@@ -2619,6 +2654,7 @@ export async function pumpWithRecovery(input: {
     )
     if (recovery.kind === "resume") {
       if (heldVideos?.size) next.videoInjections = heldVideos
+      for (const [key, data] of turnReadOnlyBlobs ?? []) next.blobs.set(key, data)
       next.replaySafety = {
         ...pumpedSession.replaySafety,
         execs: pumpedSession.replaySafety?.execs?.map(({ searchResultAfterFrame: _, ...exec }) => exec),
@@ -2752,6 +2788,10 @@ export async function pumpWithRecovery(input: {
         `attempt=${attempt} elapsedMs=${Date.now() - pumpStartedAt} code=${failure.code} transient=${failure.transient} ` +
         `replaySafe=${failure.replaySafe} barrier=${failure.replayBarrier ?? "none"} ` +
         `checkpoint=${!!pumpedSession.resumeCheckpoint} revoked=${!!pumpedSession.checkpointRevoked} pending=${pumpedSession.pending.size}`)
+      if (pumpedSession.readOnlyConversation && pumpedSession.blobs.size > 0) {
+        turnReadOnlyBlobs ??= new Map()
+        for (const [key, data] of pumpedSession.blobs) turnReadOnlyBlobs.set(key, data)
+      }
       // A renewable credential error may follow a checkpoint too. Retain it
       // before either recovery path so a later attempt can still resume it.
       if (pumpedSession.resumeCheckpoint) {
@@ -3245,11 +3285,13 @@ async function startSession(
   // the provider's own history-import turn takes these branches.
   const historyImport = startOptions?.importHistory
   const isCompaction = historyImport !== undefined
+  const sessionGenerate = !isCompaction && isSessionGenerateCall(callOptions)
   const toolState = await resolveTurnToolState({
     sessionKey,
     incomingTools,
     toolChoice: callOptions.toolChoice,
     isCompaction,
+    readOnly: sessionGenerate,
     abortSignal: callOptions.abortSignal,
   })
   // A video question is a real session turn even when execution is disabled.
@@ -3275,10 +3317,20 @@ async function startSession(
   const unfinishedPriorRun = recovery?.kind === "rebase" && recovery.reason === "unfinished-prior-run"
   let resumeRecovery = recovery?.kind === "resume" ? recovery : undefined
   let resuming = !!resumeRecovery
-  const lifecycle = !nativeVideoTurn && !allowTools && !isCompaction && (!recovery || unfinishedPriorRun)
-  // Isolated helpers must not share the parent's openCodeSessionId or sticky
-  // conversation: registerSession would otherwise supersede the held parent Run.
-  const ephemeralRun = lifecycle || isolateHelper
+  const lifecycle = !nativeVideoTurn && !allowTools && !isCompaction && !sessionGenerate && (!recovery || unfinishedPriorRun)
+  // Isolated helpers and `session.generate` Runs must not own the parent's
+  // openCodeSessionId or change its sticky conversation: registerSession would
+  // otherwise supersede a held Run, and turn provenance would pass the host's history.
+  const ephemeralRun = lifecycle || isolateHelper || sessionGenerate
+  const warmGenerateCandidate = sessionGenerate && !resuming && !isolateHelper && recovery?.kind !== "rebase"
+    ? resolveWarmGenerateCandidate({
+        sessionKey,
+        cacheDir,
+        prompt,
+        videoSupported: nativeAccess(options.nativeMedia, resolveCursorWireModelId(providerOptions, modelId)).video,
+      })
+    : undefined
+  const warmGenerate = !!warmGenerateCandidate
   // v1 sets `options.workspaceRoot` correctly per invocation (`input.directory`,
   // one plugin instance per project). OpenCode 2.0 runs one daemon across many
   // projects, so its static option is only a last-resort fallback. Prefer the
@@ -3335,10 +3387,12 @@ async function startSession(
   // system prompt and OpenCode's newly compacted history.
   let bound = resuming
     ? { conversationId: resumeRecovery!.conversationId, reset: false, previousId: undefined }
-    : bindConversationId(isCompaction ? undefined : sessionKey, {
-        reset: resetState.reset || recovery?.kind === "rebase" || !!foreignHistory,
-        ephemeral: ephemeralRun,
-      })
+    : warmGenerateCandidate
+      ? { conversationId: warmGenerateCandidate.conversationId, reset: false, previousId: undefined }
+      : bindConversationId(isCompaction ? undefined : sessionKey, {
+          reset: resetState.reset || recovery?.kind === "rebase" || !!foreignHistory,
+          ephemeral: ephemeralRun,
+        })
   if (historyImport && !resuming) {
     historyImport.conversations.set(bound.conversationId, {})
     if (historyImport.previousId) {
@@ -3351,11 +3405,13 @@ async function startSession(
     if (resetState.reset) clearUnansweredEarlySteers(sessionKey)
     trackTurnProvenance(sessionKey, bound.conversationId)
   }
-  let conversationState = ephemeralRun
-    ? undefined
-    : resuming
-      ? resumeRecovery!.checkpoint
-      : (bound.reset ? undefined : getCheckpoint(bound.conversationId))
+  let conversationState = resuming
+    ? resumeRecovery!.checkpoint
+    : warmGenerateCandidate
+      ? Uint8Array.from(warmGenerateCandidate.checkpoint)
+      : ephemeralRun || bound.reset
+        ? undefined
+        : getCheckpoint(bound.conversationId)
   let checkpointGraph: ConversationBlobGraphStats = conversationState
     ? inspectConversationBlobGraph(bound.conversationId, conversationState)
     : { count: 0, bytes: 0, complete: true }
@@ -3413,25 +3469,24 @@ async function startSession(
     && (!recovery || checkpointUnusable || unfinishedPriorRun)
   // A turn on a checkpoint this provider summarized for the host: the host's
   // copy of that summary is a user message here, and Cursor holds it.
-  const answeredSummary = computesLiveTurn && sessionKey && !recovery && conversationState?.length
+  const answeredSummary = (computesLiveTurn || warmGenerate) && sessionKey && !recovery && conversationState?.length
     ? checkpointedSummary(sessionKey, conversationState) : undefined
   let omittedSummary = false
-  const liveTurn = computesLiveTurn
-    ? liveUserTurn(prompt, answeredSummary ? {
-      omit: (text) => {
-        if (omittedSummary) return false
-        omittedSummary = text.startsWith("<conversation-checkpoint>\n")
-          && text.includes(`\n<summary>\n${answeredSummary}\n</summary>\n`)
-          && text.endsWith("\n</conversation-checkpoint>")
-        return omittedSummary
-      },
-    } : undefined)
-    : undefined
+  const omitSummary = (text: string) => {
+    if (!answeredSummary || omittedSummary) return false
+    omittedSummary = text.startsWith("<conversation-checkpoint>\n")
+      && text.includes(`\n<summary>\n${answeredSummary}\n</summary>\n`)
+      && text.endsWith("\n</conversation-checkpoint>")
+    return omittedSummary
+  }
+  const liveTurn = computesLiveTurn ? liveUserTurn(prompt, { omit: omitSummary }) : undefined
   // An import retry seeds the same transcript and keeps the acknowledgment as its action.
-  const continueInterruptedTurn = recovery?.kind === "rebase" && !isCompaction && !checkpointUnusable && !unfinishedPriorRun
+  const continueInterruptedTurn = recovery?.kind === "rebase" && !isCompaction && !sessionGenerate
+    && !checkpointUnusable && !unfinishedPriorRun
   let userText = continueInterruptedTurn
     ? "Continue the interrupted turn from the conversation history above. Do not repeat completed work."
-    : (liveTurn?.text || extractUserText(lastUser) || ".")
+    : (liveTurn?.text || (warmGenerate && unansweredUserText(prompt, sessionKey, omitSummary))
+      || extractUserText(lastUser) || ".")
   if (omittedSummary) {
     trace(`compaction: left the host's summary copy out of the resumed turn sessionKey=${sessionKey}`)
   }
@@ -3457,19 +3512,19 @@ async function startSession(
         latest: liveText,
       })
     }
-  } else if (sessionKey && !isCompaction && recovery?.kind === "rebase") {
+  } else if (sessionKey && !isCompaction && !sessionGenerate && recovery?.kind === "rebase") {
     dropLostRequest(sessionKey)
   }
   // The turn held nothing but the summary copy. This text is the provider's
   // own, never a request to carry over or to import as the user's.
-  if (omittedSummary && userText === ".") userText = COMPACTION_CONTINUE_TEXT
+  if (omittedSummary && !sessionGenerate && userText === ".") userText = COMPACTION_CONTINUE_TEXT
   // After an approved SwitchMode, inject the Cursor CLI-shaped mode reminder
   // (same <system_reminder> contract the CLI uses after flipping unifiedMode).
   const startedWithCheckpoint = !!conversationState
-  if (startedWithCheckpoint) {
+  if (startedWithCheckpoint && !sessionGenerate) {
     userText = groundCheckpointTurnText(userText, true, workspaceRoot, cursorTools)
   }
-  if (!isCompaction && !lifecycle && sessionKey) {
+  if (!isCompaction && !lifecycle && !sessionGenerate && sessionKey) {
     const previousHostAgent = promptIdentityBySession.get(sessionKey)?.hostAgent
     const followed = followHostPlanAgent(sessionKey, previousHostAgent, hostAgent)
     if (followed) {
@@ -3487,11 +3542,16 @@ async function startSession(
   const seeds = historyImport ? new Map<number, SeedHistoryMessage>() : undefined
   let history = extractPromptHistory(prompt, {
     sessionKey,
-    liveTurnStart: liveTurn?.start,
+    // Generate appends exactly one request. A file-only request has no seed
+    // text to pop, so split by position before converting the earlier messages.
+    liveTurnStart: sessionGenerate && prompt.at(-1)?.role === "user" ? prompt.length - 1 : liveTurn?.start,
     preserveTrailingUser: continueInterruptedTurn,
     // First contact has no provenance against which to detect a foreign turn.
+    // An isolated `session.generate` Run has no checkpoint, so it needs every
+    // completed tool result to answer about what earlier tools returned.
     toolResults: (!startedWithCheckpoint && !ephemeralRun && !recovery) || isCompaction
       || resetState.reset || foreignHistory || checkpointUnusable || unfinishedPriorRun || completedResultsRebase
+      || (sessionGenerate && !conversationState)
       ? "all" : (recovery?.kind === "rebase" ? "trailing" : "omit"),
     seeds,
   })
@@ -3506,14 +3566,14 @@ async function startSession(
     ...(continueInterruptedTurn ? { seededStepNotes: liveTail(prompt).notes } : {}),
     liveTurnStart: liveTurn?.start,
   })
-  const editGuidance = isCompaction || lifecycle || resuming
+  const editGuidance = isCompaction || lifecycle || sessionGenerate || resuming
     ? undefined
     : sessionEditsGuidance(conversationId, sessionEditsDenied, {
         carriesEarlierState: startedWithCheckpoint,
         carriesEditDeny: userTurnHostNotes.carriedNotes.some(batch =>
           batch.notes.some(note => note.includes(SESSION_EDITS_DENIED_REMINDER))),
       })
-  const modeReminder = isCompaction || lifecycle || resuming
+  const modeReminder = isCompaction || lifecycle || sessionGenerate || resuming
     ? undefined
     : nativePlanPromptOwnsMode
       ? takeActiveCursorModeReminder(undefined, { sessionEditsDenied: editGuidance })
@@ -3522,7 +3582,7 @@ async function startSession(
           ...(hostAgent ? { hostAgent } : {}),
           sessionEditsDenied: editGuidance,
         })
-  const hostPlanAgentNote = isCompaction || lifecycle || resuming
+  const hostPlanAgentNote = isCompaction || lifecycle || sessionGenerate || resuming
     ? undefined
     : takeHostPlanAgentNote(sessionKey, conversationId, hostAgent, cursorTools, {
         ...(hostPlanFileFor(sessionKey) ? { hostPlanFile: hostPlanFileFor(sessionKey)! } : {}),
@@ -3531,6 +3591,7 @@ async function startSession(
   const oneShotReminders = [
     videoHandoff ? "The current model has the earlier conversation's text, not the earlier video. " +
       "Attribute previous video observations to the earlier answer. Do not claim a new video read." : undefined,
+    ...(warmGenerate ? previewHostUpdates({ conversationId, hostSystem: baseSystemPrompt, hostAgent, workspaceRoot }) : []),
     hostPlanAgentNote,
     ...userTurnHostNotes.reminders,
     // Deferred notes can contain an older permission reminder. The current
@@ -3544,8 +3605,9 @@ async function startSession(
   // message, which Cursor does not follow.
   let systemPrompt: string | undefined
   let systemInstructions: SystemInstructions | undefined
-  if (lifecycle) {
-    // Ephemeral title/helper Runs — do not initialize a sticky Context Epoch.
+  if (lifecycle || sessionGenerate) {
+    // Ephemeral title/helper and `session.generate` Runs must not initialize or
+    // advance a sticky Context Epoch.
     systemPrompt = startedWithCheckpoint
       ? undefined
       : [baseSystemPrompt, interactionGuidance, ...oneShotReminders].filter(Boolean).join("\n\n")
@@ -3554,7 +3616,8 @@ async function startSession(
     }
     const ephemeralText = systemPrompt
       ?? [baseSystemPrompt, interactionGuidance].filter(Boolean).join("\n\n")
-    if (ephemeralText) systemInstructions = { text: ephemeralText, authoritative: true }
+    // A Run on the conversation's checkpoint, a resumed one included, keeps its frozen rule.
+    if (ephemeralText) systemInstructions = { text: ephemeralText, authoritative: !startedWithCheckpoint }
   } else {
     const admitted = admitContextEpoch({
       conversationId,
@@ -3607,7 +3670,8 @@ async function startSession(
   const modelInfo = availableModels?.find((m) => m.id === cursorModelId)
   const inputLimits = attachmentLimits(options.nativeMedia, modelInfo, providerOptions?.[ATTACHMENT_OPTION])
   // A Run without a checkpoint (new, reset, rebased or compacted conversation) sends every image.
-  const heldImages = sessionKey && !ephemeralRun && conversationState
+  // A warm `session.generate` Run skips the images its checkpoint holds but records no new hashes.
+  const heldImages = sessionKey && (!ephemeralRun || warmGenerate) && conversationState
     ? heldHistoryImageHashes(sessionKey, conversationId, conversationState)
     : undefined
   const selection = !resuming && !isCompaction && (mediaAccess.pdf || mediaAccess.video)
@@ -3698,10 +3762,12 @@ async function startSession(
 
   // Freeze RequestContext per conversation_id (CLI parity). Rebuilding every
   // Run mutates volatile slices (git porcelain, layout) and breaks prompt cache.
-  const { context: requestContext, reused: requestContextReused } = await getOrBuildRequestContext(
-    conversationId,
-    { workspaceRoot, tools: cursorTools, mergedConfig, systemInstructions, sessionID: sessionKey },
-  )
+  // A `session.generate` Run reads the sticky conversation's frozen context
+  // without mutating its frozen base, materialized cache, or overlay hold.
+  const contextInput = { workspaceRoot, tools: cursorTools, mergedConfig, systemInstructions, sessionID: sessionKey }
+  const { context: requestContext, reused: requestContextReused } = sessionGenerate
+    ? await peekOrMaterializeRequestContext(warmGenerate || resuming ? conversationId : "", contextInput)
+    : await getOrBuildRequestContext(conversationId, contextInput)
   // RequestContext `agent_skills` is path-desc from the epoch catalog (locations
   // from the host skills bridge / OpenCode 2 skill.list / OpenCode 1 catalog
   // paths). No disk scan and no Mid-Conversation skill XML: host
@@ -3821,9 +3887,9 @@ async function startSession(
     baseURL: agentBaseUrl, headers: options.headers,
   }, reqBytes, "initial Run request", {
     signal: callOptions.abortSignal,
-    stoppedWithSessionId: lifecycle ? undefined : sessionKey,
+    stoppedWithSessionId: lifecycle || sessionGenerate ? undefined : sessionKey,
     requestedAt,
-    preserveLostRequest: isCompaction,
+    preserveLostRequest: isCompaction || sessionGenerate,
     verifiedConnection: isCompaction,
   })
   const stream = await openRun(token).catch(async (error: unknown) => {
@@ -3833,8 +3899,8 @@ async function startSession(
     token = await credential.token()
     return openRun(token)
   })
-  if (!isCompaction && !lifecycle && !resuming) recordSessionEditsGuidance(conversationId, sessionEditsDenied)
-  if (options.nativeMedia) observeMediaWire(sessionKey, videoHandoff ? "handoff" : "run", reqBytes)
+  if (!isCompaction && !lifecycle && !sessionGenerate && !resuming) recordSessionEditsGuidance(conversationId, sessionEditsDenied)
+  if (options.nativeMedia && !sessionGenerate) observeMediaWire(sessionKey, videoHandoff ? "handoff" : "run", reqBytes)
   const historyImages = sessionKey && !ephemeralRun ? runHistoryImages(heldImages) : undefined
   if (historyImages) noteHistoryImagesSent(historyImages, imageExtraction.hashes, requestAfterFrame, imageExtraction.sources)
 
@@ -3886,15 +3952,16 @@ async function startSession(
     openCodeSessionId: ephemeralRun || isCompaction ? undefined : sessionKey,
     readChildTask: ephemeralRun || isCompaction ? undefined : options.readChildTask,
     mediaRequest,
-    stoppedWithSessionId: lifecycle ? undefined : sessionKey,
-    checkpointRebaseEligible: !ephemeralRun && !resuming && !recovery && !!conversationState,
+    stoppedWithSessionId: lifecycle || sessionGenerate ? undefined : sessionKey,
+    ...(sessionGenerate ? { readOnlyConversation: true } : {}),
+    checkpointRebaseEligible: (!ephemeralRun || warmGenerate) && !resuming && !recovery && !!conversationState,
     hostAgent,
     copyInputImages: options.copyInputImages === true,
     ...(sessionEditsDenied ? { sessionEditsDenied: true } : {}),
     sessionPermissionsUnavailable: sessionPermissionsUnavailableFromCallOptions(callOptions),
     stableSystemPromptHash: frozenSystemPromptHash,
     postCompactionRebase: false,
-    toolCatalog: sessionKey ? snapshotToolCatalog(sessionKey) : structuredClone(tools),
+    toolCatalog: sessionKey && !sessionGenerate ? snapshotToolCatalog(sessionKey) : structuredClone(tools),
     currentTools,
     knownMcpServers,
     stream,
@@ -3960,7 +4027,7 @@ async function startSession(
       signal,
       stoppedWithSessionId: session.stoppedWithSessionId ?? session.openCodeSessionId,
       requestedAt: session.requestedAt ?? session.createdAt,
-      preserveLostRequest: isCompaction,
+      preserveLostRequest: isCompaction || sessionGenerate,
       verifiedConnection: isCompaction,
     })
     abortIfNeeded(signal, next)
@@ -6260,13 +6327,7 @@ async function leaveOutAnsweredEarlySteers(
   })) return undefined
   const hostTurn = steerHostTurn(prompt, tail.start)
   const notes = tail.notes.map(hostTailNote)
-  const answered = new Map<number, EarlySteer>()
-  for (const { index, text } of tail.texts) {
-    const taken = [...answered.values()]
-    const [record] = matchEarlySteers(sessionKey, [text], (candidate) =>
-      candidate.answered && (!candidate.hostTurn || candidate.hostTurn === hostTurn) && !taken.includes(candidate))
-    if (record) answered.set(index, record)
-  }
+  const answered = answeredSteerCopies(sessionKey, tail.texts, hostTurn)
   if (answered.size === 0) return undefined
   const firstCopy = [...answered.values()].some((record) => !record.hostTurn)
   for (const record of answered.values()) record.hostTurn = hostTurn
@@ -6289,6 +6350,50 @@ async function leaveOutAnsweredEarlySteers(
   }
   if (run) await persistTerminalCheckpoint(run)
   return "all"
+}
+
+/** The answered early steer each trailing user message is the host's copy of, by prompt index. */
+function answeredSteerCopies(
+  sessionKey: string | undefined,
+  texts: ReadonlyArray<{ index: number; text: string }>,
+  hostTurn: string,
+): Map<number, EarlySteer> {
+  const answered = new Map<number, EarlySteer>()
+  for (const { index, text } of texts) {
+    const taken = [...answered.values()]
+    const [record] = matchEarlySteers(sessionKey, [text], (candidate) =>
+      candidate.answered && (!candidate.hostTurn || candidate.hostTurn === hostTurn) && !taken.includes(candidate))
+    if (record) answered.set(index, record)
+  }
+  return answered
+}
+
+/**
+ * Every user message the resumed checkpoint lacks, for a read-only Run: like
+ * `leaveOutAnsweredEarlySteers`, but it changes no receipt.
+ */
+function unansweredUserText(
+  prompt: LanguageModelV3CallOptions["prompt"],
+  sessionKey: string | undefined,
+  omitSummary: (text: string) => boolean,
+): string | undefined {
+  const tail = trailingUserTexts(prompt)
+  if (!tail) return undefined
+  // The last message is this call's own request, never a steer's copy.
+  const earlier = tail.texts.filter(({ index }) => index < prompt.length - 1)
+  const answered = answeredSteerCopies(sessionKey, earlier, steerHostTurn(prompt, tail.start))
+  // OpenCode 2 session/generate.ts puts an optional instruction update before
+  // the question. Keep it in order without consuming the ordinary turn's notes.
+  // Only the history can contain host notes. The final request is literal.
+  return prompt.slice(tail.start).flatMap((message, offset) => {
+    const index = tail.start + offset
+    if (message.role !== "user" || answered.has(index)) return []
+    const text = extractUserText(message)
+    if (index === prompt.length - 1) return [text]
+    if (omitSummary(text)) return []
+    const note = hostTailNote(message)
+    return note ? wrapHostNotesForCursor(note.notes ?? []) : [text]
+  }).join("\n\n")
 }
 
 /**
@@ -6693,6 +6798,8 @@ export async function pump(
   const writeExecFrames = async (
     frames: Uint8Array[],
     operation: string,
+    /** Cursor never reads this reply, so losing it to an ended Run is not a failure. */
+    unread = false,
   ): Promise<boolean> => {
     try {
       for (const frame of frames) {
@@ -6700,6 +6807,10 @@ export async function pump(
       }
       return true
     } catch (error) {
+      if (unread && runEndedBeforeReply(session, error)) {
+        trace(`exec: Cursor ended the Run before ${operation}; it never reads it`)
+        return true
+      }
       rethrowTransportWriteFailure(error)
       const wrapped = new Error(
         `Failed to ${operation}: ${(error as Error).message}`,
@@ -6754,6 +6865,7 @@ export async function pump(
     parsed: ParsedExecRequest,
     reason: string,
     label: string,
+    unread = false,
   ): Promise<boolean> => {
     const groundedReason = appendWorkspaceRootGrounding(
       reason,
@@ -6770,6 +6882,7 @@ export async function pump(
         workspaceRoot: workspaceRootFromRequestContext(session.requestContext),
       }),
       `reject ${label} id=${parsed.id}`,
+      unread,
     )
     if (ok) trace(`exec: REFUSED ${label} toolName=${parsed.toolName} id=${parsed.id} reason=${JSON.stringify(reason)}`)
     return ok
@@ -7102,7 +7215,10 @@ export async function pump(
 
   // A metadata-free start is only a clock. Replay and billing depend on the
   // classified payload, including estimates for an import without a controller.
-  const mode = !controller ? "discard" : session.allowTools ? "interactive" : "lifecycle"
+  // A `session.generate` answer keeps all text, unlike a title's, and streams it
+  // so a checkpoint resume cannot drop a buffered part.
+  const mode = !controller ? "discard"
+    : session.allowTools || session.readOnlyConversation ? "interactive" : "lifecycle"
   const display = new RunDisplay(ids, mode, (part, modelOutput) => {
     if (part.type === "text-delta" || part.type === "reasoning-delta") {
       if (controller && modelOutput) replaySafety.markBarrier(part.type === "text-delta" ? "visible-text" : "visible-reasoning")
@@ -7151,13 +7267,14 @@ export async function pump(
     te: Record<string, unknown> | undefined,
     reason: LanguageModelV3FinishReason,
     unbilled = false,
+    settled?: LanguageModelV3Usage,
   ) => {
     settleOpenEarlyRows(reason.unified === "tool-calls" && emittedHostTools > 0)
     display.finish()
     if (reason.unified === "stop") {
       sessionManager.settleTurn(session, planOutcomeNotice() ?? "The previous tool step is already complete.")
     }
-    settlement.finish(te, reason, unbilled)
+    settlement.finish(te, reason, unbilled, settled)
   }
 
   // The cancel path drains and closes the Run; a frame read here goes back to it.
@@ -7516,6 +7633,7 @@ export async function pump(
 
     const execVariant = esm ? detectExecVariantField(payload) : undefined
     const newExec = !!esm && !isExecRequestWithoutNewCall(execVariant)
+    const breakBefore = display.breakPending
     if (iu?.tool_call_started || iu?.tool_call_completed || iu?.step_completed || interactionQuery || newExec) {
       display.breakParagraph()
     }
@@ -7554,7 +7672,7 @@ export async function pump(
             (tokenDetails?.rawUsedTokens !== undefined ? ` acceptedContext=${tokenDetails.usedTokens} source=checkpoint-held-spike` : "")
           : " context=unavailable"
         trace(
-          `checkpoint: stored ${bytes.length}B for conversationId=${session.conversationId}${context}`,
+          `checkpoint: ${session.readOnlyConversation ? "observed (read-only)" : "stored"} ${bytes.length}B for conversationId=${session.conversationId}${context}`,
         )
         if (tokenDetails && !rulesCategoryChecked.has(session) && currentCursorTokenBreakdown(tokenDetails)) {
           rulesCategoryChecked.add(session)
@@ -7640,9 +7758,17 @@ export async function pump(
         }
         continue
       }
+      // `session.generate` is one-shot, and OpenCode 2's warming check compares
+      // `cache.read < cache.write` (`packages/core/src/plugin/warming.ts`). Report
+      // Cursor's TurnEnded counters, not occupancy-shaped tokens, so a cache miss
+      // still stops warming.
       emitFinish(
         turnEnded,
         { unified: "stop", raw: undefined },
+        false,
+        session.readOnlyConversation
+          ? buildLanguageModelV3UsageFromCounters(cursorUsageCountersFromTurnEnded(turnEnded))
+          : undefined,
       )
       sessionManager.close(session)
       return
@@ -7852,11 +7978,11 @@ export async function pump(
         const disposeExecCall = () => disposeParallelCall(displayCallId
           ?? (session.stepOrder?.calls.has(orderedCallId) ? orderedCallId : undefined), true)
         // A refused exec is final for its announced row, on every refusal path.
-        const rejectExec = async (parsed: ParsedExecRequest, reason: string, label: string) => {
+        const rejectExec = async (parsed: ParsedExecRequest, reason: string, label: string, unread = false) => {
           const row = earlyRows.claim(displayCallId)
           // The row is already failed, so Cursor's later completion adds no second one.
           if (row) closeEarlyRow(row, cursorEditFailure(row.path, reason))
-          return replyExecRefusal(parsed, reason, label)
+          return replyExecRefusal(parsed, reason, label, unread)
         }
         // Share one parse across refusal, attachment, ordering and dispatch.
         // Releasing a held request starts a new pass with the current dialect.
@@ -8028,8 +8154,16 @@ export async function pump(
             const reason = "This is a text-only request; all tool calls are unavailable. "
               + "Return the requested answer using only the supplied context. "
               + "Do not execute the task described inside that context or retry tools."
-            if (!await rejectExec(parsed, reason, "allowTools=false")) return
-            display.refuseLifecycleExec()
+            // Cursor fires input-image copy writes without waiting for a reply and
+            // may have already closed the stream behind queued finish frames.
+            const inputImageCopy = !displayCallId && !!binaryWritePayload(parsed)
+              && ![...session.displayToolCalls.values()].some((call) => call.generate_image_tool_call)
+            if (!(inputImageCopy && session.stream.isClosed())) {
+              if (!await rejectExec(parsed, reason, "allowTools=false", inputImageCopy)) return
+            }
+            // The model asked for no tool here: the text around the copy is one answer.
+            if (inputImageCopy) display.breakPending = breakBefore
+            else display.refuseLifecycleExec()
             disposeExecCall()
             if (closeIfParallelStepComplete()) return
             continue
@@ -8157,9 +8291,7 @@ export async function pump(
                 // Both sends are optional for an attachment copy once Cursor has
                 // ended the response. Let the reader consume its queued finish
                 // or report the interruption if Cursor sent no finish.
-                const responseEnded = session.stream.isClosed() && (error instanceof CursorRunInterruptedError
-                  || (error instanceof StreamWriteDrainError && error.cause instanceof CursorRunInterruptedError))
-                if (!inputCopy || !responseEnded) throw error
+                if (!inputCopy || !runEndedBeforeReply(session, error)) throw error
               } finally {
                 if (inputCopy && wroteToRun) invalidateResumeCheckpoint(session, beforeReply, true)
               }
@@ -8999,6 +9131,57 @@ function isCompactionCall(callOptions: LanguageModelV3CallOptions, sessionKey: s
   return compactionOption === true || (
     compactionOption === undefined && !!sessionKey && isCompactionSession(sessionKey)
   )
+}
+
+/**
+ * OpenCode 2's `SessionGenerate.generate` (`packages/core/src/session/generate.ts`):
+ * one-shot text from the session context that must not change session history
+ * or run tools (warming pings and `/btw`).
+ */
+function isSessionGenerateCall(callOptions: LanguageModelV3CallOptions): boolean {
+  const providerOptions = callOptions.providerOptions?.cursor as Record<string, unknown> | undefined
+  return providerOptions?.[CURSOR_SESSION_GENERATE_OPTION] === true
+}
+
+/**
+ * The sticky conversation and checkpoint a `session.generate` Run can resume
+ * read-only, or `undefined` when it must run isolated from seeded host history
+ * (held Run open, foreign history, incomplete checkpoint, or host tool results
+ * the checkpoint lacks).
+ */
+function resolveWarmGenerateCandidate(input: {
+  sessionKey: string | undefined
+  cacheDir: string
+  prompt: LanguageModelV3CallOptions["prompt"]
+  videoSupported: boolean
+}): { conversationId: string; checkpoint: Uint8Array } | undefined {
+  const { sessionKey, cacheDir, prompt } = input
+  if (!sessionKey) return undefined
+  if (
+    sessionManager.findOpenByOpenCodeSessionId(sessionKey)
+    || sessionManager.openSessionsStoppedWith(sessionKey).length > 0
+    || sessionManager.hasOpenRunElsewhere(sessionKey)
+    || postCompactionRebaseBySession.has(sessionKey)
+    || pendingHostHistoryRewrite(cacheDir, sessionKey) !== undefined
+    || needsHostHistory(sessionKey, undefined)
+    || hasLostRequest(sessionKey)
+  ) {
+    return undefined
+  }
+  const conversationId = boundConversationId(sessionKey) ?? sessionIdToUuid(sessionKey)
+  const checkpoint = getCheckpoint(conversationId)
+  if (!checkpoint?.length) return undefined
+  // A model without video must not resume a checkpoint that carries an inline video.
+  if (!input.videoSupported && inspectConversationBlobGraph(conversationId, checkpoint).inlineVideo) return undefined
+  const step = getTurnProvenance(sessionKey)
+  if (
+    step?.conversationId === conversationId
+    && (step.checkpointIncomplete || step.unsavedResults || (step.toolCallIds.length > 0 && !step.imported))
+  ) {
+    return undefined
+  }
+  if (detectForeignHistory({ sessionKey, conversationId, prompt })) return undefined
+  return { conversationId, checkpoint }
 }
 
 export function resolveTurnConversationReset(input: {
