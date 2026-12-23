@@ -427,6 +427,24 @@ describe("usage text", () => {
     expect(view.lines).toEqual([{ text: "Extra usage: $2.50 / $10.00", tone: "normal" }])
   })
 
+  it("adds a lane's included dollars only when Cursor reports both amounts", () => {
+    const view = usageView({
+      snapshot: snapshot({
+        lanes: [
+          // Bonus usage: the included amount is spent while the percentage still has room.
+          { id: "total", label: "Total", usedPercent: 45, spentUsd: 400, limitUsd: 400 },
+          { id: "cursor", label: "Cursor", usedPercent: 30, spentUsd: 3 },
+          { id: "thirdParty", label: "Third Party", usedPercent: 90, limitUsd: 10 },
+        ],
+      }),
+    }, NOW)
+    const [cursor, thirdParty, total] = view.cards.map((card) => card.details.map((line) => line.text))
+    expect(total!.at(-1)).toBe("Included: $400.00 of $400.00 used")
+    expect(view.cards[2]!.details.at(-1)!.tone).toBe("muted")
+    expect([...cursor!, ...thirdParty!].filter((line) => line.startsWith("Included"))).toEqual([])
+    expect(view.summary).toBe("Cursor 70% · 3P 10% · Total 55%")
+  })
+
   it("labels a weekly total, a team budget, a used-up lane and a failed refresh", () => {
     const weekly = snapshot({
       period: "weekly",
@@ -449,7 +467,7 @@ describe("usage text", () => {
     expect(view.cards[0]!.details[0]!.text).toBe("On pace · Lasts until reset")
     const bare = usageView({ snapshot: snapshot({ windowStart: undefined, resetsAt: undefined }) }, NOW)
     expect(bare.cards[0]).not.toHaveProperty("reset")
-    expect(bare.cards[0]!.details).toEqual([])
+    expect(bare.cards[0]!.details).toEqual([{ text: "Included: $3.00 of $10.00 used", tone: "muted" }])
   })
 
   it("explains loading, missing usage and unavailability", () => {

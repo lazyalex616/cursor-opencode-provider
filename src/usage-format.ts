@@ -25,7 +25,7 @@ export interface UsageCard {
   /** 0–100, for the bar. */
   readonly leftPercent: number
   readonly tone: UsageTone
-  /** Pace and daily share, CodexBar's two detail lines. */
+  /** Pace and daily share, CodexBar's two detail lines, then the lane's dollar amounts. */
   readonly details: readonly UsageLine[]
 }
 
@@ -129,6 +129,10 @@ function card(snapshot: CursorUsageSnapshot, lane: UsageLane, now: number): Usag
   const share = snapshot.period === "monthly" ? dailyShare(100 - lane.usedPercent, snapshot.resetsAt, now) : undefined
   if (share !== undefined && leftPercent > 0) {
     details.push({ text: `≈ ${percentNumber(share)}% / day to last until reset`, tone: "muted" })
+  }
+  // Included spend stops at the limit while the lane's percent can count bonus usage, hence "Included".
+  if (lane.spentUsd !== undefined && lane.limitUsd !== undefined) {
+    details.push({ text: `Included: ${money.format(lane.spentUsd)} of ${money.format(lane.limitUsd)} used`, tone: "muted" })
   }
   return {
     title: `${laneLabel(lane, snapshot)} ${leftPercent}% left`,

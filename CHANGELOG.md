@@ -4,6 +4,7 @@
 
 ### Added
 
+- The OpenCode 2.x usage cards show each lane's used and total included dollars when Cursor reports both ([#331](https://github.com/oakimov/cursor-opencode-provider/discussions/331), [@lazyalex616](https://github.com/lazyalex616)).
 - Gemini Helium has token prices and context windows for its 300k and 1M entries, and accepts image input after a live Cursor probe ([#297](https://github.com/oakimov/cursor-opencode-provider/issues/297), [@lazyalex616](https://github.com/lazyalex616)).
 - OpenCode 2.x can keep native compaction for Cursor sessions while other sessions use `agents.compaction.model`. Set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` before startup ([#273](https://github.com/oakimov/cursor-opencode-provider/issues/273), [@clouddra](https://github.com/clouddra)).
 
