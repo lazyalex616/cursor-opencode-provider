@@ -77,6 +77,29 @@ export function videoInjectionBudget(graphBytes: number): number {
   return Math.max(0, Math.floor((INJECTION_GRAPH_LIMIT_BYTES - graphBytes) / INJECTION_GRAPH_FACTOR))
 }
 
+const ATTACHED = " is attached to this conversation, right after this result.]"
+const UNSEEN = "you cannot see it: do not describe it from memory. Call cursor_watch_video again with the same path and range, " +
+  "or set model for a separate request."
+
+/** Result text of a staged clip. `clip` names the file, size and range. */
+export function videoAttachedText(clip: string, instructions: string): string {
+  return `[${clip}${ATTACHED}\n${instructions}\n` +
+    `If no video accompanies this result, or it was dropped by compaction or a change of model, ${UNSEEN}`
+}
+
+/**
+ * Host history holds the result text but never the clip, so a conversation
+ * rebuilt from it must not claim the attachment.
+ */
+export function videoResultInHistory(text: string): string {
+  const end = text.indexOf("\n")
+  const head = end === -1 ? text : text.slice(0, end)
+  return head.startsWith('["') && head.endsWith(ATTACHED)
+    ? `${head.slice(0, -ATTACHED.length)} was attached here earlier, but this conversation was rebuilt without it.]\n` +
+      `Text already written about this video still stands, but ${UNSEEN}`
+    : text
+}
+
 /** Said when a staged clip did not reach the model, so the result text is not taken as proof. */
 export function videoNotAttachedNote(file: string, reason: string): string {
   return `The video ${JSON.stringify(file)} from cursor_watch_video did NOT reach this conversation (${reason}). ` +

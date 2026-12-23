@@ -9,8 +9,8 @@ import { parseNativeMedia, VIDEO_UNVERIFIED_NOTICE } from "../src/native-media.j
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { sessionManager, type CursorSession } from "../src/session.js"
 import {
-  INJECTION_GRAPH_LIMIT_BYTES, isWatchVideoTool, offerVideoInjection, stageVideo, takeStagedVideo, videoInjectionBudget,
-  videoOffer, WATCH_VIDEO_TOOL,
+  INJECTION_GRAPH_LIMIT_BYTES, isWatchVideoTool, offerVideoInjection, stageVideo, takeStagedVideo, videoAttachedText,
+  videoInjectionBudget, videoOffer, videoResultInHistory, WATCH_VIDEO_TOOL,
 } from "../src/video-injection.js"
 import { sessionFixture } from "./session-fixture.js"
 
@@ -83,6 +83,17 @@ describe("video hand-over", () => {
     expect(videoInjectionBudget(0) * 2.4).toBeLessThanOrEqual(INJECTION_GRAPH_LIMIT_BYTES)
     expect(videoInjectionBudget(INJECTION_GRAPH_LIMIT_BYTES)).toBe(0)
     expect(videoInjectionBudget(INJECTION_GRAPH_LIMIT_BYTES * 2)).toBe(0)
+  })
+
+  it("withdraws the attachment claim in host history and leaves other text alone", () => {
+    const attached = videoAttachedText('"/work/a \\"b\\".mp4" (original 9 bytes, source range 1 s to 4 s)', "Watch it.")
+    expect(attached).toContain("is attached to this conversation")
+    const rebuilt = videoResultInHistory(attached)
+    expect(rebuilt).toStartWith('["/work/a \\"b\\".mp4" (original 9 bytes, source range 1 s to 4 s) was attached here earlier')
+    expect(rebuilt).not.toContain("is attached to this conversation")
+    expect(rebuilt).toContain("Call cursor_watch_video again")
+    expect(videoResultInHistory(rebuilt)).toBe(rebuilt)
+    for (const other of ["", "A red square.\n\n[gemini-4-neon watched a.mp4]", `quoted: ${attached}`]) expect(videoResultInHistory(other)).toBe(other)
   })
 
   it("reads the duration limit from the options and states it in the tool description", () => {

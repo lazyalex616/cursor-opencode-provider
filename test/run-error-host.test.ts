@@ -25,6 +25,12 @@ import { notifyHostInterrupt } from "../src/host-interrupt.js"
 import { CURSOR_COMPACTION_OPTION } from "../src/shared.js"
 import { seedText } from "./seed-text.js"
 import { setMinSummaryCharsForTests } from "../src/compaction-run.js"
+import protobuf from "protobufjs"
+import { setConversationBlob } from "../src/protocol/blob-store.js"
+import { encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
+import { parseNativeMedia, VIDEO_UNVERIFIED_NOTICE } from "../src/native-media.js"
+import { stageVideo, WATCH_VIDEO_TOOL } from "../src/video-injection.js"
+import { WATCH_VIDEO_DESCRIPTION } from "../src/opencode2/watch-video.js"
 
 const ORIGIN = "https://agentn.run-error-test.cursor.sh"
 // ErrorDetails{error:13, details{title, detail, is_retryable:false, analytics}, is_expected:true}, as Cursor sent it.
@@ -702,6 +708,101 @@ describe("checkpoint eligibility across host results", () => {
       0xc0, 0x01, 0x01, 0xc8, 0x01, 0x05, 0xd0, 0x01, 0x06, ...extra,
     ])
     return field(1, field(6, field(1, message)))
+  }
+
+  // A clip from cursor_watch_video travels beside the tool result; the result text alone claims it.
+  for (const scenario of ["before-echo", "after-echo", "resumed-without", "resumed-with"] as const) {
+    it(`never lets a cut Run's lost video pass as seen (${scenario})`, async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-video-drop-"))
+      const file = path.join(root, "clip.mp4")
+      const data = Buffer.from("video bytes")
+      const requests: Array<{ conversation_id: string; action: { resume_action?: unknown; user_message_action?: { user_message: { text: string } } } }> = []
+      const injections: Array<{ injection_id: string; user_context: { user_message: { text: string; message_id: string; selected_context?: { selected_videos?: unknown[] } } } }> = []
+      const field = (fn: number, bytes: Uint8Array | string) => protobuf.Writer.create().uint32(fn * 8 + 2).bytes(Buffer.from(bytes)).finish()
+      let checkpoint: Uint8Array = Uint8Array.of(10, 1, 7)
+      scripted = (stream, message) => {
+        const send = (value: Record<string, unknown>) => stream.write(frame(encodeMessage("AgentServerMessage", value)))
+        if (message.run_request) {
+          requests.push(message.run_request as typeof requests[number])
+          if (requests.length > 1) {
+            // Leave the resumed Run time to receive its notes.
+            setTimeout(() => { send({ interaction_update: { turn_ended: {} } }); stream.end() }, 50)
+            return
+          }
+          const args = readAllFields(encodeJsonAsValue({ path: file, question: "?" })).find(part => part.fn === 5)!.bytes!
+          send({ exec_server_message: { id: 1, mcp_args: { name: `opencode-${WATCH_VIDEO_TOOL}`, tool_call_id: "watch",
+            args: readAllFields(args).map(part => part.bytes!) } } })
+          return
+        }
+        const injection = (message.conversation_action as { inject_context_action?: typeof injections[number] } | undefined)?.inject_context_action
+        if (injection) { injections.push(injection); return }
+        const reply = message.exec_client_message as { mcp_result?: unknown } | undefined
+        if (!reply?.mcp_result) return
+        const video = injections[0]!
+        const { text, message_id } = video.user_context.user_message
+        if (scenario === "after-echo") {
+          send({ interaction_update: { context_injection_state: { injection_id: video.injection_id, state: { delivered: {} } } } })
+          // Cursor's echo carries the attachment: selected_context #3 { selected_videos #23 {} }.
+          stream.write(frame(appendedEcho(text, message_id, [0x1a, 3, 0xba, 1, 0])))
+        } else if (scenario !== "before-echo") {
+          if (scenario === "resumed-with") {
+            const conversation = requests[0]!.conversation_id
+            setConversationBlob(conversation, Buffer.from("turn"), field(1, field(1, "user")))
+            setConversationBlob(conversation, Buffer.from("user"),
+              Buffer.concat([field(2, message_id), field(3, field(23, field(8, data)))]))
+            checkpoint = field(8, "turn")
+          }
+          // Only a checkpoint after the acknowledged result can be resumed.
+          send({ interaction_update: { tool_call_completed: { call_id: "watch" } } })
+          send({ conversation_checkpoint_update: checkpoint })
+        }
+        stream.end()
+      }
+      cacheHttp2SessionForTests(ORIGIN, client)
+      try {
+        const model = createCursor({ name: "cursor", accessToken: "example-token", agentBaseURL: ORIGIN, nativeMedia: parseNativeMedia(undefined),
+          workspaceRoot: root, cacheDir: root, retry: { baseDelayMs: 1, maxDelayMs: 1 } }).languageModel("gemini-4-neon")
+        const prompt: LanguageModelV3CallOptions["prompt"] = [{ role: "user", content: [{ type: "text", text: "Watch clip.mp4" }] }]
+        const options: LanguageModelV3CallOptions = { prompt, headers: { "x-opencode-session-id": `ses_video_drop_${scenario}` },
+          tools: [{ type: "function", name: WATCH_VIDEO_TOOL, description: WATCH_VIDEO_DESCRIPTION,
+            inputSchema: { type: "object", properties: { path: { type: "string" }, question: { type: "string" } } } }] }
+        const first = await readParts(model, options)
+        const call = first.find(part => part.type === "tool-call")
+        if (call?.type !== "tool-call") throw new Error("Expected the video call")
+        expect(stageVideo(call.toolCallId, { data, mimeType: "video/mp4", filename: "clip.mp4", path: file })).toBe(true)
+        appendResult(prompt, first, `[${JSON.stringify(file)} (original 11 bytes) is attached to this conversation, right after this result.]\nWatch it.`)
+        const second = await readParts(model, options).catch((error: unknown) => error)
+        const videos = injections.filter(injection => injection.user_context.user_message.selected_context?.selected_videos?.length)
+        expect(videos).toHaveLength(1)
+        const notes = injections.slice(1).map(injection => injection.user_context.user_message.text).join("\n")
+        const answer = Array.isArray(second) ? second.map(part => part.type === "text-delta" ? part.delta : "").join("") : ""
+        if (scenario === "after-echo") {
+          // The echo is a stateful barrier the history cannot represent, so nothing is replayed.
+          expect(second).toMatchObject({ isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
+          expect(requests).toHaveLength(1)
+          return
+        }
+        expect(requests).toHaveLength(2)
+        const resumed = !!requests[1]!.action.resume_action
+        expect(resumed).toBe(scenario !== "before-echo")
+        if (scenario === "before-echo") {
+          const seed = seedText(requests[1]!.action.user_message_action)
+          expect(seed).not.toContain("is attached to this conversation")
+          expect(seed).toContain("this conversation was rebuilt without it")
+          expect(seed).toContain("Call cursor_watch_video again")
+        } else if (scenario === "resumed-without") {
+          expect(notes.match(/did NOT reach this conversation/g)).toHaveLength(1)
+        } else {
+          expect(notes).toBe("")
+          expect(answer).not.toContain(VIDEO_UNVERIFIED_NOTICE)
+        }
+      } finally {
+        sessionManager.dispose()
+        await settleRunSavesForTests()
+        setHostCacheDirOverride(undefined)
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }, 30_000)
   }
 
   for (const scenario of [

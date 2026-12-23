@@ -2592,6 +2592,8 @@ export async function pumpWithRecovery(input: {
     }
     // Host notes the failed Run never checkpointed belong to this turn.
     const unackedNotes = takeHostNoteInjections(pumpedSession)
+    // A resumed Run sees only the clips its checkpoint holds. A rebase says so in the seeded result text.
+    const heldVideos = recovery.kind === "resume" ? splitAttachedVideos(pumpedSession, recovery.checkpoint, unackedNotes) : undefined
     const unackedNoteCount = unackedNotes.reduce((count, batch) => count + batch.notes.length, 0)
     if (recovery.kind === "rebase" && pumpedSession.openCodeSessionId) {
       // A replacement seed may omit old read outputs or have rewritten history.
@@ -2616,6 +2618,7 @@ export async function pumpWithRecovery(input: {
       recovery.kind === "resume" ? next.sessionId : undefined,
     )
     if (recovery.kind === "resume") {
+      if (heldVideos?.size) next.videoInjections = heldVideos
       next.replaySafety = {
         ...pumpedSession.replaySafety,
         execs: pumpedSession.replaySafety?.execs?.map(({ searchResultAfterFrame: _, ...exec }) => exec),
@@ -5627,6 +5630,27 @@ async function attachStagedVideo(
   })
   trace(`native video: attached id=${injectionId} bytes=${clip.data.length} graphBytes=${graph}`)
   return undefined
+}
+
+/**
+ * The attached clips `checkpoint` holds, for the Run that resumes it. Each other
+ * clip is lost with the cut Run: add a note for the model, once.
+ */
+function splitAttachedVideos(
+  session: CursorSession, checkpoint: Uint8Array, notes: HostNoteBatch[],
+): NonNullable<CursorSession["videoInjections"]> {
+  const held: NonNullable<CursorSession["videoInjections"]> = new Map()
+  for (const [id, video] of session.videoInjections ?? []) {
+    if (video.failed) continue
+    if (videoReceipt(checkpoint, video.messageId, [video.hash], blob => getConversationBlob(session.conversationId, blob), () => true)) {
+      held.set(id, video)
+      continue
+    }
+    video.failed = true
+    trace(`native video: attachment missing from the resumed checkpoint id=${id}`)
+    notes.push({ notes: [videoNotAttachedNote(video.path, "the connection dropped before Cursor saved it")], order: nextHostNoteOrder++ })
+  }
+  return held
 }
 
 /** False when the checkpoint does not show every clip this Run sent as received. */
