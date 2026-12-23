@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
+[Pull request #19](https://github.com/lazyalex616/cursor-opencode-provider/pull/19) by @lazyalex616
+
 ### Changed
 
 - The `cursor_watch_video` description tells the model that picture and sound are uploaded to Cursor and that material which must stay on the computer is not for this tool.
