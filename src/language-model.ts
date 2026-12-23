@@ -3327,6 +3327,7 @@ async function startSession(
         sessionKey,
         cacheDir,
         prompt,
+        historyRewrite: providerOptions?.[CURSOR_HISTORY_REWRITE_OPTION] === true,
         videoSupported: nativeAccess(options.nativeMedia, resolveCursorWireModelId(providerOptions, modelId)).video,
       })
     : undefined
@@ -9153,10 +9154,11 @@ function resolveWarmGenerateCandidate(input: {
   sessionKey: string | undefined
   cacheDir: string
   prompt: LanguageModelV3CallOptions["prompt"]
+  historyRewrite: boolean
   videoSupported: boolean
 }): { conversationId: string; checkpoint: Uint8Array } | undefined {
   const { sessionKey, cacheDir, prompt } = input
-  if (!sessionKey) return undefined
+  if (!sessionKey || input.historyRewrite) return undefined
   if (
     sessionManager.findOpenByOpenCodeSessionId(sessionKey)
     || sessionManager.openSessionsStoppedWith(sessionKey).length > 0

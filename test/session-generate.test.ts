@@ -19,7 +19,8 @@ import {
   settleRunSavesForTests,
 } from "../src/language-model.js"
 import { peekLostRequest, rememberLostRequest, resetLostRequestsForTests } from "../src/lost-request.js"
-import { getConversationBlob, resetConversationBlobsForTests } from "../src/protocol/blob-store.js"
+import type { NativeMediaOptions } from "../src/native-media.js"
+import { getConversationBlob, resetConversationBlobsForTests, setConversationBlob } from "../src/protocol/blob-store.js"
 import { getCheckpoint, resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
 import {
   boundConversationId,
@@ -43,6 +44,7 @@ import { sessionManager } from "../src/session.js"
 import { earlySteerRecords, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
 import {
   CURSOR_COMPACTION_OPTION,
+  CURSOR_HISTORY_REWRITE_OPTION,
   CURSOR_SESSION_GENERATE_OPTION,
 } from "../src/shared.js"
 import { cacheHttp2SessionForTests, closeCachedHttp2SessionsForTests } from "../src/transport/connect.js"
@@ -269,6 +271,8 @@ async function runModel(
   prompt: LanguageModelV3Prompt,
   opts?: {
     generate?: boolean
+    historyRewrite?: boolean
+    nativeMedia?: NativeMediaOptions
     tools?: LanguageModelV3FunctionTool[]
     modelId?: string
     abortSignal?: AbortSignal
@@ -283,6 +287,7 @@ async function runModel(
     cacheDir,
     workspaceRoot: cacheDir,
     retry: { baseDelayMs: 1, maxDelayMs: 5 },
+    ...(opts?.nativeMedia ? { nativeMedia: opts.nativeMedia } : {}),
   }).languageModel(opts?.modelId ?? "claude-fable-5-2")
   const { stream } = await model.doStream({
     prompt,
@@ -292,6 +297,7 @@ async function runModel(
     providerOptions: {
       cursor: {
         [CURSOR_COMPACTION_OPTION]: false,
+        ...(opts?.historyRewrite ? { [CURSOR_HISTORY_REWRITE_OPTION]: true } : {}),
         ...(opts?.generate ? { [CURSOR_SESSION_GENERATE_OPTION]: true } : {}),
       },
     },
@@ -426,6 +432,56 @@ describe("OpenCode 2 session.generate (warming / /btw) non-mutating Runs", () =>
     expect(Buffer.compare(runs[3]!.checkpoint!, p1)).toBe(0)
     expect(Buffer.compare(getCheckpoint(convId)!, p2)).toBe(0)
     expect(getTurnProvenance(sessionID)?.text).toBe("done")
+  })
+
+  it("keeps an inline-video checkpoint away from a generate call on a model without video", async () => {
+    const sessionID = "ses_warm_video"
+    // Field 8 reaches blob "t" -> blob "u", a user message holding one selected video.
+    const p1 = Buffer.concat([makeCheckpoint(20_466, 1_000_000, "video-p1"), Buffer.from("420174", "hex")])
+    const nativeMedia = { videoModels: ["gemini-*"] }
+
+    handler = (run, stream) => {
+      if (run.index === 1) stream.write(serverFrame({ conversation_checkpoint_update: p1 }))
+      stream.write(serverFrame({ interaction_update: { text_delta: { text: "OK" } } }))
+      stream.write(serverFrame({ interaction_update: { turn_ended: { input_tokens: 10, output_tokens: 1 } } }))
+      stream.end()
+    }
+
+    await runModel(sessionID, [userMsg("Describe the clip")], { modelId: "gemini-4-neon", nativeMedia })
+    const convId = runs[0]!.conversationId
+    setConversationBlob(convId, Buffer.from("t"), Buffer.from("0a030a0175", "hex"))
+    setConversationBlob(convId, Buffer.from("u"), Buffer.from("1a06ba01030a0176", "hex"))
+    const ping: LanguageModelV3Prompt = [userMsg("Describe the clip"), assistantMsg("OK"), userMsg(WARMING_PROMPT)]
+
+    await runModel(sessionID, ping, { generate: true, modelId: "gemini-4-neon", nativeMedia })
+    expect(runs[1]!.conversationId).toBe(convId)
+    expect(Buffer.compare(runs[1]!.checkpoint!, p1)).toBe(0)
+
+    await runModel(sessionID, ping, { generate: true, modelId: "claude-fable-5-2", nativeMedia })
+    expect(runs[2]!.conversationId).not.toBe(convId)
+    expect(runs[2]!.checkpoint).toBeUndefined()
+    expect(runs[2]!.prependedHistory.join("\n")).toContain("Describe the clip")
+    expect(Buffer.compare(getCheckpoint(convId)!, p1)).toBe(0)
+  })
+
+  it("isolates an explicit history rewrite even when the last answer still matches", async () => {
+    const sessionID = "ses_rewritten_generate"
+    const original = makeCheckpoint(5_000, 1_000_000, "original")
+    handler = (run, stream) => {
+      if (run.index === 1) stream.write(serverFrame({ conversation_checkpoint_update: original }))
+      stream.write(serverFrame({ interaction_update: { text_delta: { text: "OK" } } }))
+      stream.write(serverFrame({ interaction_update: { turn_ended: { input_tokens: 10, output_tokens: 1 } } }))
+      stream.end()
+    }
+    await runModel(sessionID, [userMsg("old request")])
+    const convId = runs[0]!.conversationId
+    await runModel(sessionID, [userMsg("edited request"), assistantMsg("OK"), userMsg("What changed?")],
+      { generate: true, historyRewrite: true })
+    expect(runs[1]!.conversationId).not.toBe(convId)
+    expect(runs[1]!.checkpoint).toBeUndefined()
+    expect(runs[1]!.prependedHistory.join("\n")).toContain("edited request")
+    expect(boundConversationId(sessionID)).toBe(convId)
+    expect(Buffer.compare(getCheckpoint(convId)!, original)).toBe(0)
   })
 
   it("image session: pings skip previously sent history image and emit zero cursor_image_save; Turn 2 resumes warmly", async () => {
