@@ -376,6 +376,29 @@ describe("request-local native media", () => {
       await expect(includeAttachments(host, turn(), config, videoModel, limits)).rejects.toThrow("changed")
     }))
 
+  it("leaves the path of a convertible clip to cursor_watch_video on a model with video input", async () => {
+    const host = { permission: { assert: async () => { throw new Error("the tool asks, not the prompt hook") } },
+      location: { directory: path.resolve(".") },
+      session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) } } as unknown as PluginContext
+    const limits = attachmentLimits(config)
+    const admit = async (file: string, desktop: boolean) => {
+      const line = "Attached file: `" + file + "`"
+      const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+        prompt: { text: desktop ? "look\n" + line : "look", files: [{ uri: pathToFileURL(file).href }] },
+        metadata: desktop ? { attachments: [{ path: file, name: path.basename(file) }] } : {} }
+      await admitAttachments(host, prompt, config, () => ({ wire: videoModel, limits }))
+      return { prompt, line }
+    }
+    for (const desktop of [true, false]) {
+      const { prompt, line } = await admit(path.resolve("clip.MOV"), desktop)
+      expect(prompt.prompt).toEqual({ text: "look\n" + line, files: [] })
+      expect(prompt.delivery).toBe("steer")
+      expect(prompt.metadata?.[USER_ATTACHMENTS]).toBeUndefined()
+      const playlist = await admit(path.resolve("list.m3u8"), desktop)
+      expect(playlist.prompt.metadata?.[USER_ATTACHMENTS]).toMatchObject({ rejection: expect.stringContaining("MP4 and WebM") })
+    }
+  })
+
   it("rejects explicit desktop paths and data URIs before a host can drop unsupported media", async () => {
     const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: pdfModel } }) } } as unknown as PluginContext
     for (const ext of ["mp4", "mov", "wav", "mkv", "heic"]) {

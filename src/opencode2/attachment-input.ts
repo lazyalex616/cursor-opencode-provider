@@ -41,6 +41,9 @@ function mimeOf(file: string) {
   return types.get(ext)
 }
 
+// Containers that `cursor_watch_video` converts. A playlist is never one of them.
+const CONVERTIBLE = /^\.(?:mov|mkv|avi|m4v|mpg|mpeg|wmv|flv|3gp|ogv)$/
+
 /** Only explicit media goes through this check. Other files belong to the host. */
 export function mediaIssue(mime: string, wire: string, options: NativeMediaOptions): string | undefined {
   if (mime.startsWith("audio/")) return "Standalone audio input is unavailable on this Grok Build provider."
@@ -137,6 +140,13 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
       rejection ??= "Select a regular local file directly."
       return true
     }
+    // Leave the path in the message: the model opens it with cursor_watch_video,
+    // which checks permissions, converts the clip and attaches it to this conversation.
+    if (ctx.permission?.assert && CONVERTIBLE.test(path.extname(file).toLowerCase()) && nativeAccess(options, wire).video) {
+      const line = "Attached file: `" + file + "`"
+      if (!event.prompt.text.split(/\r?\n/).includes(line)) event.prompt.text += (event.prompt.text ? "\n" : "") + line
+      return true
+    }
     rejection ??= mediaIssue(mime, wire, options)
     if (rejection) return true
     // The default prompt hook validates explicit references and handles
@@ -217,8 +227,8 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     }
     keep.push(input)
   }
-  if (!sources.length && !rejection) return
   if (keep.length !== files.length) event.prompt.files = keep
+  if (!sources.length && !rejection) return
   // A text-only steer into a running turn would lose the attachment.
   event.delivery = "queue"
   event.metadata = { ...event.metadata, [USER_ATTACHMENTS]: {

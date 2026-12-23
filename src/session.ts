@@ -326,6 +326,12 @@ export type CursorSession = {
   mediaRequest?: { scope: string; bytes: number }
   /** Ordered original clip digests, retained only until this Run ends. */
   videoHashes?: string[]
+  /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */
+  videoInput?: { limit: number; maxSeconds: number; fps?: number }
+  /** Blob graph size including clips attached since the last stored checkpoint. */
+  videoGraphBytes?: number
+  /** Clips this Run attached, by injection id, until its turn ends. */
+  videoInjections?: Map<string, { messageId: string; hash: string; path: string; failed: boolean }>
   /** Current Run only. Authorize a managed upload copy only by its exact content digest. */
   nativeMedia?: {
     pdf: boolean

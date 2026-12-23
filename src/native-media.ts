@@ -14,6 +14,11 @@ export type NativeMediaOptions = Readonly<AttachmentCaps> & {
   readonly videoModels?: readonly string[]
   /** Optional hint to Grok Build for the original video. No resampling is done locally. */
   readonly videoFps?: number
+  /**
+   * Longest range `cursor_watch_video` attaches to the conversation of a model
+   * with video input; a longer one gets a separate request. 0 never attaches.
+   */
+  readonly videoInjectSeconds?: number
   /** Capture every explicitly attached image before OpenCode's normalizer. */
   readonly originalImages?: boolean
   /** Let a Cursor turn request a verified local path for a user-supplied image. */
@@ -76,6 +81,8 @@ export function parseNativeMedia(value: unknown): NativeMediaOptions | undefined
       ...(options.originalImages === true ? { originalImages: true } : {}),
       // Reject an invalid setting only on a video turn. Plugin setup must still expose the other models.
       ...(options.videoFps !== undefined ? { videoFps: typeof options.videoFps === "number" ? options.videoFps : NaN } : {}),
+      ...(typeof options.videoInjectSeconds === "number" && options.videoInjectSeconds >= 0
+        ? { videoInjectSeconds: options.videoInjectSeconds } : {}),
       restrictAttachmentTools: flag(options.restrictAttachmentTools, defaults.restrictAttachmentTools) }
   }
 }

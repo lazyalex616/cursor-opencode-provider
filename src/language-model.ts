@@ -373,7 +373,11 @@ import {
 import { isCompactionSession } from "./compaction-marker.js"
 import { resolveSessionWorkspaceRoot } from "./session-directory.js"
 import { ATTACHMENT_OPTION, attachmentLimits, HOST_INLINE_BYTES, MAX_RUN_BYTES, observeRequestLimit, requestBudget } from "./attachment-limits.js"
-import { GENERATION_OPTION, isPdfPart, MEDIA_REJECTION_PREFIX, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos, VIDEO_UNVERIFIED_NOTICE } from "./native-media.js"
+import { GENERATION_OPTION, isPdfPart, MEDIA_REJECTION_PREFIX, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos, VIDEO_UNVERIFIED_NOTICE, type NativeMediaOptions } from "./native-media.js"
+import {
+  DEFAULT_VIDEO_INJECT_SECONDS, INJECTION_GRAPH_FACTOR, isWatchVideoTool, offerVideoInjection, takeStagedVideo,
+  videoInjectionBudget, videoNotAttachedNote, WATCH_VIDEO_TOOL, type StagedVideo,
+} from "./video-injection.js"
 import { observeMediaWire } from "./native-evidence.js"
 import { isCursorImagePathTool } from "./image-save-tool.js"
 import { PDF_READ_GUIDANCE, readPdfPages } from "./native-pdf.js"
@@ -2588,6 +2592,8 @@ export async function pumpWithRecovery(input: {
     }
     // Host notes the failed Run never checkpointed belong to this turn.
     const unackedNotes = takeHostNoteInjections(pumpedSession)
+    // A resumed Run sees only the clips its checkpoint holds. A rebase says so in the seeded result text.
+    const heldVideos = recovery.kind === "resume" ? splitAttachedVideos(pumpedSession, recovery.checkpoint, unackedNotes) : undefined
     const unackedNoteCount = unackedNotes.reduce((count, batch) => count + batch.notes.length, 0)
     if (recovery.kind === "rebase" && pumpedSession.openCodeSessionId) {
       // A replacement seed may omit old read outputs or have rewritten history.
@@ -2612,6 +2618,7 @@ export async function pumpWithRecovery(input: {
       recovery.kind === "resume" ? next.sessionId : undefined,
     )
     if (recovery.kind === "resume") {
+      if (heldVideos?.size) next.videoInjections = heldVideos
       next.replaySafety = {
         ...pumpedSession.replaySafety,
         execs: pumpedSession.replaySafety?.execs?.map(({ searchResultAfterFrame: _, ...exec }) => exec),
@@ -3851,6 +3858,9 @@ async function startSession(
     cacheDir,
     resumeCheckpoint: undefined,
     ...(videoHashes ? { videoHashes } : {}),
+    ...(mediaAccess.video && allowTools && !isCompaction
+      ? { videoInput: conversationVideoInput(options.nativeMedia, inputLimits.maxInlineVideoBytes, providerOptions?.videoFps) }
+      : {}),
     ...(historyImages ? { historyImages } : {}),
     tokenDetails: priorTokenDetails,
     tokenDetailsFresh: false,
@@ -5318,6 +5328,12 @@ async function deliverContinuationResultsNow(
           if (directPlanDeclined) endTurnAfterDelivery = true
           const error = directPlanReason ?? echoRead?.error ?? (echoRead?.images ? undefined : r.error) ?? shellResult?.error
           const images = error ? [] : echoRead?.images ?? execResultImages(pending.resultField, r.images)
+          // Written before the result, so the model's next step sees both.
+          const clip = takeStagedVideo(r.toolCallId)
+          if (clip && !error) {
+            const notice = await attachStagedVideo(session, clip)
+            if (notice) resultNotices.push(notice)
+          }
           // A failed host tool reports one text as both output and error. Include
           // failures captured by the shell hook when the SDK keeps only text.
           // Distinct partial command output still belongs on stdout.
@@ -5548,6 +5564,127 @@ async function deliverContinuationResultsNow(
   return session
 }
 
+function conversationVideoInput(
+  nativeMedia: NativeMediaOptions | undefined, limit: number, requestedFps: unknown,
+): CursorSession["videoInput"] {
+  const fps = requestedFps ?? nativeMedia?.videoFps
+  return {
+    limit,
+    maxSeconds: nativeMedia?.videoInjectSeconds ?? DEFAULT_VIDEO_INJECT_SECONDS,
+    ...(typeof fps === "number" && fps >= 0.25 && fps <= 20 ? { fps } : {}),
+  }
+}
+
+/** Bytes of the graph Cursor holds for this conversation, plus clips attached since. */
+function conversationGraphBytes(session: CursorSession): number {
+  const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
+  const stored = checkpoint ? inspectConversationBlobGraph(session.conversationId, checkpoint).bytes : 0
+  return Math.max(stored, session.videoGraphBytes ?? 0)
+}
+
+function offerConversationVideo(session: CursorSession, toolCallId: string): void {
+  const input = session.videoInput
+  if (!input || input.maxSeconds <= 0) return
+  const maxBytes = Math.min(input.limit, videoInjectionBudget(conversationGraphBytes(session)))
+  offerVideoInjection(toolCallId, { ...input, maxBytes })
+}
+
+/**
+ * Attach a staged clip to the running conversation, as the attachment of a
+ * mid-turn user message. Returns a notice for the tool result when it was not sent.
+ */
+async function attachStagedVideo(
+  session: CursorSession, clip: StagedVideo & { fps?: number },
+): Promise<string | undefined> {
+  const graph = conversationGraphBytes(session)
+  if (session.stream.isClosed()) return videoNotAttachedNote(clip.path, "the Run had already ended")
+  if (clip.data.length > videoInjectionBudget(graph)) {
+    return videoNotAttachedNote(clip.path, "this conversation already holds too much video")
+  }
+  const injectionId = crypto.randomUUID()
+  const messageId = crypto.randomUUID()
+  try {
+    await writeWithBackpressure(session.stream, encodeMessage("AgentClientMessage", {
+      conversation_action: {
+        inject_context_action: {
+          injection_id: injectionId,
+          ...(session.runId ? { expected_run_id: session.runId } : {}),
+          user_context: { user_message: {
+            text: `Video attached by ${WATCH_VIDEO_TOOL}: ${clip.path}`,
+            message_id: messageId,
+            selected_context: { selected_videos: [{
+              uuid: crypto.randomUUID(), filename: clip.filename, mime_type: clip.mimeType, data: clip.data,
+              materialize_to_filesystem: false, ...(clip.fps === undefined ? {} : { fps: clip.fps }),
+            }] },
+          } },
+        },
+      },
+    }), "video attachment")
+  } catch (error) {
+    trace(`native video: attachment write failed: ${String(error)}`)
+    return videoNotAttachedNote(clip.path, "sending it failed")
+  }
+  session.videoGraphBytes = graph + Math.ceil(clip.data.length * INJECTION_GRAPH_FACTOR)
+  ;(session.videoInjections ??= new Map()).set(injectionId, {
+    messageId, hash: imageContentHash(clip.data), path: clip.path, failed: false,
+  })
+  trace(`native video: attached id=${injectionId} bytes=${clip.data.length} graphBytes=${graph}`)
+  return undefined
+}
+
+/**
+ * The attached clips `checkpoint` holds, for the Run that resumes it. Each other
+ * clip is lost with the cut Run: add a note for the model, once.
+ */
+function splitAttachedVideos(
+  session: CursorSession, checkpoint: Uint8Array, notes: HostNoteBatch[],
+): NonNullable<CursorSession["videoInjections"]> {
+  const held: NonNullable<CursorSession["videoInjections"]> = new Map()
+  for (const [id, video] of session.videoInjections ?? []) {
+    if (video.failed) continue
+    if (videoReceipt(checkpoint, video.messageId, [video.hash], blob => getConversationBlob(session.conversationId, blob), () => true)) {
+      held.set(id, video)
+      continue
+    }
+    video.failed = true
+    trace(`native video: attachment missing from the resumed checkpoint id=${id}`)
+    notes.push({ notes: [videoNotAttachedNote(video.path, "the connection dropped before Cursor saved it")], order: nextHostNoteOrder++ })
+  }
+  return held
+}
+
+/** False when the checkpoint does not show every clip this Run sent as received. */
+function videosConfirmed(session: CursorSession): boolean {
+  const attached = [...(session.videoInjections?.values() ?? [])]
+  if (!session.videoHashes && !attached.some(video => !video.failed)) return true
+  const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
+  const resolve = (id: Uint8Array) => getConversationBlob(session.conversationId, id)
+  let confirmed = true
+  if (session.videoHashes) {
+    const own = new Set(attached.map(video => video.messageId))
+    confirmed = videoReceipt(checkpoint, session.runId ?? "", session.videoHashes, resolve, id => own.has(id))
+    trace(`native video: checkpoint matched=${confirmed} originals=${session.videoHashes.length}`)
+  }
+  for (const video of attached) {
+    if (video.failed) continue
+    const matched = videoReceipt(checkpoint, video.messageId, [video.hash], resolve, () => true)
+    trace(`native video: checkpoint matched=${matched} attached=${video.messageId}`)
+    confirmed &&= matched
+  }
+  return confirmed
+}
+
+/** Tell the model at once when Cursor did not take an attached clip into this turn. */
+function applyVideoInjectionState(session: CursorSession, injectionId: string | undefined, kind: string): void {
+  const video = injectionId ? session.videoInjections?.get(injectionId) : undefined
+  if (!video || video.failed) return
+  if (kind === "rejected" || kind === "cancelled" || kind === "queued_for_next_turn") {
+    video.failed = true
+    trace(`native video: attachment ${kind} id=${injectionId}`)
+    if (!session.stream.isClosed()) void injectHostNotes(session, [videoNotAttachedNote(video.path, `Cursor reported ${kind}`)])
+  }
+}
+
 /** Send a host note as Cursor SDK `Run.steer` does, and track it until checkpointed. */
 async function writeHostNotes(session: CursorSession, notes: readonly string[], order = nextHostNoteOrder++): Promise<void> {
   const text = hostNoteText(notes)
@@ -5618,6 +5755,7 @@ function applyContextInjectionState(session: CursorSession, value: unknown): boo
       (reason ? ` reason=${JSON.stringify(reason)}` : ""),
   )
   const sessionKey = session.openCodeSessionId
+  applyVideoInjectionState(session, update.injection_id, kind)
   if (kind === "delivered") markRunInjectionDelivered(session.injections, update.injection_id)
   if (kind === "delivered" && markEarlySteerDelivered(sessionKey, update.injection_id)) return true
   const entries = sessionKey ? hostNoteInjectionsBySession.get(sessionKey) : undefined
@@ -7461,12 +7599,7 @@ export async function pump(
       // Include final edit notices in the snapshot used on a resumed conversation.
       settleOpenEarlyRows()
       const missingGeneration = missingGenerationNotice(session.nativeMedia)
-      if (session.videoHashes && !session.hostInterrupted) {
-        const verified = videoReceipt(session.resumeCheckpoint ?? getCheckpoint(session.conversationId),
-          session.runId ?? "", session.videoHashes, id => getConversationBlob(session.conversationId, id))
-        trace(`native video: checkpoint matched=${verified} originals=${session.videoHashes.length}`)
-        if (!verified) emitEditNotice(VIDEO_UNVERIFIED_NOTICE)
-      }
+      if (!session.hostInterrupted && !videosConfirmed(session)) emitEditNotice(VIDEO_UNVERIFIED_NOTICE)
       if (missingGeneration && !session.hostInterrupted && !isPlanTurnEnding()) emitEditNotice(missingGeneration)
       trace(`turn_ended raw wire fields: ${debugWalkTurnEnded(payload)}`)
       endFrameTurn(session)
@@ -8171,6 +8304,7 @@ export async function pump(
           }
           const built = buildToolCallPart(parsed, session.sessionId)
           const tc = earlyToolCallId ? { ...built, toolCallId: earlyToolCallId } : built
+          if (isWatchVideoTool(tc.toolName, currentTool?.description)) offerConversationVideo(session, tc.toolCallId)
           if (
             parsed.resultField === "shell_stream"
             || parsed.resultField === "shell_result"

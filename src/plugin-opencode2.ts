@@ -552,7 +552,9 @@ const plugin: Plugin2 = {
         registerCursorImageSaveTool(draft, ctx)
         if (nativeMedia?.imagePaths) registerCursorImagePathTool(draft, ctx)
         if (nativeMedia?.pdfModels?.length || nativeMedia?.generatedVideo) registerCursorArtifactSaveTool(draft, ctx)
-        if (nativeMedia?.videoModels?.length) registerWatchVideoTool(draft, ctx, openVideoReader)
+        if (nativeMedia?.videoModels?.length) {
+          registerWatchVideoTool(draft, ctx, openVideoReader, nativeMedia.videoInjectSeconds)
+        }
       }),
     )
 

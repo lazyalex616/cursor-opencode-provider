@@ -3,6 +3,7 @@ import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { SeedHistoryMessage } from "./protocol/request.js"
 import { projectHistory, type HistoryOptions } from "./protocol/history-projection.js"
 import { hostTailNote } from "./protocol/host-notes.js"
+import { videoResultInHistory } from "./video-injection.js"
 export { hostTailNote, isCompactionHostNoteText } from "./protocol/host-notes.js"
 
 /**
@@ -143,7 +144,10 @@ export function extractPromptHistory(
   prompt: LanguageModelV3CallOptions["prompt"],
   options: HistoryOptions = {},
 ): SeedHistoryMessage[] {
-  return projectHistory(prompt, options, { isNote: hostTailNote, user: extractUserText, output: toolResultOutputToText })
+  return projectHistory(prompt, options, { isNote: hostTailNote, user: extractUserText, output: (output, toolName?: unknown) => {
+    const result = toolResultOutputToText(output, toolName)
+    return { ...result, text: videoResultInHistory(result.text) }
+  } })
 }
 
 export function extractUserText(lastUser: Record<string, unknown> | undefined): string {
