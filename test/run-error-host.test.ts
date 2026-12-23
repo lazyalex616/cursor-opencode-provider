@@ -104,7 +104,7 @@ afterEach(() => {
   scripted = undefined
 })
 
-async function streamError(sessionKey: string): Promise<unknown> {
+async function streamError(sessionKey: string, tools?: LanguageModelV3FunctionTool[]): Promise<unknown> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-run-error-"))
   cacheHttp2SessionForTests(ORIGIN, client)
   try {
@@ -116,6 +116,7 @@ async function streamError(sessionKey: string): Promise<unknown> {
     const { stream } = await model.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
       headers: { "x-opencode-session-id": sessionKey },
+      ...(tools ? { tools } : {}),
     } as LanguageModelV3CallOptions)
     const reader = stream.getReader()
     for (;;) {
@@ -1313,6 +1314,26 @@ describe("Run errors as the host sees them", () => {
     expect((error as Error).message).not.toContain("automatic retry unsafe")
     const cause = (error as APICallError).cause
     expect(cause).toMatchObject({ hostRetryable: true, transient: false, replaySafe: false, code: "unavailable" })
+    expect(runs).toBe(1)
+  }, 30_000)
+
+  it("keeps the host retry after a text delta that carries a message id (upstream #330)", async () => {
+    // AgentServerMessage #1 { InteractionUpdate #1 { text #1 "Hi", message id #3 "id" } }.
+    const identified = Uint8Array.of(0x0a, 0x0a, 0x0a, 0x08, 0x0a, 0x02, 0x48, 0x69, 0x1a, 0x02, 0x69, 0x64)
+    scripted = (stream, message) => {
+      if (!message.run_request) return
+      runs++
+      stream.write(frame(identified))
+      stream.write(frame(Buffer.from(JSON.stringify({ error: { code: "unavailable" } })), 2))
+      stream.end()
+    }
+    // Only a Run with tools shows text before it ends.
+    const error = await streamError("ses_identified_text",
+      [{ type: "function", name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } } } }])
+
+    expect(APICallError.isInstance(error)).toBe(true)
+    expect(error).toMatchObject({ isRetryable: true, responseHeaders: { "x-should-retry": "true" } })
+    expect((error as APICallError).cause).toMatchObject({ hostRetryable: true, code: "unavailable" })
     expect(runs).toBe(1)
   }, 30_000)
 })

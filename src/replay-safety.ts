@@ -579,9 +579,13 @@ function validInteractionUpdateWire(
   // #2 is `TextDeltaUpdate.is_server_notice` (bool) or
   // `ThinkingDeltaUpdate.thinking_style` (enum); both varints.
   const flag = delta.filter((field) => field.fn === 2)
+  // Text deltas also carry a length-delimited #3 since 2026-12-22 (upstream
+  // #330), apparently a message id. It adds nothing to the text.
+  const messageId = update.fn === 1 ? delta.filter((field) => field.fn === 3) : []
   return text.length === 1 && text[0]!.wt === 2
     && optionalField(delta, 2, 0)
-    && delta.length === text.length + flag.length
+    && optionalField(messageId, 3, 2)
+    && delta.length === text.length + flag.length + messageId.length
 }
 
 function validInteractionQueryWire(

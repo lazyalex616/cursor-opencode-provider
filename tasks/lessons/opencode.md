@@ -125,6 +125,10 @@ These are general OpenCode failure lessons, not a replacement for
   The reverse also holds: Cursor's in-turn summary frames (#9-#11) were unknown
   members, so every drop while Cursor condensed an oversized seed was final. They
   reach the conversation only through a later checkpoint (#226).
+  Cursor also adds fields to known members without notice: a message id on every
+  text delta made each one unknown, so a cut Run that wrote text was never
+  retried (upstream #330). Accept such a field only on the member that carries
+  it, with its wire type, once.
 - **Apply protobuf defaults deliberately.** Omitted scalars may mean zero, while
   protobufjs encodes explicitly owned zero values; omission assertions need raw
   field inspection or sparse decoding. Fragmented varints also need a streaming
