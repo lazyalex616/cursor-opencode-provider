@@ -17,37 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep the native macOS checks on the Intel pool while ARM runners are scarce.
-        os: [ubuntu-latest, macos-26-intel, windows-latest]
+        # macOS runs outside Actions, in the Grok Cloud automation.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test native harness selection and lifecycle
-        # Windows names the interpreter python; Linux and macOS images ship python3.
+        # Windows names the interpreter python; the Linux image ships python3.
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B test/test_harness_test.py
-
-  # The whole suite on macOS, where the temp folder sits under a symlinked
-  # /var, paths are case-insensitive and isolation uses sandbox-exec instead of
-  # Linux namespaces (those assertions skip themselves here).
-  macos:
-    name: Test on macOS
-    runs-on: macos-26-intel
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-
-      - name: Install
-        run: bun install --frozen-lockfile
-
-      - name: Typecheck
-        run: bun run typecheck
-
-      # The Intel runners can stall for seconds, so allow more than Bun's 5 s default per test.
-      - name: Test
-        run: bun test --timeout 30000
 
   # The whole unit suite on native Windows. Tests of POSIX-only features (the
   # bash/python review and live harness, managed background terminals) are
