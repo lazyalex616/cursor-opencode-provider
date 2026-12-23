@@ -32,3 +32,5 @@ rationale. Future work is tracked in [tasks/todo.md](../tasks/todo.md).
 Keep current behavior in guides, failure rationale in lessons, and dated test
 results in separate run reports. Source/test links support implementation
 claims; a checklist is not a claim that a live test has passed.
+
+<!-- Trigger test for the Grok Cloud macOS automation. Do not merge. -->
