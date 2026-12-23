@@ -338,6 +338,40 @@ describe("interaction update analysis", () => {
     expect(analyzeReplayFrame(updateFrame(11, []), { interactionUpdate: { summary_completed: {} } }).barrier).toBeUndefined()
   })
 
+  // Layouts from upstream issue #330: 1:2{1:2{1:2,3:2},25:0}, with or without
+  // ttft_breakdown #8 beside it.
+  const messageId = lengthDelimited(3, new TextEncoder().encode("5b0a1f7e-0000-4000-8000-000000000000"))
+  const startedAt = [0xc8, 0x01, 0x01]
+  const identified = (field: number, body: number[]) => Uint8Array.from(lengthDelimited(1, Uint8Array.from([
+    ...lengthDelimited(field, Uint8Array.from(body)), ...startedAt,
+  ])))
+
+  it("accepts the message id Cursor sends on text deltas", () => {
+    const frame = identified(1, [...text, ...messageId])
+    const timed = Uint8Array.from([...frame, ...lengthDelimited(8, Uint8Array.of(0x08, 0x01))])
+    expect(describeFrameLayout(frame)).toBe("1:2{1:2{1:2,3:2},25:0}")
+    for (const payload of [frame, timed]) {
+      const decoded = decodeMessage<{ interaction_update: Record<string, unknown> }>("AgentServerMessage", payload)
+      expect(decoded.interaction_update).toMatchObject({ text_delta: { text: "hm" } })
+      expect(analyzeReplayFrame(payload, { interactionUpdate: decoded.interaction_update }))
+        .toEqual({ barrier: undefined })
+    }
+  })
+
+  it("keeps a repeated, mistyped or misplaced message id unknown", () => {
+    const textDelta = { interactionUpdate: { text_delta: { text: "hm" } } }
+    for (const body of [
+      [...text, ...messageId, ...messageId],
+      [...text, ...varint(3 << 3), 1],
+      [...text, ...messageId, ...lengthDelimited(4, Uint8Array.of(0x78))],
+      [...messageId],
+    ]) {
+      expect(analyzeReplayFrame(identified(1, body), textDelta).barrier).toBe("unknown-or-malformed-frame")
+    }
+    expect(analyzeReplayFrame(identified(4, [...text, ...messageId]), { interactionUpdate: { thinking_delta: { text: "hm" } } }).barrier)
+      .toBe("unknown-or-malformed-frame")
+  })
+
   it("keeps the barrier for undeclared updates and unknown delta fields", () => {
     // shell_output_delta #12 is not a member this client declares.
     expect(analyzeReplayFrame(updateFrame(12, text), { interactionUpdate: {} }).barrier).toBe("unknown-or-malformed-frame")
