@@ -1,6 +1,6 @@
 {
   "name": "opencode-grokbuild-provider",
-  "version": "0.12.3",
+  "version": "0.13.0",
   "description": "Use Grok Build (formerly Cursor) subscription models in OpenCode 2",
   "type": "module",
   "license": "MIT",

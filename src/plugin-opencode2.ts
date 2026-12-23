@@ -56,9 +56,10 @@ import {
 import { registerTodoTools } from "./opencode2/todo-tools.js"
 import { registerCursorArtifactSaveTool, registerCursorImagePathTool, registerCursorImageSaveTool } from "./opencode2/image-save-tool.js"
 import { CURSOR_ARTIFACT_SAVE_TOOL, isArtifactSaver } from "./native-output.js"
+import { isWatchVideoTool, pickVideoReader, registerWatchVideoTool, WATCH_VIDEO_TOOL, type OpenVideoReader } from "./opencode2/watch-video.js"
 import { CURSOR_IMAGE_PATH_TOOL, isCursorImagePathTool, isCursorImageSaveTool } from "./image-save-tool.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "./protocol/generate-image.js"
-import { forgetConversationSession } from "./protocol/conversation-bind.js"
+import { forgetConversation, forgetConversationSession } from "./protocol/conversation-bind.js"
 import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
 import { clearSessionTodos } from "./todo-store.js"
@@ -85,7 +86,7 @@ import {
 } from "./protocol/switch-mode.js"
 import { isHostPlanAgent, type HostPrimaryAgent } from "./protocol/cursor-mode.js"
 import { captureChildLaunch, childTaskReader, nativeToolRefusal, preserveNativeToolResults, projectLegacyEditNotices, type ToolRefusal } from "./opencode2/tool-results.js"
-import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
+import type { JSONValue, LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { CreateCursorOptions } from "./index.js"
 import type {
   Cleanup,
@@ -144,6 +145,10 @@ function prepareCursorRequest(
     if (event.tools && isCursorImagePathTool(CURSOR_IMAGE_PATH_TOOL, event.tools[CURSOR_IMAGE_PATH_TOOL]?.description)) {
       event.tools = { ...event.tools }
       delete event.tools[CURSOR_IMAGE_PATH_TOOL]
+    }
+    if (event.tools && isWatchVideoTool(WATCH_VIDEO_TOOL, event.tools[WATCH_VIDEO_TOOL]?.description)) {
+      event.tools = { ...event.tools }
+      delete event.tools[WATCH_VIDEO_TOOL]
     }
     return false
   }
@@ -508,6 +513,32 @@ const plugin: Plugin2 = {
       )
     }
 
+    // The same effective settings and login as an ordinary step on that model.
+    const openVideoReader: OpenVideoReader = async (requested, sessionID) => {
+      const model = pickVideoReader((await hostModels?.list())?.data ?? [], nativeMedia ?? {}, requested)
+      const { data: provider } = await ctx.provider.get({ providerID: CURSOR_PROVIDER_ID })
+      const settings = compactionModelSettings(provider.settings, model.settings, undefined)
+      const headers = new Headers(provider.headers)
+      for (const [name, value] of Object.entries(model.headers ?? {})) headers.set(name, value)
+      headers.delete("authorization")
+      const directory = (await ctx.session.get({ sessionID })).location.directory
+      const conversations = new Set<string>()
+      return {
+        id: model.id,
+        release: () => {
+          trace(`watch video: released conversations=${conversations.size}`)
+          conversations.forEach(forgetConversation)
+        },
+        limit: attachmentTarget(model.id)?.limits.maxInlineVideoBytes ?? attachmentLimits(nativeMedia).maxInlineVideoBytes,
+        language: createHostSdk(CURSOR_PROVIDER_ID, { ...settings, headers: Object.fromEntries(headers),
+          onConversation: (id: string) => { conversations.add(id) } }).languageModel(model.modelID),
+        call: {
+          headers: { "x-opencode-directory": encodeURIComponent(directory) },
+          providerOptions: { cursor: modelRequestSettings(settings) as Record<string, JSONValue> },
+        },
+      }
+    }
+
     // This editor is shared by every provider at the location. Only register
     // our own tools here; OpenCode places MCP tools when it snapshots a request.
     await track(
@@ -521,6 +552,7 @@ const plugin: Plugin2 = {
         registerCursorImageSaveTool(draft, ctx)
         if (nativeMedia?.imagePaths) registerCursorImagePathTool(draft, ctx)
         if (nativeMedia?.pdfModels?.length || nativeMedia?.generatedVideo) registerCursorArtifactSaveTool(draft, ctx)
+        if (nativeMedia?.videoModels?.length) registerWatchVideoTool(draft, ctx, openVideoReader)
       }),
     )
 

@@ -215,7 +215,7 @@ the model is told they did not run.
 - Conversation bindings survive restarts through private snapshots; a failed
   save invalidates the earlier snapshot for that session.
 - Standalone audio input is not supported. Inline video is limited to Gemini
-  models. Native PDF reads and tool-result images share a 20 MiB continuation
+  models; other models get a text answer through `cursor_watch_video`. Native PDF reads and tool-result images share a 20 MiB continuation
   budget.
 
 ## Programmatic usage

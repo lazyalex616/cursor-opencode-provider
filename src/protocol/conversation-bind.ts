@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { processShared } from "../process-shared.js"
 import { clearCheckpoint } from "./checkpoint.js"
 import { clearConversationBlobs } from "./blob-store.js"
-import { transferFrozenRequestContext } from "../context/frozen.js"
+import { clearFrozenRequestContext, transferFrozenRequestContext } from "../context/frozen.js"
 
 /**
  * OpenCode session key → active Cursor conversation_id.
@@ -53,6 +53,13 @@ export function forgetConversationSession(sessionKey: string): void {
     clearCheckpoint(id)
     clearConversationBlobs(id)
   }
+}
+
+/** A one-off Run without a host session: nothing can resume it, and nothing else would free its media bytes. */
+export function forgetConversation(conversationId: string): void {
+  clearCheckpoint(conversationId)
+  clearConversationBlobs(conversationId)
+  clearFrozenRequestContext(conversationId)
 }
 
 export function hasConversationBinding(sessionKey: string): boolean {

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-23
+
+[Pull request #17](https://github.com/lazyalex616/cursor-opencode-provider/pull/17) by @lazyalex616
+
+### Added
+
+- `cursor_watch_video` lets every Grok Build session and subagent, Claude and GPT included, ask about a local video. A Gemini model (Gemini 4 Neon by default) receives the clip natively in a separate request and only its answer returns. MOV, other containers, clips above the inline limit and time ranges are converted with FFmpeg when it is on `PATH`.
+
 ## [0.12.3] - 2026-12-22
 
 [Pull request #16](https://github.com/lazyalex616/cursor-opencode-provider/pull/16) by @lazyalex616

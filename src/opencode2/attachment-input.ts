@@ -27,7 +27,7 @@ type Source = { name: string; mime: string; size: number; before?: number } & (
   { path: string; stamp: string } | { base64: string }
 )
 
-function localPath(value: string): boolean {
+export function localPath(value: string): boolean {
   return path.isAbsolute(value) && (process.platform !== "win32" || /^[A-Za-z]:[\\/]/.test(value))
     && !/^[\\/]{2}|[\x00-\x1f]/.test(value)
     && !value.slice(path.parse(value).root.length).includes(":")
@@ -79,7 +79,7 @@ function sizeIssue(size: number, mime: string, remaining: number, limits: Limits
   }
 }
 
-async function stamp(file: string) {
+export async function stamp(file: string) {
   const s = await lstat(file, { bigint: true })
   if (!s.isFile() || path.relative(path.resolve(file), await realpath(file)) !== "") {
     rejectMedia("Select a regular local file directly.")

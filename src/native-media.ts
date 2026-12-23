@@ -93,6 +93,9 @@ export function nativeAccess(options: NativeMediaOptions | undefined, wireId: st
 /** Every local media rejection starts with this, so a later turn can recognize and drop the rejected request. */
 export const MEDIA_REJECTION_PREFIX = "Grok Build attachment rejected: "
 
+export const VIDEO_UNVERIFIED_NOTICE =
+  "Grok Build did not confirm the original video in this turn's checkpoint. Treat the video analysis as unverified."
+
 export function rejectMedia(message: string): never {
   throw new UnsupportedFunctionalityError({ functionality: "native attachment", message: MEDIA_REJECTION_PREFIX + message })
 }
