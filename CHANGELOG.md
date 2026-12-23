@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-23
+
+[Pull request #21](https://github.com/lazyalex616/cursor-opencode-provider/pull/21) by @lazyalex616
+
+### Fixed
+
+- A Run whose connection drops after it wrote text is retried or rebuilt again. Cursor began sending a message id with each text delta on 2026-12-22, which the provider treated as unknown server activity and so ended the turn with "automatic retry unsafe" ([upstream #330](https://github.com/oakimov/cursor-opencode-provider/issues/330), reported by @nkoynov).
+
 ## [0.14.1] - 2026-12-23
 
 [Pull request #19](https://github.com/lazyalex616/cursor-opencode-provider/pull/19) by @lazyalex616
