@@ -401,6 +401,15 @@ OpenCode's original read tool handles the actual path and permissions. If the ho
 - A Gemini checkpoint can contain a video reference even on a later text-only question. On a fresh turn for a model without inline video, the plugin detects that reference and seeds the same conversation from OpenCode history once. This can cost more input tokens. Previous written descriptions remain available, and the model is told that it cannot inspect the original recording. The next compatible checkpoint resumes normally. To inspect the recording again after this change, select a supported model and reattach it. This policy leaves a held tool step and an in-flight recovery alone.
 - `restrictAttachmentTools` narrows the host catalog for PDF and video attachment turns to native reads and the applicable private saver, including during tool continuations. Use it to evaluate native handling in an isolated location. It also removes ordinary coding tools from those turns. Other coding turns keep their normal host tools.
 
+### Watching a local video from any model
+
+Only Gemini accepts video, and OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for every `cursor` model and for subagents. It takes a `path` and a `question`, with optional `start`, `end` (seconds) and `model`. It is registered while `videoModels` is not empty and the host offers permission checks; other providers' requests do not list it.
+
+- The tool checks `external_directory` where applicable and `read` for the actual file, then opens one separate Run with the clip as `SelectedContext.selected_videos`. The default reader is Gemini 4 Neon, else the first listed model with native video. The Run has no host session: it does not see or change the caller's conversation, runs no tools, and its bytes are released when it ends. `videoFps` applies.
+- An MP4 or WebM within the inline limit travels unchanged. Any other container, a larger file or a range is re-encoded to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
+- The result names the reader, the bytes sent and the range offset. `verified: false` means the returned checkpoint did not confirm the clip.
+- Each call uses quota on the signed-in account. OpenCode does not add it to the session's displayed cost; the tool metadata has its token counts.
+
 ### Generation and saving
 
 With native media enabled, the plugin registers `/cursor-imagine <prompt>` and, when `generatedVideo` is true, `/cursor-imagine-video <prompt>`. Each queues a Cursor turn in a writable session. It asks for the directly listed tool or discovery through `GetDynamicTools` in the `cursor` namespace and invocation through `CallDynamicTool`. These commands limit host tools to reads, the applicable private savers and on-demand reference paths. There is no new inference endpoint or automatic substitute. The account can be charged for the model turn or generation even if a local save is declined.

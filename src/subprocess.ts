@@ -15,20 +15,21 @@ import { execFile, spawn, spawnSync } from "node:child_process"
 
 /**
  * Stdout of `file` run with `args`. Rejects with the `execFile` error when the
- * command cannot start, exits nonzero or is killed at `timeoutMs` (`killed`).
+ * command cannot start, exits nonzero, is aborted or is killed at `timeoutMs`
+ * (`killed`). The error carries the child's `stderr`.
  */
 export function runFile(
   file: string,
   args: readonly string[],
-  options: { readonly cwd: string; readonly timeoutMs: number },
+  options: { readonly cwd: string; readonly timeoutMs: number; readonly signal?: AbortSignal },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
-      { cwd: options.cwd, encoding: "utf8", timeout: options.timeoutMs, windowsHide: true },
-      (error, stdout) => {
-        if (error) reject(error)
+      { cwd: options.cwd, encoding: "utf8", timeout: options.timeoutMs, windowsHide: true, signal: options.signal },
+      (error, stdout, stderr) => {
+        if (error) reject(Object.assign(error, { stderr }))
         else resolve(stdout)
       },
     )

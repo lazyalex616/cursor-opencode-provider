@@ -373,7 +373,7 @@ import {
 import { isCompactionSession } from "./compaction-marker.js"
 import { resolveSessionWorkspaceRoot } from "./session-directory.js"
 import { ATTACHMENT_OPTION, attachmentLimits, HOST_INLINE_BYTES, MAX_RUN_BYTES, observeRequestLimit, requestBudget } from "./attachment-limits.js"
-import { GENERATION_OPTION, isPdfPart, MEDIA_REJECTION_PREFIX, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos } from "./native-media.js"
+import { GENERATION_OPTION, isPdfPart, MEDIA_REJECTION_PREFIX, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos, VIDEO_UNVERIFIED_NOTICE } from "./native-media.js"
 import { observeMediaWire } from "./native-evidence.js"
 import { isCursorImagePathTool } from "./image-save-tool.js"
 import { PDF_READ_GUIDANCE, readPdfPages } from "./native-pdf.js"
@@ -3385,6 +3385,7 @@ async function startSession(
     }
   }
   const conversationId = bound.conversationId
+  options.onConversation?.(conversationId)
   const conversationGroupId = resolveConversationGroupId(sessionKey, conversationId)
   const resetReason = forcedResetReason
     ?? (recovery?.kind === "rebase" ? "interrupted-run" : (resetState.reason ?? "unknown"))
@@ -7464,7 +7465,7 @@ export async function pump(
         const verified = videoReceipt(session.resumeCheckpoint ?? getCheckpoint(session.conversationId),
           session.runId ?? "", session.videoHashes, id => getConversationBlob(session.conversationId, id))
         trace(`native video: checkpoint matched=${verified} originals=${session.videoHashes.length}`)
-        if (!verified) emitEditNotice("Grok Build did not confirm the original video in this turn's checkpoint. Treat the video analysis as unverified.")
+        if (!verified) emitEditNotice(VIDEO_UNVERIFIED_NOTICE)
       }
       if (missingGeneration && !session.hostInterrupted && !isPlanTurnEnding()) emitEditNotice(missingGeneration)
       trace(`turn_ended raw wire fields: ${debugWalkTurnEnded(payload)}`)
@@ -8600,7 +8601,7 @@ export async function decodeTrailingToolImages(
     }
     if (session.nativeMedia && pending.resultField === "read_result" && pending.toolName === "read"
       && readMediaKind(result.output) === "video") {
-      decoded.push({ ...result, error: "A host file read cannot deliver inline video. Attach the original file on an enabled Gemini model." })
+      decoded.push({ ...result, error: "A host file read cannot deliver inline video. Use cursor_watch_video if it is available, or attach the original file on an enabled Gemini model." })
       continue
     }
     const pdfEnabled = session.nativeMedia?.pdf

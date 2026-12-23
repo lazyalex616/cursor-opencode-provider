@@ -1254,7 +1254,7 @@ describe("opencode2 setup", () => {
     expect(registered).not.toContain("command.transform")
     const tools: string[] = []
     transforms.get("tool")!({ add: (tool: { name: string }) => tools.push(tool.name) })
-    expect(tools).toEqual(["cursor_image_save", "cursor_image_path", "cursor_artifact_save"])
+    expect(tools).toEqual(["cursor_image_save", "cursor_image_path", "cursor_artifact_save", "cursor_watch_video"])
     await cleanup()
   })
 
