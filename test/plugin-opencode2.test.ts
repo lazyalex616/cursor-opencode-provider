@@ -3911,6 +3911,7 @@ describe("opencode2 setup", () => {
       ctx.model.list = async () => { throw new Error("private catalog detail") }
       await setupPlugin(ctx)
       const event = compactionEvent()
+      event.options.opencodeCompactionCode = "anthropic-policy"
       await hooks.get("session.compaction")!(event)
       expect(event.options).toEqual({
         opencodeCompaction: true,

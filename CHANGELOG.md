@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- OpenCode now shows which compaction step failed and identifies an Anthropic refusal during history import. The message excludes provider details and preserves the final retry decision.
 - Muse Ember 1.1 now uses the rates published for after its free promotion. Price refreshes also verify the paid Gemini Standard and Claude Fast tables ([upstream #320](https://github.com/oakimov/cursor-opencode-provider/pull/320) by @oakimov).
 - Keep a request waiting at compaction through retries, restarts and a lost tool step. A reminder added to a stopped request no longer sends it again after compaction ([upstream #328](https://github.com/oakimov/cursor-opencode-provider/pull/328) by @oakimov and [#319](https://github.com/oakimov/cursor-opencode-provider/pull/319) by @nkoynov).
 - A late cancellation after a tool result was delivered no longer blocks recovery from complete history. Calls withdrawn before completion still prevent replay ([upstream #327](https://github.com/oakimov/cursor-opencode-provider/pull/327) by @oakimov, reported by @nkoynov).
