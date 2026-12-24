@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-24
+
 ### Added
 
 - Set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` to keep Grok Build summaries on Grok Build sessions when another model is configured for compaction ([upstream #278](https://github.com/oakimov/cursor-opencode-provider/pull/278), requested by @clouddra).
