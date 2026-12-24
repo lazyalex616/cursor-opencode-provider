@@ -114,7 +114,9 @@ conversation id, and the next turn resumes Cursor's checkpoint.
 - A summary Cursor reports as failed, or that is empty, model marker tokens
   or under 100 characters, is asked for once more.
 - A failed compaction records where it stopped, such as model resolution,
-  the held Run, history import or the summary Run. OpenCode records the failure
+  the held Run, history import or the summary Run. A recognized rejection
+  includes a fixed code and, for an Anthropic policy block, the reason. A
+  refusal during history import means the summary has not started. OpenCode records the failure
   without shrinking or retrying the request. The session keeps its latest
   valid checkpoint. With `CURSOR_PROVIDER_DEBUG=1`, the provider trace includes
   the original error.

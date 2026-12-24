@@ -438,6 +438,7 @@ describe("native compaction", () => {
       expect(stale.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("model-resolution")
       await expect(compaction([user("Summarize")], stale.options)).rejects.toMatchObject({
         message: "Grok Build compaction could not resolve the selected model and variant",
+        responseBody: JSON.stringify({ error: { message: "Grok Build compaction could not resolve the selected model and variant" } }),
         isRetryable: false,
         responseHeaders: { "x-should-retry": "false" },
       })
@@ -464,11 +465,40 @@ describe("native compaction", () => {
       expect(failed.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("summary-run")
       await expect(compaction([user("Summarize")], failed.options)).rejects.toMatchObject({
         message: "Grok Build compaction could not complete its summary Run",
+        responseBody: JSON.stringify({ error: { message: "Grok Build compaction could not complete its summary Run (invalid_argument)" } }),
         isRetryable: false,
         responseHeaders: { "x-should-retry": "false" },
       })
       expect(getCheckpoint(request.conversation_id)).toBe(preserved)
       expect(runs).toHaveLength(4)
+
+      if (!held) {
+        // Independent ErrorDetails { error: 13, details { title, detail, is_retryable: false } }.
+        const title = Buffer.from("Request blocked by Anthropic")
+        const detail = Buffer.from("private provider detail")
+        const body = [10, title.length, ...title, 18, detail.length, ...detail, 32, 0]
+        const value = Buffer.from([8, 13, 18, body.length, ...body]).toString("base64")
+        script = (run, message) => {
+          if (!message.run_request) return
+          const end = frame(Buffer.from(JSON.stringify({ error: { code: "invalid_argument", message: "Error",
+            details: [{ type: "aiserver.v1.ErrorDetails", value }] } })))
+          end[0] = 2
+          run.raw(end)
+          run.end()
+        }
+        const switched: SessionCompaction = { ...event, sessionID: "ses_import_refusal", result: undefined,
+          messages: [user("Earlier request"), assistant("Another model's answer")], options: {} }
+        await compact(switched)
+        expect(switched.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("history-import")
+        expect(JSON.stringify(switched.options)).not.toContain("private provider detail")
+        const failure = await compaction([user("Summarize")], switched.options, switched.sessionID).catch(error => error)
+        expect(failure).toMatchObject({ statusCode: 400, isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
+        expect(JSON.parse(failure.responseBody)).toEqual({ error: {
+          message: "Grok Build compaction could not import the session history (invalid_argument). Request blocked by Anthropic under its usage policy.",
+        } })
+        expect(runs).toHaveLength(5)
+        expect(runs[4]!.request.action.summarize_action).toBeUndefined()
+      }
     } finally {
       markCompactionSession(SESSION, false)
       await cleanup?.()
@@ -531,6 +561,17 @@ describe("native compaction", () => {
     const reply = runs[1]!.received.find((message) => message.exec_client_message)!.exec_client_message
     expect(reply.id).toBe(3)
     expect(reply.request_context_result.success.request_context).toEqual(runs[0]!.request.action.user_message_action.request_context)
+  })
+
+  it("never echoes arbitrary compaction metadata in the persisted response", async () => {
+    for (const code of ["private text", "constructor", "__proto__", 13, { code: "private" }]) {
+      const error = await compaction([user("Summarize")], {
+        [CURSOR_COMPACTION_HOOK_OPTION]: "failed", [CURSOR_COMPACTION_FAILURE_OPTION]: "history-import",
+        opencodeCompactionCode: code,
+      }).catch(error => error)
+      expect(JSON.parse(error.responseBody)).toEqual({ error: { message: "Grok Build compaction could not import the session history" } })
+    }
+    expect(runs).toHaveLength(0)
   })
 
   it("fails a host model call after the 2.x hook declined, without opening a Run", async () => {

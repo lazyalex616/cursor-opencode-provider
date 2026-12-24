@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import {
   CURSOR_PROVIDER_ID,
+  CURSOR_COMPACTION_CODE_OPTION,
   CURSOR_COMPACTION_FAILURE_OPTION,
   CURSOR_COMPACTION_HOOK_OPTION,
   CURSOR_COMPACTION_OPTION,
@@ -65,7 +66,7 @@ import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
 import { clearSessionTodos } from "./todo-store.js"
 import { markCompactionSession } from "./compaction-marker.js"
-import { compactionFailure, type CompactionFailure } from "./compaction-run.js"
+import { compactionCode, compactionFailure, type CompactionFailure } from "./compaction-run.js"
 import { compactionModelSettings, hookPrompt, isBackgroundCompaction, modelRequestSettings, summarizeThroughModel } from "./opencode2/compaction-hook.js"
 import { awaitHostHistoryRewrite, noteHostHistoryRewrite, settleHostHistoryRewrites } from "./host-history-rewrite.js"
 import { getSessionDirectory, markSessionDirectory } from "./session-directory.js"
@@ -697,6 +698,7 @@ const plugin: Plugin2 = {
       const providerOptions = { ...event.options }
       delete providerOptions[CURSOR_COMPACTION_HOOK_OPTION]
       delete providerOptions[CURSOR_COMPACTION_FAILURE_OPTION]
+      delete providerOptions[CURSOR_COMPACTION_CODE_OPTION]
       event.options = { ...providerOptions }
       let phase: CompactionFailure = "model-resolution"
       try {
@@ -759,6 +761,8 @@ const plugin: Plugin2 = {
         const failure = compactionFailure(error, phase)
         event.options[CURSOR_COMPACTION_HOOK_OPTION] = "failed"
         event.options[CURSOR_COMPACTION_FAILURE_OPTION] = failure
+        const code = compactionCode(error)
+        if (code) event.options[CURSOR_COMPACTION_CODE_OPTION] = code
         trace(`compaction hook: summary failed sessionID=${event.sessionID} reason=${failure}: ${errorMessage(error)}`)
       }
     }

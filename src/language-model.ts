@@ -263,6 +263,7 @@ import {
 } from "./protocol/blob-store.js"
 import {
   compactionFailureMessages,
+  compactionReason,
   CursorSummarizeError,
   CursorUnusableSummaryError,
   markCompactionFailure,
@@ -370,6 +371,7 @@ import { resolveAgentUrl } from "./agent-url.js"
 import {
   CURSOR_API_HOST,
   CURSOR_COMPACTION_FAILURE_OPTION,
+  CURSOR_COMPACTION_CODE_OPTION,
   CURSOR_COMPACTION_HOOK_OPTION,
   CURSOR_COMPACTION_LATEST_ANSWER_OPTION,
   CURSOR_COMPACTION_TOOL_RESULTS_OPTION,
@@ -2134,7 +2136,16 @@ async function compactionStream(
       ? compactionFailureMessages[failure]
       : hookMark === "declined" ? "Cursor compaction declined" : "Cursor compaction failed"
     trace(`compaction: host model call after hook=${hookMark} reason=${failure ?? "-"} — failing without a Run`)
-    throw new CursorSummarizeError(message, { failure })
+    const cause = new CursorSummarizeError(message, { failure })
+    if (!failure) throw cause
+    // OpenCode persists the JSON body, not the SDK message. Both strings here
+    // come from closed tables, so this needs no remote error text or headers.
+    const suffix = compactionReason(cursorOptions?.[CURSOR_COMPACTION_CODE_OPTION])
+    throw new APICallError({
+      message, cause, url: "cursor://agent.v1.AgentService/Run", requestBodyValues: {},
+      statusCode: 400, isRetryable: false, responseHeaders: { "x-should-retry": "false" },
+      responseBody: JSON.stringify({ error: { message: message + suffix } }),
+    })
   }
   // Failures reject like any Run setup failure (doStream's wrapper): host-shaped,
   // final unless replay-safe and offline, and a Stop is a local cancellation.
