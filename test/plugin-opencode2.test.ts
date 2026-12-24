@@ -1632,6 +1632,48 @@ describe("opencode2 setup", () => {
     }
   })
 
+  test.each(["discarded", "missing", "disabled"])("queued attachment inventory: %s", mode => withTempHostCache(async cacheDir => {
+    await writeCache(cacheDir, { models: [baseModel], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+    const { ctx, hooks, transforms } = fakeContext()
+    const model = { providerID: "cursor", id: baseModel.id }
+    ctx.options.nativeMedia = { originalImages: true }
+    ctx.session.get = async () => ({ id: "s", model, location: ctx.location, agent: "build" })
+    if (mode === "discarded") ctx.provider.reload = async () => {
+      transforms.get("provider")!(fakeProviderEditor().editor)
+      throw new Error("host discarded inventory")
+    }
+    const cleanup = await setupPlugin(ctx)
+    let disposeNext: (() => Promise<void>) | undefined
+    try {
+      const file = { uri: "data:image/png;base64,iVBORw0KGgoA" }
+      const request = { sessionID: "s", messageID: "m", delivery: "steer", metadata: {}, prompt: { text: "inspect", files: [file] } }
+      await hooks.get("session.prompt")!(request)
+      if (mode === "discarded") {
+        expect(request.prompt.files).toEqual([file])
+        expect(request.delivery).toBe("steer")
+        return
+      }
+      expect(request.delivery).toBe("queue")
+      expect(request.prompt.files).toEqual([])
+      let context = hooks.get("session.context")!
+      if (mode === "disabled") {
+        const next = fakeContext()
+        next.ctx.options.nativeMedia = false
+        next.ctx.session.get = ctx.session.get
+        disposeNext = await setupPlugin(next.ctx)
+        context = next.hooks.get("session.context")!
+      }
+      const event = { sessionID: "s", agent: "build", system: [], options: {}, tools: {},
+        model: mode === "disabled" ? model : { ...model, id: "no-longer-published" },
+        messages: [{ id: "m", role: "user", metadata: request.metadata, content: [{ type: "text", text: "inspect" }] }] }
+      await expect(context(event)).rejects.toThrow("changed before delivery")
+      expect(event.messages[0]!.content).toEqual([{ type: "text", text: "inspect" }])
+    } finally {
+      await disposeNext?.()
+      await cleanup()
+    }
+  }))
+
   test("a failed provider.reload after cache seed does not throw and does not publish", async () => {
     const configDir = mkdtempSync(join(tmpdir(), "cursor-oc2-plugin-reload-fail-"))
     const cacheDir = mkdtempSync(join(tmpdir(), "cursor-oc2-plugin-reload-fail-cache-"))

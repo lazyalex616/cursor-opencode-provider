@@ -383,7 +383,13 @@ const plugin: Plugin2 = {
       for (const registration of [...registrations].reverse()) await registration.dispose().catch(() => {})
     })
     let inventoryPublished = false
-    let candidateInventory: { models: ModelInfo[]; connection?: ConnectionInfo; current: () => boolean } | undefined
+    type Inventory = {
+      models: ModelInfo[]
+      connection?: ConnectionInfo
+      current: () => boolean
+      wires?: ReadonlyMap<string, string>
+    }
+    let candidateInventory: Inventory | undefined
 
     // ── Credentials ─────────────────────────────────────────
     await track(ctx.integration.transform(applyCursorIntegration))
@@ -432,8 +438,12 @@ const plugin: Plugin2 = {
       ctx.provider.transform((editor) => {
         if (disposed) return
         const candidate = candidateInventory?.current() ? candidateInventory : undefined
-        wireModels = applyCursorProviderInventory(editor, candidate?.models ?? models,
+        const wires = applyCursorProviderInventory(editor, candidate?.models ?? models,
           candidate ? candidate.connection : sourceConnection, nativeMedia)
+        // The host can still discard the transform. Keep attachment admission
+        // on the last published inventory until reload has succeeded.
+        if (candidate) candidate.wires = wires
+        else wireModels = wires
       }),
     )
 
@@ -448,12 +458,13 @@ const plugin: Plugin2 = {
       // An unchanged recheck renews the timestamp without invalidating the host
       // SDK. Compare the entire catalog: efforts and defaults can change in place.
       if (inventoryPublished && isDeepStrictEqual(sourceConnection, connection) && isDeepStrictEqual(models, next)) return true
-      const candidate = { models: next, connection, current }
+      const candidate: Inventory = { models: next, connection, current }
       candidateInventory = candidate
       try {
         await ctx.provider.reload()
         if (!current()) return false
         models = next
+        wireModels = candidate.wires ?? new Map()
         sourceConnection = connection
         inventoryPublished = true
         return true
@@ -760,10 +771,12 @@ const plugin: Plugin2 = {
       ctx.session.hook("context", async (event) => {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
-        if (nativeMedia && event.model && Array.isArray(event.messages)) await leaveFailedMediaInHistory(event, ctx.session.context)
-        if (nativeMedia && event.model?.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
-          const target = attachmentTarget(event.model.id)
-          if (target) await includeAttachments(ctx, event, nativeMedia, target.wire, target.limits)
+        if (event.model && Array.isArray(event.messages)) {
+          await leaveFailedMediaInHistory(event, ctx.session.context)
+          if (event.model.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
+            const target = nativeMedia && attachmentTarget(event.model.id)
+            await includeAttachments(ctx, event, nativeMedia, target?.wire, target?.limits)
+          }
         }
         prepareNativeMedia(event, true)
         if (!prepareCursorRequest(event, event.agent === "compaction")) return

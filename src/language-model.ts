@@ -2612,7 +2612,7 @@ export async function pumpWithRecovery(input: {
   // Blobs a read-only `session.generate` turn wrote: they are never in the
   // shared store, so an in-turn resume carries them.
   let turnReadOnlyBlobs: Map<string, Uint8Array> | undefined
-  let resumeText = input.controller && session.allowTools && !session.readOnlyConversation
+  let resumeText = input.controller && (session.allowTools || session.videoTurn) && !session.readOnlyConversation
     && !session.replaySafety?.statefulBarrier ? new ResumeText() : undefined
   let resumedAttempt = false
   let noProgressResumes = 0
@@ -2632,6 +2632,7 @@ export async function pumpWithRecovery(input: {
             kind: "resume",
             conversationId: pumpedSession.conversationId,
             checkpoint: Uint8Array.from(checkpoint),
+            ...(pumpedSession.videoTurn ? { videoTurn: pumpedSession.videoTurn } : {}),
           }
         : { kind: "rebase", ...(input.canRebaseFromHistory?.(pumpedSession) ? { reason: "completed-tool-results" as const } : {}) }
     resumedAttempt = recovery.kind === "resume"
@@ -2948,7 +2949,7 @@ async function resendRefusedGzipRun(session: CursorSession, error: unknown, sign
 
 export type CursorRunRecovery =
   | { kind: "rebase"; reason?: "checkpoint-unusable" | "unfinished-prior-run" | "completed-tool-results" }
-  | { kind: "resume"; conversationId: string; checkpoint: Uint8Array }
+  | { kind: "resume"; conversationId: string; checkpoint: Uint8Array; videoTurn?: CursorSession["videoTurn"] }
 
 const heartbeatWritePendingBySession = new WeakMap<CursorSession, boolean>()
 /** Runs whose first current category breakdown was checked for missing rules. */
@@ -3320,9 +3321,10 @@ async function startSession(
   // A video question is a real session turn even when execution is disabled.
   // Keep the host's catalog for the next coding turn. Do not let a cached
   // shell, MCP executor or delegate substitute local frame extraction.
-  const nativeVideoTurn = !isCompaction && !!options.nativeMedia &&
-    !providerOptions?.[GENERATION_OPTION] && prompt.slice(userBatchStart(prompt)).some(message =>
-      message.role === "user" && message.content.some(part => part.type === "file" && part.mediaType.startsWith("video/")))
+  const resumedVideo = startOptions?.recovery?.kind === "resume" ? startOptions.recovery.videoTurn : undefined
+  const nativeVideoTurn = !isCompaction && !!options.nativeMedia && !providerOptions?.[GENERATION_OPTION] &&
+    (!!resumedVideo || prompt.slice(userBatchStart(prompt)).some(message =>
+      message.role === "user" && message.content.some(part => part.type === "file" && part.mediaType.startsWith("video/"))))
   const tools = nativeVideoTurn ? [] : toolState.advertisedTools
   const webToolAliases = modelToolAliases(tools)
   const cursorTools = webToolAliases.advertisedTools
@@ -3374,7 +3376,9 @@ async function startSession(
   const knownMcpServers = Object.keys(mergedConfig.mcp ?? {})
   // An import turn starts the conversation the next turns continue, so its
   // frozen baseline carries the ordinary guidance.
-  const interactionGuidance = buildOpenCodeInteractionGuidance(isCompaction ? cursorTools : liveAliases.advertisedTools, false, workspaceRoot, {
+  // The video instruction travels in this action's user text. A frozen
+  // text-only rule would keep discouraging tools on the next ordinary turn.
+  const interactionGuidance = nativeVideoTurn ? undefined : buildOpenCodeInteractionGuidance(isCompaction ? cursorTools : liveAliases.advertisedTools, false, workspaceRoot, {
     knownMcpServers,
     allowTools: allowTools || isCompaction,
     currentToolNames: isCompaction ? undefined : currentToolNames,
@@ -3463,7 +3467,7 @@ async function startSession(
   // A Gemini checkpoint still sends its video on a later text-only request.
   // Keep the session and conversation IDs, seed from the host on this fresh
   // turn only, and leave the last good checkpoint intact until Cursor replaces it.
-  const videoHandoff = !!(options.nativeMedia?.videoModels?.length && !mediaAccess.video
+  const videoHandoff = !!(!mediaAccess.video
     && !isCompaction && !ephemeralRun && !recovery && !resuming && checkpointGraph.inlineVideo
     && prompt.some(message => message.role === "assistant"))
   const staleVideoCheckpoint = videoHandoff ? conversationState : undefined
@@ -3971,7 +3975,7 @@ async function startSession(
     conversationId,
     cacheDir,
     resumeCheckpoint: undefined,
-    ...(videoHashes ? { videoHashes } : {}),
+    videoTurn: videoHashes ? { messageId: runId, hashes: videoHashes } : resumedVideo,
     ...(mediaAccess.video && allowTools && !isCompaction
       ? { videoInput: conversationVideoInput(options.nativeMedia, inputLimits.maxInlineVideoBytes, providerOptions?.videoFps) }
       : {}),
@@ -5772,14 +5776,15 @@ function splitAttachedVideos(
 /** False when the checkpoint does not show every clip this Run sent as received. */
 function videosConfirmed(session: CursorSession): boolean {
   const attached = [...(session.videoInjections?.values() ?? [])]
-  if (!session.videoHashes && !attached.some(video => !video.failed)) return true
+  if (!session.videoTurn && !attached.some(video => !video.failed)) return true
   const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
   const resolve = (id: Uint8Array) => getConversationBlob(session.conversationId, id)
   let confirmed = true
-  if (session.videoHashes) {
+  if (session.videoTurn) {
+    const { messageId, hashes } = session.videoTurn
     const own = new Set(attached.map(video => video.messageId))
-    confirmed = videoReceipt(checkpoint, session.runId ?? "", session.videoHashes, resolve, id => own.has(id))
-    trace(`native video: checkpoint matched=${confirmed} originals=${session.videoHashes.length}`)
+    confirmed = videoReceipt(checkpoint, messageId, hashes, resolve, id => own.has(id))
+    trace(`native video: checkpoint matched=${confirmed} originals=${hashes.length}`)
   }
   for (const video of attached) {
     if (video.failed) continue
@@ -7249,10 +7254,10 @@ export async function pump(
 
   // A metadata-free start is only a clock. Replay and billing depend on the
   // classified payload, including estimates for an import without a controller.
-  // A `session.generate` answer keeps all text, unlike a title's, and streams it
-  // so a checkpoint resume cannot drop a buffered part.
+  // Side answers and direct video turns keep their text even with tools off.
+  // Stream it now: a checkpoint resume replaces this display and its buffer.
   const mode = !controller ? "discard"
-    : session.allowTools || session.readOnlyConversation ? "interactive" : "lifecycle"
+    : session.allowTools || session.readOnlyConversation || session.videoTurn ? "interactive" : "lifecycle"
   const display = new RunDisplay(ids, mode, (part, modelOutput) => {
     if (part.type === "text-delta" || part.type === "reasoning-delta") {
       if (controller && modelOutput) replaySafety.markBarrier(part.type === "text-delta" ? "visible-text" : "visible-reasoning")
@@ -8217,7 +8222,7 @@ export async function pump(
             }
             // The model asked for no tool here: the text around the copy is one answer.
             if (inputImageCopy) display.breakPending = breakBefore
-            else display.refuseLifecycleExec()
+            else if (!session.videoTurn) display.refuseLifecycleExec()
             disposeExecCall()
             if (closeIfParallelStepComplete()) return
             continue

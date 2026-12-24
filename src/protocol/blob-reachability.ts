@@ -46,6 +46,7 @@ export function collectReachableConversationBlobIds(
   checkpoint: Uint8Array,
   resolveBlob: ResolveBlob,
   onInlineVideo?: () => void,
+  onMissing?: (reason: string) => void,
 ): Set<string> {
   const reachable = new Set<string>()
 
@@ -53,7 +54,13 @@ export function collectReachableConversationBlobIds(
     if (id.length === 0) return undefined
     reachable.add(hex(id))
     const value = resolveBlob(id)
-    if (!value) throw new Error(`missing referenced blob ${hex(id)}`)
+    if (!value) {
+      // Inspection can still discover video in a different turn. Pruning
+      // never supplies a handler: it needs a complete graph to proceed.
+      const reason = `missing referenced blob ${hex(id)}`
+      if (!onMissing) throw new Error(reason)
+      onMissing(reason)
+    }
     return value
   }
 

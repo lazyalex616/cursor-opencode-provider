@@ -330,8 +330,8 @@ export type CursorSession = {
   copyInputImages?: boolean
   /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
   mediaRequest?: { scope: string; bytes: number }
-  /** Ordered original clip digests, retained only until this Run ends. */
-  videoHashes?: string[]
+  /** The original user action owns the clip receipt across checkpoint resumes. */
+  videoTurn?: { messageId: string; hashes: readonly string[] }
   /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */
   videoInput?: { limit: number; maxSeconds: number; fps?: number }
   /** Blob graph size including clips attached since the last stored checkpoint. */

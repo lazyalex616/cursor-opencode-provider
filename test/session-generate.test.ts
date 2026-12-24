@@ -72,6 +72,8 @@ const PNG_BYTES = Uint8Array.of(
 type CapturedRun = {
   index: number
   conversationId: string
+  messageId: string
+  videos: number
   checkpoint: Uint8Array | undefined
   requestContextBytes: Uint8Array
   images: number
@@ -180,6 +182,8 @@ beforeAll(async () => {
           captured = {
             index: runs.length + 1,
             conversationId: String(rr.conversation_id ?? ""),
+            messageId: String(userMsg?.message_id ?? ""),
+            videos: Array.isArray(selected?.selected_videos) ? selected.selected_videos.length : 0,
             checkpoint: state && state.length > 0 ? Uint8Array.from(state) : undefined,
             requestContextBytes: encodeMessage("RequestContext", rc),
             images: selectedImages.length,
@@ -273,6 +277,7 @@ async function runModel(
     generate?: boolean
     historyRewrite?: boolean
     nativeMedia?: NativeMediaOptions
+    generation?: "video"
     tools?: LanguageModelV3FunctionTool[]
     modelId?: string
     abortSignal?: AbortSignal
@@ -297,6 +302,7 @@ async function runModel(
     providerOptions: {
       cursor: {
         [CURSOR_COMPACTION_OPTION]: false,
+        ...(opts?.generation ? { cursorNativeGeneration: opts.generation } : {}),
         ...(opts?.historyRewrite ? { [CURSOR_HISTORY_REWRITE_OPTION]: true } : {}),
         ...(opts?.generate ? { [CURSOR_SESSION_GENERATE_OPTION]: true } : {}),
       },
@@ -316,6 +322,111 @@ async function runModel(
   const finish = parts.find((p): p is Extract<LanguageModelV3StreamPart, { type: "finish" }> => p.type === "finish")
   return { parts, text, finish }
 }
+
+describe("direct video recovery", () => {
+  const options = { modelId: "gemini-4-neon", nativeMedia: { videoModels: ["gemini-*"] } }
+  const webm = Buffer.from("1a45dfa3874282847765626d", "hex")
+  const clip: LanguageModelV3Prompt[number] = { role: "user", content: [
+    { type: "text", text: "Describe the clip" }, { type: "file", mediaType: "video/webm", data: webm },
+  ] }
+  const text = (text: string) => serverFrame({ interaction_update: { text_delta: { text } } })
+  const ended = () => serverFrame({ interaction_update: { turn_ended: { input_tokens: 100, output_tokens: 12 } } })
+
+  it.each(["continue", "repeat", "wrong clip", "wrong message", "refuse tool"])("keeps the original action on resume: %s", async mode => {
+    const field = (tag: number, data: Uint8Array | string) =>
+      protobuf.Writer.create().uint32(tag * 8 + 2).bytes(Buffer.from(data)).finish()
+    const cp = Buffer.concat([makeCheckpoint(100, 1000, "partial"), field(8, "turn")])
+    const first = "The screen starts blue and stays blue for two seconds. "
+    const last = "It turns yellow."
+    const id = "ses_video_resume"
+    const tools: boolean[] = []
+    handler = async (run, stream, waitClient) => {
+      tools.push(sessionManager.findOpenByOpenCodeSessionId(id)!.allowTools)
+      if (run.index === 1) {
+        setConversationBlob(run.conversationId, Buffer.from("turn"), field(1, field(1, "user")))
+        setConversationBlob(run.conversationId, Buffer.from("user"), Buffer.concat([
+          field(2, mode === "wrong message" ? "other" : run.messageId),
+          field(3, field(23, field(8, mode === "wrong clip" ? "other" : webm))),
+        ]))
+        stream.write(text(first))
+        stream.write(serverFrame({ conversation_checkpoint_update: cp }))
+        stream.end(endStreamError("unavailable", "drop"))
+        return
+      }
+      if (run.index === 2 && mode === "repeat") {
+        stream.write(text(first.slice(0, 12)))
+        stream.write(text(first.slice(12)))
+      }
+      if (mode === "refuse tool") {
+        stream.write(serverFrame({ exec_server_message: { id: 1, shell_args: { command: "echo fixture", tool_call_id: "check" } } }))
+        if (run.index === 3) return
+        await waitClient()
+      }
+      stream.write(text(last))
+      stream.end(ended())
+    }
+    const answer = await runModel(id, [clip], options)
+    expect(runs.map(run => run.videos)).toEqual([1, 0])
+    expect(runs[1]?.checkpoint).toEqual(cp)
+    expect(tools).toEqual([false, false])
+    expect(answer.parts.some(p => p.type === "tool-call")).toBe(false)
+    expect(answer.text.includes("unverified")).toBe(mode.startsWith("wrong"))
+    expect(answer.text).toContain(first + last)
+    expect(answer.text.split(first)).toHaveLength(2)
+    if (mode === "refuse tool") {
+      expect(JSON.stringify(runs[1]?.clientMessages)).toContain("text-only request")
+      expect(getContextEpoch(runs[0]!.conversationId)?.baselineSystemPrompt ?? "").not.toContain("permits text output only")
+      const next = await runModel(id, [clip, assistantMsg(answer.text), userMsg("Use tools now")], options)
+      expect(tools[2]).toBe(true)
+      expect(next.parts.some(p => p.type === "tool-call" && p.toolName === "shell")).toBe(true)
+    }
+  })
+
+  it("keeps a generation command's allowed tools when its reference clip resumes", async () => {
+    const tools: boolean[] = []
+    const id = "ses_generation_resume"
+    handler = (run, stream) => {
+      tools.push(sessionManager.findOpenByOpenCodeSessionId(id)!.allowTools)
+      if (run.index === 1) {
+        stream.write(serverFrame({ conversation_checkpoint_update: makeCheckpoint(100, 1000, "generation") }))
+        stream.end(endStreamError("unavailable", "drop"))
+        return
+      }
+      stream.write(text("Done"))
+      stream.end(ended())
+    }
+    await runModel(id, [clip], { ...options, generation: "video", tools: STANDARD_TOOLS.filter(t => t.name === "read") })
+    expect(tools).toEqual([true, true])
+    expect(runs.map(run => run.videos)).toEqual([1, 0])
+  })
+
+  it.each(["ordinary", "disabled", "missing reference"])("rebuilds with completed tool results on handoff: %s", async mode => {
+    const id = "ses_video_history"
+    const cp = Buffer.concat([makeCheckpoint(200, 1000, "video"),
+      ...(mode === "missing reference" ? [Buffer.from([0x1a, 32]), Buffer.alloc(32, 0xff)] : []),
+      Buffer.from("420174", "hex")])
+    handler = (run, stream) => {
+      if (run.index === 1) stream.write(serverFrame({ conversation_checkpoint_update: cp }))
+      stream.write(text("OK"))
+      stream.end(ended())
+    }
+    const history: LanguageModelV3Prompt = [userMsg("Read the number"),
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "cursor_prev", toolName: "read", input: {} }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "cursor_prev", toolName: "read",
+        output: { type: "text", value: "read-number-739" } }] }, assistantMsg("Done"), clip]
+    const first = await runModel(id, history, options)
+    const cid = runs[0]!.conversationId
+    setConversationBlob(cid, Buffer.from("t"), Buffer.from("0a030a0175", "hex"))
+    setConversationBlob(cid, Buffer.from("u"), Buffer.from("1a06ba01030a0176", "hex"))
+    await runModel(id, [...history, assistantMsg(first.text), userMsg("What number?")], {
+      modelId: "claude-sonnet-5-6", nativeMedia: mode === "disabled" ? { videoModels: [] } : options.nativeMedia,
+    })
+    expect(runs[1]?.conversationId).toBe(cid)
+    expect(runs[1]?.checkpoint).toBeUndefined()
+    expect(runs[1]?.prependedHistory.join(" ")).toContain("read-number-739")
+    expect(runs[1]?.userText).toContain("earlier video")
+  })
+})
 
 describe("OpenCode 2 session.generate (warming / /btw) non-mutating Runs", () => {
   it("text-only session: warming pings resume Turn 1's checkpoint warmly without overwriting checkpoint, blobs, or provenance", async () => {

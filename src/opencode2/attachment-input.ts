@@ -82,9 +82,22 @@ function sizeIssue(size: number, mime: string, remaining: number, limits: Limits
   }
 }
 
-export async function stamp(file: string) {
+function relativeResource(directory: string, file: string) {
+  const rel = path.relative(directory, file)
+  return path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`) ? undefined : rel
+}
+
+function resource(file: string) {
+  return process.platform === "win32" ? file.replaceAll("\\", "/") : file
+}
+
+export async function stamp(file: string, directory?: string) {
   const s = await lstat(file, { bigint: true })
-  if (!s.isFile() || path.relative(path.resolve(file), await realpath(file)) !== "") {
+  // Resolve the Location itself, but never follow an alias below it to
+  // a different permission resource.
+  const rel = directory === undefined ? undefined : relativeResource(directory, file)
+  const expected = directory === undefined || rel === undefined ? path.resolve(file) : path.join(await realpath(directory), rel)
+  if (!s.isFile() || path.relative(expected, await realpath(file)) !== "") {
     rejectMedia("Select a regular local file directly.")
   }
   return { size: Number(s.size), stamp: `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}` }
@@ -92,13 +105,19 @@ export async function stamp(file: string) {
 
 async function authorize(ctx: Reader, sessionID: string, agent: string | undefined, file: string) {
   if (!ctx.permission?.assert || !ctx.location || !localPath(file)) rejectMedia("Cannot authorize the selected attachment.")
-  const rel = path.relative(ctx.location.directory, file)
-  const external = path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`)
+  const directory = ctx.location.directory
+  const rel = relativeResource(directory, file)
   const metadata = { filepath: file, source: "cursor-attachment" }
-  if (external) await ctx.permission.assert({ sessionID, agent, action: "external_directory",
-    resources: [path.join(path.dirname(file), "*").replaceAll("\\", "/")], metadata })
+  if (rel === undefined) await ctx.permission.assert({ sessionID, agent, action: "external_directory",
+    resources: [resource(path.join(path.dirname(file), "*"))], metadata })
   await ctx.permission.assert({ sessionID, agent, action: "read",
-    resources: [(external ? file : rel).replaceAll("\\", "/")], metadata })
+    resources: [resource(rel ?? file)], metadata })
+  return directory
+}
+
+function intakeThreshold(mime: string, options: NativeMediaOptions) {
+  if (!mime.startsWith("image/")) return HOST_INLINE_BYTES
+  return options.originalImages ? 0 : options.maxAttachmentBytes ? 288 * 1024 : HOST_INLINE_BYTES
 }
 
 export async function admitAttachments(ctx: PluginContext, event: SessionPrompt, options: NativeMediaOptions,
@@ -130,8 +149,6 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
   // OpenCode 2.6.6 may re-encode a PNG over 384 KiB base64 even when the
   // decoded file is far below its 20 MiB input limit. Preserve explicit
   // large-image uploads, and let callers request byte parity for every size.
-  const intakeThreshold = (mime: string) => !mime.startsWith("image/") ? HOST_INLINE_BYTES
-    : options.originalImages ? 0 : options.maxAttachmentBytes ? 288 * 1024 : HOST_INLINE_BYTES
   const addPath = async (file: string, fromDesktop: boolean, before: number) => {
     const mime = mimeOf(file)
     if (!mime) return false
@@ -154,13 +171,13 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     if (!fromDesktop && capturedPaths.has(file)) return true
     if (!options.maxAttachmentBytes && !(options.originalImages && mime.startsWith("image/"))
       && (!fromDesktop || !mime.startsWith("video/"))) return false
-    await authorize(ctx, event.sessionID, session.agent, file)
-    const info = await stamp(file).catch(() => undefined)
+    const directory = await authorize(ctx, event.sessionID, session.agent, file)
+    const info = await stamp(file, directory).catch(() => undefined)
     if (!info) {
       rejection = "Cannot access the selected attachment. Select a regular local file directly."
       return true
     }
-    if (info.size <= intakeThreshold(mime) && !(fromDesktop && mime.startsWith("video/"))) return false
+    if (info.size <= intakeThreshold(mime, options) && !(fromDesktop && mime.startsWith("video/"))) return false
     if (reserve(info.size, mime)) {
       if (fromDesktop) capturedPaths.add(file)
       sources.push({ path: file, name: path.basename(file), mime, ...info, before })
@@ -210,10 +227,10 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
       if (mime) rejection ??= mediaIssue(mime, wire, options)
       if (rejection && mime && /^(?:image\/|audio\/|video\/|application\/pdf$)/.test(mime)) continue
       const prefix = /^data:([^;,]{1,48});base64,/.exec(input.uri)
-      if (prefix && mime && supported.has(mime) && input.uri.length > intakeThreshold(mime) * 4 / 3) {
+      if (prefix && mime && supported.has(mime) && input.uri.length > intakeThreshold(mime, options) * 4 / 3) {
         const data = input.uri.slice(prefix[0].length)
         const size = Buffer.byteLength(data, "base64")
-        if (size > intakeThreshold(mime)) {
+        if (size > intakeThreshold(mime, options)) {
           if (!reserve(size, mime)) continue
           if (Buffer.from(data, "base64").toString("base64") !== data) {
             rejection = "Invalid inline attachment encoding."
@@ -250,10 +267,10 @@ export async function readUserAttachment(ctx: Reader, event: Pick<SessionContext
   }
   const file = source.path
   if (typeof file !== "string" || !localPath(file) || !source.stamp) rejectMedia("Invalid attachment source.")
-  await authorize(ctx, event.sessionID, event.agent, file)
+  const directory = await authorize(ctx, event.sessionID, event.agent, file)
   const changed = () => rejectMedia("The selected attachment changed. Attach it again.")
-  if ((await stamp(file)).stamp !== source.stamp) return changed()
-  const h = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  if ((await stamp(file, directory).catch(changed)).stamp !== source.stamp) return changed()
+  const h = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(changed)
   try {
     const s = await h.stat({ bigint: true })
     if (!s.isFile() || `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}` !== source.stamp || Number(s.size) !== size) return changed()
@@ -263,18 +280,24 @@ export async function readUserAttachment(ctx: Reader, event: Pick<SessionContext
       if (!bytesRead) return changed()
       n += bytesRead
     }
-    if ((await stamp(file)).stamp !== source.stamp) return changed()
+    if ((await stamp(file, directory).catch(changed)).stamp !== source.stamp) return changed()
     return buf
   } finally { await h.close() }
 }
 
-export async function includeAttachments(ctx: PluginContext, event: SessionContext, options: NativeMediaOptions,
-  wire: string, limits: Limits) {
-  let remaining = limits.maxAttachmentBytes
-  for (const m of event.messages.slice(userBatchStart(event.messages))) {
+export async function includeAttachments(ctx: PluginContext, event: SessionContext, options: NativeMediaOptions | undefined,
+  wire: string | undefined, limits: Limits | undefined) {
+  const start = userBatchStart(event.messages)
+  if (!event.messages.slice(start).some(m => m.role === "user" && m.metadata?.[USER_ATTACHMENTS])) return
+  // Publish the batch only after every selected file has passed revalidation.
+  const messages = event.messages.slice()
+  let remaining = limits?.maxAttachmentBytes ?? 0
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i]
     const input = asRecord(m.metadata?.[USER_ATTACHMENTS])
     if (m.role !== "user" || !input || input.session !== event.sessionID || input.message !== m.id) continue
     if (typeof input.rejection === "string") rejectMedia(input.rejection)
+    if (!options || !wire || !limits) rejectMedia("Native attachment handling changed before delivery. Attach the files again.")
     if (input.wire !== wire || !Array.isArray(input.sources)) rejectMedia("The selected model changed before delivery.")
     const content = Array.isArray(m.content) ? m.content.slice() : [{ type: "text", text: m.content }]
     const extra = []
@@ -283,6 +306,10 @@ export async function includeAttachments(ctx: PluginContext, event: SessionConte
       if (!source || typeof source.mime !== "string" || typeof source.size !== "number" || typeof source.name !== "string"
         || !supported.has(source.mime) || mediaIssue(source.mime, wire, options)) rejectMedia("Invalid attachment description.")
       const { size, mime, name } = source
+      if (mime.startsWith("image/") && !options.originalImages &&
+        (!options.maxAttachmentBytes || size <= intakeThreshold(mime, options))) {
+        rejectMedia("Original image handling changed before delivery. Attach the files again.")
+      }
       const issue = sizeIssue(size, mime, remaining, limits)
       if (issue) rejectMedia(issue)
       remaining -= size
@@ -306,8 +333,9 @@ export async function includeAttachments(ctx: PluginContext, event: SessionConte
         ? { ...part, text: part.text.split(/(\r?\n)/).map((line: string) =>
           markers.has(line) ? "[Original video attached inline]" : line).join("") }
         : part) : content
-    m.content = mergeAttachments(outgoing, extra, part => part?.type === "media")
+    messages[i] = { ...m, content: mergeAttachments(outgoing, extra, part => part?.type === "media") }
   }
+  event.messages = messages
 }
 
 // The built-in reader authorizes first and then enforces its 20 MiB ingest
