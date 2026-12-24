@@ -330,8 +330,8 @@ export type CursorSession = {
   copyInputImages?: boolean
   /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
   mediaRequest?: { scope: string; bytes: number }
-  /** Ordered original clip digests, retained only until this Run ends. */
-  videoHashes?: string[]
+  /** The original user action owns the clip receipt across checkpoint resumes. */
+  videoTurn?: { messageId: string; hashes: readonly string[] }
   /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */
   videoInput?: { limit: number; maxSeconds: number; fps?: number }
   /** Blob graph size including clips attached since the last stored checkpoint. */
@@ -1070,7 +1070,7 @@ export class SessionManager {
     session.stream = next
     // A follow-up can reuse the session object, never the previous wire's
     // exception for a post-delivery cancellation.
-    for (const exec of session.replaySafety?.execs ?? []) delete exec.searchResultAfterFrame
+    for (const exec of session.replaySafety?.execs ?? []) delete exec.resultAfterFrame
     // Preserve session totals but give the replacement Run its own estimates.
     session.billing.estimatedUsd = 0
     session.billing.estimatedOutputTokens = 0

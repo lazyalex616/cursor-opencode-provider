@@ -261,6 +261,7 @@ export function isSoleControlFrame(payload: Uint8Array): boolean {
   const field = fields[0]!
   if (field.wt !== 2) return false
   if (field.fn === ASM_KV_SERVER_MESSAGE_FIELD || field.fn === ASM_CHECKPOINT_UPDATE_FIELD) return true
+  if (field.fn === ASM_EXEC_SERVER_CONTROL_FIELD) return soleExecAbortId(payload) !== undefined
   if (field.fn !== ASM_INTERACTION_UPDATE_FIELD || !field.bytes) return false
   const update = readAllFieldsStrict(field.bytes)
   return update?.length === 1 && update[0]!.fn === INTERACTION_UPDATE_HEARTBEAT_FIELD && update[0]!.wt === 2
@@ -459,7 +460,8 @@ export function heldControlFrame(decoded: ServerFrame, observeToolLifecycle = fa
     return lifecycle ? { kind: "tool-lifecycle", lifecycle } : undefined
   }
   if (kv) return { kind: "kv", kv }
-  return execControl && soleExecAbortId(decoded.payload) !== undefined ? { kind: "exec-control", control: execControl } : undefined
+  const id = execControl && soleExecAbortId(decoded.payload)
+  return id !== undefined ? { kind: "exec-control", control: { abort: { id } } } : undefined
 }
 
 // ── Per-turn frame events ──

@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
-import { opencodeConfigFileNames, opencodeGlobalConfigDirs, opencodeProjectConfigDirs } from "./paths.js"
+import { opencodeConfigDirOverride, opencodeConfigFileNames, opencodeGlobalConfigDirs, opencodeProjectConfigDirs } from "./paths.js"
 
 export type OpencodeJson = {
   instructions?: string[]
@@ -19,7 +19,8 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-async function readJsonConfig(dir: string): Promise<OpencodeJson> {
+async function readJsonConfig(dir: string | undefined): Promise<OpencodeJson> {
+  if (!dir) return {}
   for (const name of opencodeConfigFileNames()) {
     const file = path.join(dir, name)
     if (!(await exists(file))) continue
@@ -61,7 +62,12 @@ function pluginSpecs(value: unknown): string[] | undefined {
  */
 function mcpServers(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined
-  return isRecord(value.servers) ? value.servers : value
+  const reserved = (name: string) => (name === "servers" || name === "timeout")
+    && !(isRecord(value[name]) && (value[name].type === "local" || value[name].type === "remote"))
+  return {
+    ...Object.fromEntries(Object.entries(value).filter(([name]) => !reserved(name))),
+    ...(reserved("servers") && isRecord(value.servers) ? value.servers : {}),
+  }
 }
 
 function normalizeConfig(value: unknown): OpencodeJson {
@@ -99,8 +105,9 @@ function mergeConfig(base: OpencodeJson, overlay: OpencodeJson): OpencodeJson {
  * and interaction guidance. Instruction file bodies are not collected here.
  */
 export async function loadMergedConfig(workspaceRoot: string): Promise<OpencodeJson> {
-  const globalConfig = await readJsonConfig(opencodeGlobalConfigDirs()[0] ?? "")
-  if (isProjectConfigDisabled()) return mergeConfig({}, globalConfig)
+  const { mcp } = await readJsonConfig(opencodeConfigDirOverride())
+  const globalConfig = await readJsonConfig(opencodeGlobalConfigDirs()[0])
+  if (isProjectConfigDisabled()) return mergeConfig(globalConfig, { mcp })
 
   // The bridge supplies native project config roots for an unchanged plugin:
   // The active host's project config directories are supplied by the path bridge; OpenCode defaults to .opencode.
@@ -109,5 +116,5 @@ export async function loadMergedConfig(workspaceRoot: string): Promise<OpencodeJ
   for (const configDir of opencodeProjectConfigDirs(workspaceRoot)) {
     projectConfig = mergeConfig(projectConfig, await readJsonConfig(configDir))
   }
-  return mergeConfig(globalConfig, projectConfig)
+  return mergeConfig(mergeConfig(globalConfig, projectConfig), { mcp })
 }

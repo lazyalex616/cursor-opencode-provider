@@ -1,6 +1,6 @@
 import { extractCursorPromptImages } from "../src/image-input.js"
 import { describe, expect, it } from "bun:test"
-import { readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { withTempHostCache } from "./host-cache.js"
@@ -144,7 +144,7 @@ describe("Grok Build native media wire", () => {
     expect([...refs].sort()).toEqual(["64", "74", "75", "76"])
   })
 
-  it("detects an inline-video checkpoint without flagging stored paths, PDFs or incomplete graphs", () => {
+  it("detects known inline video even when another reference is missing, without allowing pruning", () => {
     const conversation = "video-history-fixture"
     const checkpoint = Buffer.from("420174", "hex")
     const stats = (wire: string) => {
@@ -155,6 +155,11 @@ describe("Grok Build native media wire", () => {
     try {
       // UserMessage #3 > selected_videos #23 > blob_id #1; field 12 is materialize_to_filesystem.
       expect(stats("1a06ba01030a0176").inlineVideo).toBe(true)
+      const missing = Buffer.concat([Buffer.from([0x1a, 32]), Buffer.alloc(32, 0xff)])
+      for (const state of [Buffer.concat([missing, checkpoint]), Buffer.concat([checkpoint, missing])]) {
+        expect(inspectConversationBlobGraph(conversation, state)).toMatchObject({ complete: false, inlineVideo: true })
+      }
+      expect(() => collectReachableConversationBlobIds(missing, () => undefined)).toThrow("missing referenced blob")
       expect(stats("1a08ba01050a01766000").inlineVideo).toBe(true)
       expect(stats("1a08ba01050a01766001").inlineVideo).toBeUndefined()
       expect(stats("1a06ca01030a0176").inlineVideo).toBeUndefined()
@@ -237,6 +242,56 @@ const event = (messages: SessionContext["messages"]): SessionContext => ({
 })
 
 describe("request-local native media", () => {
+  it.each(["read", "external_directory", "model", "replaced", "removed", "disabled", "batch", "resource", "root alias"])(
+    "revalidates a queued local image: %s", mode => withTempHostCache(async cache => {
+      const root = realpathSync.native(cache)
+      const directory = path.join(root, "workspace")
+      if (mode === "root alias") symlinkSync(root, directory, "junction")
+      else mkdirSync(directory)
+      const name = mode === "resource" && process.platform !== "win32" ? "one\\two.png" : "image.png"
+      const file = path.join(mode === "root alias" ? directory : root, name)
+      const bytes = Buffer.from("89504e470d0a1a0a00", "hex")
+      writeFileSync(file, bytes)
+      const checks: string[] = []
+      let delivering = false
+      const host = { location: { directory },
+        permission: { assert: async ({ action, resources }: { action: string; resources: string[] }) => {
+          checks.push(...resources)
+          if (delivering && action === mode) throw new Error("revoked " + action)
+        } },
+        session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) },
+      } as unknown as PluginContext
+      const opts = { ...config, originalImages: true }
+      const limits = attachmentLimits(opts)
+      const queue = async (id: string, uri: string) => {
+        const request: SessionPrompt = { sessionID: "s", messageID: id, delivery: "steer",
+          prompt: { text: "inspect", files: [{ uri, name: "image.png" }] } }
+        await admitAttachments(host, request, opts, () => ({ wire: videoModel, limits }))
+        expect(request.delivery).toBe("queue")
+        return { role: "user", id, metadata: request.metadata, content: [] }
+      }
+      const messages = mode === "batch" ? [await queue("first", "data:image/png;base64," + bytes.toString("base64"))] : []
+      messages.push(await queue("m", pathToFileURL(file).href))
+      const turn = event(messages)
+      delivering = true
+      if (["removed", "replaced", "batch"].includes(mode)) {
+        renameSync(file, file + ".old")
+        if (mode !== "removed") writeFileSync(file, bytes)
+      }
+      const delivery = includeAttachments(host, turn, mode === "disabled" ? config : opts,
+        mode === "model" ? pdfModel : videoModel, limits)
+      if (mode === "resource" || mode === "root alias") {
+        await delivery
+        const resources = mode === "root alias" ? [name] : [path.join(root, "*"), file].map(s => s.split(path.sep).join("/"))
+        expect(checks).toEqual([...resources, ...resources])
+        expect(turn.messages[0].content).toHaveLength(1)
+      } else {
+        const reason = mode === "read" || mode === "external_directory" ? "revoked " + mode : MEDIA_REJECTION_PREFIX
+        await expect(delivery).rejects.toThrow(reason)
+        expect(messages.every(m => m.content.length === 0)).toBe(true)
+      }
+    }))
+
   it("keeps an explicit image or budget policy even when other media features are off", () => {
     const off = { pdfModels: [], videoModels: [], generatedVideo: false, imagePaths: false }
     expect(parseNativeMedia({ ...off, originalImages: true })).toMatchObject({ ...off, originalImages: true })

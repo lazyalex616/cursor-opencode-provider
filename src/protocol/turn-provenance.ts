@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import { parseEarlyRowToolCallId } from "../early-tool-rows.js"
-import { hostTailNote } from "./host-notes.js"
+import { hostTailNote, isSystemReminder } from "./host-notes.js"
 import { rememberBounded } from "../values.js"
 
 // A sticky Cursor conversation only knows what Cursor itself produced. When the
@@ -100,7 +100,9 @@ export function isHostSummary(message: Prompt[number]): boolean {
 
 function requestText(message: Prompt[number]): string | undefined {
   if (message.role !== "user" || !Array.isArray(message.content) || hostTailNote(message) || isHostSummary(message)) return
-  return normalizeText(message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"))
+  // Plugins may append a reminder part only to the live request. Preserve
+  // examples quoted inside the user's text when comparing the compacted copy.
+  return normalizeText(message.content.flatMap(part => part.type === "text" && !isSystemReminder(part.text) ? [part.text] : []).join("\n"))
 }
 
 /** Count repeats backwards so a large prompt never needs a second full copy. */

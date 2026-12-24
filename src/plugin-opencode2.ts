@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import {
   CURSOR_PROVIDER_ID,
+  CURSOR_COMPACTION_CODE_OPTION,
   CURSOR_COMPACTION_FAILURE_OPTION,
   CURSOR_COMPACTION_HOOK_OPTION,
   CURSOR_COMPACTION_OPTION,
@@ -65,7 +66,7 @@ import { registerCursorUsage } from "./opencode2/usage.js"
 import { OPENCODE_2_TOOL_DIALECT } from "./protocol/tools.js"
 import { clearSessionTodos } from "./todo-store.js"
 import { markCompactionSession } from "./compaction-marker.js"
-import { compactionFailure, type CompactionFailure } from "./compaction-run.js"
+import { compactionCode, compactionFailure, type CompactionFailure } from "./compaction-run.js"
 import { compactionModelSettings, hookPrompt, isBackgroundCompaction, modelRequestSettings, summarizeThroughModel } from "./opencode2/compaction-hook.js"
 import { awaitHostHistoryRewrite, noteHostHistoryRewrite, settleHostHistoryRewrites } from "./host-history-rewrite.js"
 import { getSessionDirectory, markSessionDirectory } from "./session-directory.js"
@@ -96,6 +97,7 @@ import type {
   Plugin2,
   SessionCompaction,
   SessionContext,
+  SessionModelResolve,
 } from "./opencode2/types.js"
 
 /**
@@ -382,18 +384,38 @@ const plugin: Plugin2 = {
       for (const registration of [...registrations].reverse()) await registration.dispose().catch(() => {})
     })
     let inventoryPublished = false
-    let candidateInventory: { models: ModelInfo[]; connection?: ConnectionInfo; current: () => boolean } | undefined
+    type Inventory = {
+      models: ModelInfo[]
+      connection?: ConnectionInfo
+      current: () => boolean
+      wires?: ReadonlyMap<string, string>
+    }
+    let candidateInventory: Inventory | undefined
 
     // ── Credentials ─────────────────────────────────────────
     await track(ctx.integration.transform(applyCursorIntegration))
 
     // Keep the picker and saved labels unchanged. Resolve aliases against the
     // host's effective catalog so an explicit variant in config takes priority.
+    const nativeCompaction = /^(1|true)$/i.test(process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION ?? "")
+    const cursorPrimaries = new Map<string, SessionModelResolve>()
     const hostModels = ctx.model
     if (hostModels) {
       try {
         await track(ctx.session.hook("experimental.model.resolve", async (event) => {
           const ref = event.model
+          // The runner resolves the session selection before the compaction
+          // agent, including the first manual /compact after activation.
+          if (nativeCompaction) {
+            const summary = event.kind === "compaction" && event.agent === "compaction"
+            if (event.kind === "primary" || (event.kind === "compaction" && !summary)) {
+              if (ref.providerID === CURSOR_PROVIDER_ID) cursorPrimaries.set(event.sessionID, event)
+              else cursorPrimaries.delete(event.sessionID)
+            } else if (summary && ref.providerID !== CURSOR_PROVIDER_ID) {
+              const primary = cursorPrimaries.get(event.sessionID)
+              if (primary) event.model = { ...primary.model }
+            }
+          }
           if (ref.providerID !== CURSOR_PROVIDER_ID || !ref.variant || !/^[a-z][a-z0-9.-]*$/.test(ref.variant)) return
           const listed = await hostModels.list().catch((error: unknown) => {
             trace(`opencode2 variants: model lookup failed: ${String(error)}`)
@@ -403,7 +425,7 @@ const plugin: Plugin2 = {
           if (!model) return
           const variant = shortVariantAliases(model.variants, model.limit.context).get(ref.variant)
           if (variant) event.model = { ...ref, variant }
-        }, { providerID: CURSOR_PROVIDER_ID }))
+        }, nativeCompaction ? undefined : { providerID: CURSOR_PROVIDER_ID }))
       } catch (error) {
         // Earlier hosts can still select the display IDs.
         trace(`opencode2 variants: model resolve hook unavailable: ${String(error)}`)
@@ -417,8 +439,12 @@ const plugin: Plugin2 = {
       ctx.provider.transform((editor) => {
         if (disposed) return
         const candidate = candidateInventory?.current() ? candidateInventory : undefined
-        wireModels = applyCursorProviderInventory(editor, candidate?.models ?? models,
+        const wires = applyCursorProviderInventory(editor, candidate?.models ?? models,
           candidate ? candidate.connection : sourceConnection, nativeMedia)
+        // The host can still discard the transform. Keep attachment admission
+        // on the last published inventory until reload has succeeded.
+        if (candidate) candidate.wires = wires
+        else wireModels = wires
       }),
     )
 
@@ -433,12 +459,13 @@ const plugin: Plugin2 = {
       // An unchanged recheck renews the timestamp without invalidating the host
       // SDK. Compare the entire catalog: efforts and defaults can change in place.
       if (inventoryPublished && isDeepStrictEqual(sourceConnection, connection) && isDeepStrictEqual(models, next)) return true
-      const candidate = { models: next, connection, current }
+      const candidate: Inventory = { models: next, connection, current }
       candidateInventory = candidate
       try {
         await ctx.provider.reload()
         if (!current()) return false
         models = next
+        wireModels = candidate.wires ?? new Map()
         sourceConnection = connection
         inventoryPublished = true
         return true
@@ -671,6 +698,7 @@ const plugin: Plugin2 = {
       const providerOptions = { ...event.options }
       delete providerOptions[CURSOR_COMPACTION_HOOK_OPTION]
       delete providerOptions[CURSOR_COMPACTION_FAILURE_OPTION]
+      delete providerOptions[CURSOR_COMPACTION_CODE_OPTION]
       event.options = { ...providerOptions }
       let phase: CompactionFailure = "model-resolution"
       try {
@@ -733,6 +761,8 @@ const plugin: Plugin2 = {
         const failure = compactionFailure(error, phase)
         event.options[CURSOR_COMPACTION_HOOK_OPTION] = "failed"
         event.options[CURSOR_COMPACTION_FAILURE_OPTION] = failure
+        const code = compactionCode(error)
+        if (code) event.options[CURSOR_COMPACTION_CODE_OPTION] = code
         trace(`compaction hook: summary failed sessionID=${event.sessionID} reason=${failure}: ${errorMessage(error)}`)
       }
     }
@@ -745,10 +775,12 @@ const plugin: Plugin2 = {
       ctx.session.hook("context", async (event) => {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
-        if (nativeMedia && event.model && Array.isArray(event.messages)) await leaveFailedMediaInHistory(event, ctx.session.context)
-        if (nativeMedia && event.model?.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
-          const target = attachmentTarget(event.model.id)
-          if (target) await includeAttachments(ctx, event, nativeMedia, target.wire, target.limits)
+        if (event.model && Array.isArray(event.messages)) {
+          await leaveFailedMediaInHistory(event, ctx.session.context)
+          if (event.model.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
+            const target = nativeMedia && attachmentTarget(event.model.id)
+            await includeAttachments(ctx, event, nativeMedia, target?.wire, target?.limits)
+          }
         }
         prepareNativeMedia(event, true)
         if (!prepareCursorRequest(event, event.agent === "compaction")) return
@@ -980,10 +1012,11 @@ const plugin: Plugin2 = {
     const onHostEvent = (event: unknown) => {
       toolLifecycle(event)
       const type = (event as { type?: unknown } | null)?.type
-      if (usage && typeof type === "string" && EXECUTION_ENDED.has(type)) {
-        const sessionID = eventPayload(event)?.sessionID
-        if (typeof sessionID === "string") usage.executionEnded(sessionID)
-      }
+      if (typeof type !== "string") return
+      const sessionID = eventPayload(event)?.sessionID
+      if (typeof sessionID !== "string") return
+      if (type === "session.deleted") cursorPrimaries.delete(sessionID)
+      else if (EXECUTION_ENDED.has(type)) usage?.executionEnded(sessionID)
     }
 
     // Own the observer before iteration: an iterator can throw synchronously

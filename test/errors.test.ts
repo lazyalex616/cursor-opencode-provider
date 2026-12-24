@@ -356,6 +356,8 @@ describe("Cursor provider errors", () => {
   })
 
   it("strips OpenCode SessionRetry trigger words from terminal host messages", () => {
+    expect(JSON.stringify(sanitizeHostTerminalMessage("bad\rate limit"))).not.toContain("rate limit")
+    expect(sanitizeHostTerminalMessage("first\nsecond")).toBe("first\nsecond")
     expect(sanitizeHostTerminalMessage("Grok Build API error (code=unavailable)")).toBe(
       "Grok Build API error (code=capacity_limit)",
     )

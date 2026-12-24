@@ -31,6 +31,7 @@ import {
   resetRunCompressionForTests,
   RUN_COMPRESS_MIN_BYTES,
 } from "../src/transport/connect.js"
+import { hostReader } from "./host-reader.js"
 
 const ORIGIN = "https://agentn.compression-test.cursor.sh"
 const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const
@@ -492,7 +493,7 @@ describe("Cursor refusing a gzip Run through the provider", () => {
       headers: { "x-opencode-session-id": sessionKey },
     })
     const parts: LanguageModelV3StreamPart[] = []
-    const reader = stream.getReader()
+    const reader = hostReader(stream)
     try {
       for (;;) {
         const { done, value } = await reader.read()
@@ -602,7 +603,7 @@ describe("Cursor refusing a gzip Run through the provider", () => {
       headers: { "x-opencode-session-id": "ses_gzip_stopped_compressing" },
       abortSignal: abort.signal,
     }).then(async ({ stream }) => {
-      const reader = stream.getReader()
+      const reader = hostReader(stream)
       while (!(await reader.read()).done) { /* until the turn ends */ }
     }, () => undefined)
     await until(() => held.length > 0)

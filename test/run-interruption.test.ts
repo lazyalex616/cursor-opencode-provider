@@ -103,6 +103,89 @@ function fixed32Field(field: number, value = 0): Uint8Array {
   return Uint8Array.from(out)
 }
 
+describe("plain text across checkpoint resumes", () => {
+  const answer = "The first screen is blue. The second screen is yellow."
+  const turnEnded = () => serverFrame({ interaction_update: { turn_ended: { input_tokens: 10, output_tokens: 2 } } })
+  const text = (value: string) => serverFrame({ interaction_update: { text_delta: { text: value } } })
+  const checkpoint = () => serverFrame({ conversation_checkpoint_update: Uint8Array.of(10, 1, 9) })
+  const thinking = () => serverFrame({ interaction_update: { thinking_delta: { text: "Thinking" } } })
+  const note = () => serverFrame({ interaction_update: { thinking_completed: { narration: true } } })
+  async function resume(before: Frame[], ...attempts: Frame[][]) {
+    const parts: Array<{ type: string; delta?: string }> = []
+    const initialSession = fakeSession("text-original", [...before, checkpoint()])
+    let index = 0
+    await pumpWithRecovery({
+      initialSession, controller: controller(parts),
+      retryPolicy: { maxAttempts: 4, baseDelayMs: 0, maxDelayMs: 0 },
+      recover: async recovery => {
+        expect(recovery.kind).toBe("resume")
+        const frames = attempts[index++]!
+        const next = fakeSession(`text-resume-${index}`, index === attempts.length ? [...frames, turnEnded()] : frames)
+        next.conversationId = initialSession.conversationId
+        return next
+      },
+    })
+    expect(index).toBe(attempts.length)
+    return {
+      text: parts.filter(p => p.type === "text-delta").map(p => p.delta).join(""),
+      starts: parts.filter(p => p.type === "text-start").length,
+      reasoning: parts.filter(p => p.type === "reasoning-delta").map(p => p.delta).join(""),
+    }
+  }
+
+  it("skips a complete replay across different chunks without an empty text part or lost reasoning", async () => {
+    const result = await resume([thinking(), text(answer.slice(0, 19)), text(answer.slice(19))],
+      [thinking(), text(answer.slice(0, 7)), text(answer.slice(7, 40)), text(answer.slice(40))])
+    expect(result).toEqual({ text: answer, starts: 1, reasoning: "ThinkingThinking" })
+  })
+
+  it("keeps the suffix, and compares the entire delivered answer on another resume", async () => {
+    const more = " It changes at 2s."
+    const result = await resume([text(answer)], [text(answer + more), checkpoint()],
+      [text(answer), text(more + " End.")])
+    expect(result.text).toBe(answer + more + " End.")
+  })
+
+  it("restarts an interrupted comparison at the beginning of the next attempt", async () => {
+    expect((await resume([text(answer)], [text(answer.slice(0, 26))], [text(answer)])).text).toBe(answer)
+  })
+
+  it("keeps control traffic transparent and releases a partial match before the next span", async () => {
+    const prefix = answer.slice(0, 17)
+    const context = serverFrame({ exec_server_message: { id: 1, request_context_args: {} } })
+    expect((await resume([text(answer)], [context, text(prefix), checkpoint(), text(answer.slice(17))])).text).toBe(answer)
+    const interrupted = await resume([text(answer)], [text(prefix), thinking(), text("Next.")])
+    expect(interrupted.text).toBe(answer + prefix + "Next.")
+    expect(interrupted.reasoning).toBe("Thinking")
+  })
+
+  it("preserves continuations, a divergent prefix and a partial match at normal completion", async () => {
+    for (const value of [" End.", answer.slice(0, -3) + "ish.", answer.slice(0, 40)]) {
+      expect((await resume([text(answer)], [text(value.slice(0, 5)), text(value.slice(5))])).text).toBe(answer + value)
+    }
+  })
+
+  it("never filters short or oversized text or later repeats within a stream", async () => {
+    for (const value of ["OK", "x".repeat(65_537)]) {
+      expect((await resume([text(value)], [text(value)])).text).toBe(value + value)
+    }
+    expect((await resume([text(answer)], [text(answer), text(answer)])).text).toBe(answer + answer)
+  })
+
+  it("keeps both answers across progress, tool and user message boundaries", async () => {
+    for (const boundary of [
+      [thinking(), note()],
+      [serverFrame({ interaction_update: { tool_call_started: { call_id: "c", tool_call: {} } } })],
+      [serverFrame({ interaction_update: { user_message_appended: { message_id: "steer" } } })],
+    ]) {
+      const result = await resume([text(answer)], [...boundary, text(answer)])
+      expect(result.text.split(answer)).toHaveLength(3)
+      const earlier = await resume([...boundary, text(answer)], [text(answer)])
+      expect(earlier.text.split(answer)).toHaveLength(3)
+    }
+  })
+})
+
 describe("interrupted Cursor Run handling", () => {
   it("closes a cancelled consumer's Run after the active pump stops", async () => {
     const session = fakeSession("cancelled-consumer", [

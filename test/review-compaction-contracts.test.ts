@@ -222,11 +222,12 @@ test("compaction contracts flag independent import failures even when ordinary r
       ["initialSession: await openInitialImport()", "initialSession: await openImport()"],
       ["await sleepForRetry(delayMs, retryOwner)", "await new Promise((resolve) => setTimeout(resolve, delayMs))"],
       ["if (streamClosed || !controller)", "if (!controller) return true;\n        if (streamClosed)"],
-      ["throw new CursorProtocolError(err.message, { code: RUN_REPLY_FAILED, cause: err });", "return;"],
+      ["return failRunProtocol(err.message, RUN_REPLY_FAILED, err);",
+        "if (!controller) return; return failRunProtocol(err.message, RUN_REPLY_FAILED, err);"],
     ] as const
     let subject = source
     for (const [before, after] of regressions) {
-      expect(subject.split(before)).toHaveLength(2)
+      expect(subject.split(before), before).toHaveLength(2)
       subject = subject.replace(before, after)
     }
     fs.writeFileSync(file, subject)

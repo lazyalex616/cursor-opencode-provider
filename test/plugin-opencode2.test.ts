@@ -64,6 +64,7 @@ import type {
   ProviderEditor,
   ProviderInfo,
   PermissionAssertInput,
+  SessionModelResolve,
 } from "../src/opencode2/types.js"
 import type { ModelInfo } from "../src/models.js"
 import { withTempHostCache } from "./host-cache.js"
@@ -1631,6 +1632,48 @@ describe("opencode2 setup", () => {
     }
   })
 
+  test.each(["discarded", "missing", "disabled"])("queued attachment inventory: %s", mode => withTempHostCache(async cacheDir => {
+    await writeCache(cacheDir, { models: [baseModel], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+    const { ctx, hooks, transforms } = fakeContext()
+    const model = { providerID: "cursor", id: baseModel.id }
+    ctx.options.nativeMedia = { originalImages: true }
+    ctx.session.get = async () => ({ id: "s", model, location: ctx.location, agent: "build" })
+    if (mode === "discarded") ctx.provider.reload = async () => {
+      transforms.get("provider")!(fakeProviderEditor().editor)
+      throw new Error("host discarded inventory")
+    }
+    const cleanup = await setupPlugin(ctx)
+    let disposeNext: (() => Promise<void>) | undefined
+    try {
+      const file = { uri: "data:image/png;base64,iVBORw0KGgoA" }
+      const request = { sessionID: "s", messageID: "m", delivery: "steer", metadata: {}, prompt: { text: "inspect", files: [file] } }
+      await hooks.get("session.prompt")!(request)
+      if (mode === "discarded") {
+        expect(request.prompt.files).toEqual([file])
+        expect(request.delivery).toBe("steer")
+        return
+      }
+      expect(request.delivery).toBe("queue")
+      expect(request.prompt.files).toEqual([])
+      let context = hooks.get("session.context")!
+      if (mode === "disabled") {
+        const next = fakeContext()
+        next.ctx.options.nativeMedia = false
+        next.ctx.session.get = ctx.session.get
+        disposeNext = await setupPlugin(next.ctx)
+        context = next.hooks.get("session.context")!
+      }
+      const event = { sessionID: "s", agent: "build", system: [], options: {}, tools: {},
+        model: mode === "disabled" ? model : { ...model, id: "no-longer-published" },
+        messages: [{ id: "m", role: "user", metadata: request.metadata, content: [{ type: "text", text: "inspect" }] }] }
+      await expect(context(event)).rejects.toThrow("changed before delivery")
+      expect(event.messages[0]!.content).toEqual([{ type: "text", text: "inspect" }])
+    } finally {
+      await disposeNext?.()
+      await cleanup()
+    }
+  }))
+
   test("a failed provider.reload after cache seed does not throw and does not publish", async () => {
     const configDir = mkdtempSync(join(tmpdir(), "cursor-oc2-plugin-reload-fail-"))
     const cacheDir = mkdtempSync(join(tmpdir(), "cursor-oc2-plugin-reload-fail-cache-"))
@@ -2637,6 +2680,82 @@ describe("opencode2 setup", () => {
       await second()
       sessionActivity.clear()
     }
+  })
+
+  describe("native compaction preference", () => {
+    const setup = async (value?: string, bus?: ReturnType<typeof fakeEventBus>) => {
+      const previous = process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
+      try {
+        if (value === undefined) delete process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
+        else process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION = value
+        const { ctx, hooks } = fakeContext()
+        if (bus) ctx.event.subscribe = bus.subscribe
+        await setupPlugin(ctx)
+        const resolve = hooks.get("session.experimental.model.resolve")!
+        return async (sessionID: string, model: SessionModelResolve["model"],
+          kind: SessionModelResolve["kind"] = "compaction", agent = "compaction") => {
+          const event = { sessionID, model, kind, agent }
+          await resolve(event)
+          return event.model
+        }
+      } finally {
+        if (previous === undefined) delete process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
+        else process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION = previous
+      }
+    }
+
+    const primary = { providerID: "cursor", id: "composer-long", variant: "High" }
+    const foreign = { providerID: "other", id: "summary", variant: "cheap" }
+
+    test.each([undefined, "0", "false", "yes"])("keeps the configured agent by default (%p)", async value => {
+      const resolve = await setup(value)
+      await resolve("a", primary, "primary", "build")
+      expect(await resolve("a", foreign)).toBe(foreign)
+    })
+
+    test("keeps the next turn's selection when the previous turn's end event arrives late", async () => {
+      const bus = fakeEventBus()
+      const resolve = await setup("1", bus)
+      for (const type of ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]) {
+        await resolve("a", primary, "primary", "build")
+        await bus.publish({ type, data: { sessionID: "a" } })
+        expect(await resolve("a", foreign)).toEqual(primary)
+      }
+    })
+
+    test("forgets the selection of a deleted session", async () => {
+      const bus = fakeEventBus()
+      const resolve = await setup("1", bus)
+      await resolve("a", primary, "primary", "build")
+      await resolve("b", primary, "primary", "build")
+      await bus.publish({ type: "session.deleted", data: { sessionID: "a" } })
+      expect(await resolve("a", foreign)).toBe(foreign)
+      expect(await resolve("b", foreign)).toEqual(primary)
+    })
+
+    test.each(["1", "TRUE"])("uses the current primary only for that session's foreign compaction (%s)", async value => {
+      const resolve = await setup(value)
+      const other = { providerID: "other", id: "main" }
+      const configured = { providerID: "cursor", id: "summary" }
+      expect(await resolve("unknown", foreign)).toBe(foreign)
+      expect(await resolve("a", primary, "primary", "plan")).toBe(primary)
+      await resolve("b", other, "primary", "build")
+      expect(await resolve("a", foreign, "title", "title")).toBe(foreign)
+      expect(await resolve("a", foreign, "generate")).toBe(foreign)
+      // A manual /compact can be the first event after activation.
+      expect(await resolve("manual", primary, "compaction", "plan")).toBe(primary)
+      expect(await resolve("manual", foreign)).toEqual(primary)
+      expect(await resolve("manual", other, "compaction", "build")).toBe(other)
+      expect(await resolve("manual", foreign)).toBe(foreign)
+      expect(await resolve("a", configured)).toBe(configured)
+      expect(await resolve("b", foreign)).toBe(foreign)
+      expect(await resolve("a", foreign)).toEqual(primary)
+      expect(foreign).toEqual({ providerID: "other", id: "summary", variant: "cheap" })
+      await resolve("a", other, "primary", "plan")
+      expect(await resolve("a", foreign)).toBe(foreign)
+      await resolve("a", configured, "primary", "plan")
+      expect(await resolve("a", foreign)).toEqual(configured)
+    })
   })
 
   test("the session hook records the compaction agent", async () => {
@@ -3834,6 +3953,7 @@ describe("opencode2 setup", () => {
       ctx.model.list = async () => { throw new Error("private catalog detail") }
       await setupPlugin(ctx)
       const event = compactionEvent()
+      event.options.opencodeCompactionCode = "anthropic-policy"
       await hooks.get("session.compaction")!(event)
       expect(event.options).toEqual({
         opencodeCompaction: true,

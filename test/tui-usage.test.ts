@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, mock, setSystemTime } from "bun:test"
+import { afterEach, describe, expect, it, mock, setSystemTime, spyOn } from "bun:test"
 import { cursorUsageRpc } from "../src/opencode2/usage-rpc.js"
 import type { UsageState } from "../src/usage-cache.js"
 import { localDay, USAGE_SNAPSHOT_VERSION } from "../src/usage-limits.js"
@@ -54,14 +54,13 @@ const state: UsageState = {
   },
 }
 
-function host(options: { get?: () => Promise<unknown>; provider?: string } = {}) {
-  const settings: { enabled: boolean; open?: boolean } = { enabled: true }
+function host(options: { get?: () => Promise<unknown>; setEnabled?: (enabled: boolean, ifUnset?: boolean) => Promise<unknown>; provider?: string; hidden?: boolean; save?: () => Promise<void> } = {}) {
+  const settings: { enabled?: boolean; open?: boolean } = options.hidden ? { enabled: false } : {}
   const calls: unknown[] = []
   const slots = new Map<string, (input: Record<string, unknown>) => unknown>()
-  let layer: (() => { commands: readonly { id: string; title: string; run: () => void }[] }) | undefined
-  let changed: ((event: { data?: unknown }) => void) | undefined
   const definitions: unknown[] = []
-  const subscriptions: string[] = []
+  let layer: (() => { mode?: string; commands: readonly { id: string; title: string; run: () => void }[] }) | undefined
+  const events = new Map<string, (event: { data?: unknown }) => void>()
   const disposed: string[] = []
   const ctx = {
     client: {
@@ -72,24 +71,33 @@ function host(options: { get?: () => Promise<unknown>; provider?: string } = {})
             calls.push(input)
             return options.get ? options.get() : state
           },
-          events: {
-            on: (name: string, handler: (event: { data?: unknown }) => void) => {
-              subscriptions.push(name)
-              changed = handler
-              return () => { disposed.push("events") }
-            },
+          setEnabled: async ({ enabled, ifUnset }: { enabled: boolean; ifUnset?: boolean }) => {
+            calls.push(ifUnset ? { enabled, ifUnset } : { enabled })
+            if (options.setEnabled) return options.setEnabled(enabled, ifUnset)
+            return enabled ? state : { snapshot: null, disabled: true }
           },
         }
       },
     },
-    data: { session: { get: () => ({ model: { providerID: options.provider ?? "cursor" } }) } },
+    data: {
+      on: (type: string, handler: (event: { data?: unknown }) => void) => {
+        expect(events.has(type)).toBe(false)
+        events.set(type, handler)
+        return () => { disposed.push(type) }
+      },
+      session: { get: () => ({ model: { providerID: options.provider ?? "cursor" } }) },
+    },
     theme: { text: { base: "base", muted: "muted", action: { primary: { base: "accent" } }, feedback: { warning: { base: "warn" }, error: { base: "err" } } } },
     keymap: { layer: (factory: typeof layer) => { layer = factory } },
     storage: {
       store: (key: string, init: { initial: object }) => {
         expect(key).toBe(USAGE_SETTINGS_KEY)
-        expect(init.initial).toEqual({ enabled: true, open: true })
-        return [settings, async (mutate: (draft: typeof settings) => void) => mutate(settings)] as const
+        expect(init.initial).toEqual({ open: true })
+        // Like the host's store: a write that fails changes nothing.
+        return [settings, async (mutate: (draft: typeof settings) => void) => {
+          if (options.save) await options.save()
+          mutate(settings)
+        }] as const
       },
     },
     ui: {
@@ -105,12 +113,13 @@ function host(options: { get?: () => Promise<unknown>; provider?: string } = {})
     settings,
     calls,
     definitions,
-    subscriptions,
+    get subscriptions() { return [...events.keys()] },
     slots,
     command,
+    mode: () => layer!().mode,
     disposed,
-    subscribed: () => changed !== undefined,
-    changed: (data: unknown) => changed!({ data }),
+    changed: (data: unknown) => events.get("rpc.cursor.usage.changed")!({ data }),
+    connected: () => events.get("server.connected")!({ data: {} }),
   }
 }
 
@@ -173,11 +182,10 @@ describe("Cursor usage TUI plugin", () => {
     cleanup = plugin.setup(h.ctx as never)
     await settle()
     expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
-    expect(h.subscribed()).toBe(false)
     await new Promise((resolve) => setTimeout(resolve, 1_100))
     await settle()
     expect(answers).toBe(2)
-    expect(h.subscribed()).toBe(true)
+    expect(h.subscriptions).toContain("rpc.cursor.usage.changed")
     expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
     expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("")
     h.changed({ snapshot: { ...state.snapshot!, lanes: [{ id: "total", label: "Total", usedPercent: 90 }] } })
@@ -187,7 +195,9 @@ describe("Cursor usage TUI plugin", () => {
   it("ticks the reset clock every 30 seconds and polls once per five minutes on one subscription", async () => {
     const realSetInterval = globalThis.setInterval
     const ticks: (() => void)[] = []
-    const h = host({ get: async () => ({ snapshot: { ...state.snapshot!, resetsAt: NOW + 60_000 } }) })
+    let enabled = true
+    const status = () => enabled ? { snapshot: { ...state.snapshot!, resetsAt: NOW + 60_000 } } : { snapshot: null, disabled: true }
+    const h = host({ get: async () => status(), setEnabled: async value => { enabled = value; return status() } })
     try {
       setSystemTime(new Date(NOW))
       globalThis.setInterval = ((tick: () => void, delay: number) => {
@@ -215,16 +225,19 @@ describe("Cursor usage TUI plugin", () => {
       ticks[0]!()
       await settle()
       expect(h.calls).toEqual([{}, {}])
-      expect(h.subscriptions).toEqual(["changed"])
+      expect(h.subscriptions).toEqual(["server.connected", "rpc.cursor.usage.changed"])
       h.command("cursor.usage.toggle").run()
       await settle()
       setSystemTime(new Date(NOW + 2 * USAGE_POLL_MS))
       ticks[0]!()
-      expect(h.calls).toEqual([{}, {}])
+      // The hidden client can still check the shared switch without fetching usage.
+      await settle()
+      expect(h.calls).toEqual([{}, {}, { enabled: false }, {}])
+      expect(text(sidebar)).toBe("")
       h.command("cursor.usage.toggle").run()
       await settle()
-      expect(h.calls).toEqual([{}, {}, {}])
-      expect(h.subscriptions).toEqual(["changed"])
+      expect(h.calls).toEqual([{}, {}, { enabled: false }, {}, { enabled: true }])
+      expect(h.subscriptions).toEqual(["server.connected", "rpc.cursor.usage.changed"])
     } finally {
       globalThis.setInterval = realSetInterval
       setSystemTime()
@@ -258,11 +271,11 @@ describe("Cursor usage TUI plugin", () => {
     stop()
     finish(state)
     await settle()
-    expect(first.subscriptions).toEqual([])
+    expect(first.disposed).toContain("rpc.cursor.usage.changed")
     const next = host()
     cleanup = plugin.setup(next.ctx as never)
     await settle()
-    expect(next.subscriptions).toEqual(["changed"])
+    expect(next.subscriptions).toEqual(["server.connected", "rpc.cursor.usage.changed"])
     expect(text(next.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("剩余 75.00%")
   })
 
@@ -287,6 +300,50 @@ describe("Cursor usage TUI plugin", () => {
     await settle()
     expect(footer()).toBe("剩余 20.00%")
     expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).not.toContain("Last update failed")
+  })
+
+  it("follows a server that restarted with the display off, also while its plugins still load", async () => {
+    let restarted = false
+    let answers = 0
+    const h = host({
+      get: () => {
+        if (!restarted) return Promise.resolve(state)
+        return ++answers === 1
+          ? Promise.reject({ type: "rpc.unavailable", message: "RPC is unavailable: cursor.usage" })
+          : Promise.resolve({ snapshot: null, disabled: true })
+      },
+    })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+    restarted = true
+    h.connected()
+    await settle()
+    expect(answers).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    await settle()
+    expect(answers).toBe(2)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+    // Answered: nothing is left to retry, and a reconnect reads at once.
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    expect(answers).toBe(2)
+    h.connected()
+    expect(answers).toBe(3)
+  })
+
+  it("reads at once when the server is back, not after the retry delay it had reached", async () => {
+    let answers = 0
+    const h = host({ get: () => { answers++; return Promise.reject({ message: "connection refused" }) } })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    expect(answers).toBe(2)
+    // The next retry would wait two seconds; the reconnect reads now and starts again at one.
+    h.connected()
+    expect(answers).toBe(3)
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    expect(answers).toBe(4)
   })
 
   it("shows a failed refresh with the RPC failure's message", async () => {
@@ -353,32 +410,316 @@ describe("Cursor usage TUI plugin", () => {
     expect(colors(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toEqual([["base", "剩余 75.00%"]])
   })
 
-  it("toggles off and on, refreshes on request, and cleans up", async () => {
+  it("toggles the server's switch, refreshes on request, and cleans up", async () => {
     const h = host()
     cleanup = plugin.setup(h.ctx as never)
     await settle()
+    const refreshable = () => (h.command("cursor.usage.refresh") as unknown as { enabled: () => boolean }).enabled()
     expect(h.command("cursor.usage.toggle").title).toBe("Hide Grok Build usage")
     h.command("cursor.usage.toggle").run()
     await settle()
-    expect(h.settings.enabled).toBe(false)
     expect(h.command("cursor.usage.toggle").title).toBe("Show Grok Build usage")
+    expect(refreshable()).toBe(false)
     expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
     expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("")
-    h.command("cursor.usage.refresh").run()
-    expect(h.calls).toEqual([{}])
 
     h.command("cursor.usage.toggle").run()
     await settle()
-    expect(h.settings.enabled).toBe(true)
-    expect(h.calls).toEqual([{}, {}])
-    await settle()
+    expect(refreshable()).toBe(true)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
     h.command("cursor.usage.refresh").run()
-    expect(h.calls).toEqual([{}, {}, { refresh: true }])
+    expect(h.calls).toEqual([{}, { enabled: false }, { enabled: true }, { refresh: true }])
     await settle()
-    expect(h.subscriptions).toEqual(["changed"])
-    expect(h.definitions).toEqual([cursorUsageRpc])
     cleanup()
     cleanup = undefined
-    expect(h.disposed.sort()).toEqual(["events", "prompt.footer.status", "sidebar.content"])
+    expect(h.disposed.sort()).toEqual(["prompt.footer.status", "rpc.cursor.usage.changed", "server.connected", "sidebar.content"])
+  })
+
+  it("keeps its commands reachable from slash completion and the palette", () => {
+    const h = host()
+    cleanup = plugin.setup(h.ctx as never)
+    // Both leave the host's `base` mode, which a layer without a mode belongs to
+    // (OpenCode 2.6.7 `packages/tui/src/context/keymap.tsx`, `prompt/autocomplete.tsx`, `ui/dialog.tsx`).
+    expect(h.mode()).toBe("global")
+  })
+
+  it("follows the switch another client flips", async () => {
+    const h = host()
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    h.changed({ snapshot: null, disabled: true })
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+    expect(h.command("cursor.usage.toggle").title).toBe("Show Grok Build usage")
+    h.changed(state)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+  })
+
+  it("ignores a read the switch overtook, and shows a switch that failed", async () => {
+    const reads: ((value: unknown) => void)[] = []
+    let answers = 0
+    const h = host({
+      get: () => ++answers === 1 ? Promise.resolve(state) : new Promise((resolve) => { reads.push(resolve) }),
+      setEnabled: async (enabled) => {
+        if (enabled) return state
+        return answers === 2 ? { snapshot: null, disabled: true } : Promise.reject({ message: "read-only cache" })
+      },
+    })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    h.command("cursor.usage.toggle").run()
+    await settle()
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("Last update failed")
+
+    h.command("cursor.usage.refresh").run()
+    h.command("cursor.usage.toggle").run()
+    await settle()
+    reads[0]!(state)
+    await settle()
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+  })
+
+  it("ignores a read that a change from another client overtook", async () => {
+    const off = { snapshot: null, disabled: true }
+    for (const late of [() => Promise.resolve(state), () => Promise.reject(new Error("old read failed"))]) {
+      for (const [event, shown] of [[off, false], [state, true]] as const) {
+        const release = Promise.withResolvers<void>()
+        let reads = 0
+        const h = host({ get: async () => reads++ === 0 ? state : release.promise.then(late) })
+        const dispose = plugin.setup(h.ctx as never)
+        try {
+          await settle()
+          h.command("cursor.usage.refresh").run()
+          h.changed(event)
+          release.resolve()
+          await settle()
+          const sidebar = text(h.slots.get("sidebar.content")!({ sessionID: "s" }))
+          expect(sidebar.includes("剩余 75.00%")).toBe(shown)
+          expect(sidebar).not.toContain("old read failed")
+        } finally {
+          dispose()
+        }
+      }
+    }
+  })
+
+  it("ignores its own switch's answer once another client's later change arrived", async () => {
+    const release = Promise.withResolvers<unknown>()
+    const h = host({ setEnabled: () => release.promise })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    h.command("cursor.usage.toggle").run()
+    h.changed(state)
+    release.resolve({ snapshot: null, disabled: true })
+    await settle()
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+  })
+
+  it("settles the older hide's hand-over although a change arrived before its answer", async () => {
+    const release = Promise.withResolvers<unknown>()
+    const h = host({ hidden: true, setEnabled: () => release.promise })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    h.changed(state)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+    release.resolve(state)
+    await settle()
+    expect(h.settings.enabled).toBe(true)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+  })
+
+  it("hands an older hide over when a change is the first it hears from the server", async () => {
+    const h = host({ hidden: true, get: () => Promise.reject(new Error("rpc.unavailable")) })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    h.changed(state)
+    await settle()
+    expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+    expect(h.settings.enabled).toBe(true)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+  })
+
+  it("hands a display hidden by an older version to the server once", async () => {
+    const h = host({ hidden: true })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+    expect(h.settings.enabled).toBe(true)
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+    h.command("cursor.usage.toggle").run()
+    await settle()
+    expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }, { enabled: true }])
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+  })
+
+  it("keeps the older hide pending when the handoff fails, retries next start, and lets the user turn usage back on", async () => {
+    let fail = true
+    const first = host({
+      hidden: true,
+      setEnabled: async (enabled) => {
+        if (fail) throw { message: "read-only cache" }
+        return enabled ? state : { snapshot: null, disabled: true }
+      },
+    })
+    cleanup = plugin.setup(first.ctx as never)
+    await settle()
+    expect(first.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+    expect(first.settings.enabled).toBe(false)
+    expect(text(first.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+    expect(text(first.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("")
+    expect(first.command("cursor.usage.toggle").title).toBe("Show Grok Build usage")
+
+    // Next TUI start retries the handoff because settings still record enabled: false.
+    cleanup()
+    fail = false
+    const second = host({ hidden: true })
+    cleanup = plugin.setup(second.ctx as never)
+    await settle()
+    expect(second.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+    expect(second.settings.enabled).toBe(true)
+    expect(text(second.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+
+    // Explicitly toggling usage back on after a failed handoff also clears the older hide.
+    cleanup()
+    let calls = 0
+    const third = host({
+      hidden: true,
+      setEnabled: async (enabled) => {
+        if (++calls === 1) throw { message: "read-only cache" }
+        return enabled ? state : { snapshot: null, disabled: true }
+      },
+    })
+    cleanup = plugin.setup(third.ctx as never)
+    await settle()
+    expect(third.settings.enabled).toBe(false)
+    third.command("cursor.usage.toggle").run()
+    await settle()
+    expect(third.calls).toEqual([{}, { enabled: false, ifUnset: true }, { enabled: true }])
+    expect(third.settings.enabled).toBe(true)
+    expect(text(third.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+  })
+
+  it("keeps an older version's hidden setting until the server saved it, asking once per start", async () => {
+    let refuse: (() => void) | undefined
+    const h = host({
+      hidden: true,
+      setEnabled: () => new Promise((_resolve, reject) => { refuse = () => reject({ message: "read-only cache" }) }),
+    })
+    const stillHidden = () => {
+      expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+      expect(h.settings.enabled).toBe(false)
+      expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toBe("")
+      expect(text(h.slots.get("prompt.footer.status")!({ sessionID: "s" }))).toBe("")
+      expect(h.command("cursor.usage.toggle").title).toBe("Show Grok Build usage")
+    }
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    stillHidden()
+    refuse!()
+    await settle()
+    stillHidden()
+    // One request per start, whatever the server reports next.
+    h.changed(state)
+    await settle()
+    stillHidden()
+  })
+
+  it("takes a switch another client turned off for the older setting's hand-over", async () => {
+    const h = host({ hidden: true, setEnabled: () => Promise.reject({ message: "read-only cache" }) })
+    cleanup = plugin.setup(h.ctx as never)
+    await settle()
+    h.changed({ snapshot: null, disabled: true })
+    await settle()
+    expect(h.settings.enabled).toBe(true)
+    h.changed(state)
+    expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+    expect(text(h.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+  })
+
+  it("shows usage on request although neither the server nor the settings file can save it", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const failure = new Error("read-only state")
+      const h = host({
+        hidden: true,
+        setEnabled: () => Promise.reject({ message: "read-only cache" }),
+        save: () => Promise.reject(failure),
+      })
+      cleanup = plugin.setup(h.ctx as never)
+      await settle()
+      h.command("cursor.usage.toggle").run()
+      await settle()
+      expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }, { enabled: true }])
+      expect(h.command("cursor.usage.toggle").title).toBe("Hide Grok Build usage")
+      const sidebar = text(h.slots.get("sidebar.content")!({ sessionID: "s" }))
+      expect(sidebar).toContain("剩余 75.00%")
+      expect(sidebar).toContain("Last update failed")
+      expect(error).toHaveBeenCalledWith("Failed to persist Cursor usage display state", failure)
+      h.changed(state)
+      expect(h.calls).toHaveLength(3)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it("ignores the hand-over's answer once the user turned usage back on", async () => {
+    const answers: ((value: unknown) => void)[] = []
+    const failures: ((error: unknown) => void)[] = []
+    for (const late of ["answer", "failure"]) {
+      answers.length = failures.length = 0
+      const h = host({
+        hidden: true,
+        setEnabled: () => new Promise((resolve, reject) => { answers.push(resolve); failures.push(reject) }),
+      })
+      cleanup?.()
+      cleanup = plugin.setup(h.ctx as never)
+      await settle()
+      h.command("cursor.usage.toggle").run()
+      await settle()
+      expect(h.calls).toEqual([{}, { enabled: false, ifUnset: true }, { enabled: true }])
+      answers[1]!(state)
+      await settle()
+      if (late === "answer") answers[0]!({ snapshot: null, disabled: true })
+      else failures[0]!({ message: "read-only cache" })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const sidebar = text(h.slots.get("sidebar.content")!({ sessionID: "s" }))
+      expect(sidebar).toContain("剩余 75.00%")
+      expect(sidebar).not.toContain("Last update failed")
+      expect(h.settings.enabled).toBe(true)
+    }
+  })
+
+  it("preserves a server-saved show on restart when the TUI settings file could not be updated", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      let savedChoice: boolean | undefined
+      const serverToggle = async (enabled: boolean, ifUnset?: boolean) => {
+        if (!ifUnset || savedChoice === undefined) savedChoice = enabled
+        return savedChoice ? state : { snapshot: null, disabled: true }
+      }
+      const serverGet = async () => (savedChoice === false ? { snapshot: null, disabled: true } : state)
+
+      // Start 1: server saves the hand-over hide, settings write fails, then user turns usage back on.
+      const first = host({ hidden: true, get: serverGet, setEnabled: serverToggle, save: () => Promise.reject(new Error("read-only")) })
+      cleanup = plugin.setup(first.ctx as never)
+      await settle()
+      expect(savedChoice).toBe(false)
+      expect(first.settings.enabled).toBe(false)
+      first.command("cursor.usage.toggle").run()
+      await settle()
+      expect(savedChoice).toBe(true)
+      expect(text(first.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+
+      // Start 2: TUI still reads enabled: false from disk, sends ifUnset: true, and follows the server's saved show.
+      cleanup()
+      const second = host({ hidden: true, get: serverGet, setEnabled: serverToggle, save: () => Promise.reject(new Error("read-only")) })
+      cleanup = plugin.setup(second.ctx as never)
+      await settle()
+      expect(savedChoice).toBe(true)
+      expect(second.calls).toEqual([{}, { enabled: false, ifUnset: true }])
+      expect(text(second.slots.get("sidebar.content")!({ sessionID: "s" }))).toContain("剩余 75.00%")
+      expect(second.command("cursor.usage.toggle").title).toBe("Hide Grok Build usage")
+    } finally {
+      error.mockRestore()
+    }
   })
 })

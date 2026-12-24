@@ -40,6 +40,9 @@ const hostDataHome = path.join(runTmp, HOST_DATA_HOME)
 fs.mkdirSync(hostDataHome)
 process.env.XDG_DATA_HOME = hostDataHome
 delete process.env.OPENCODE_AUTH_CONTENT
+delete process.env.OPENCODE_CONFIG_DIR
+delete process.env.CURSOR_USAGE_UI
+delete process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
 
 /**
  * The client version sent to Cursor is fixed. Unset, it is the newest Cursor

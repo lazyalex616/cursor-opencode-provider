@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-24
+
+### Added
+
+- Set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` to keep Grok Build summaries on Grok Build sessions when another model is configured for compaction ([upstream #278](https://github.com/oakimov/cursor-opencode-provider/pull/278), requested by @clouddra).
+- `/cursor-usage` and `CURSOR_USAGE_UI=0` control the terminal and the [optional Desktop widget](docs/opencode-2.md#optional-desktop-widget). While hidden, the provider stops fetching usage. The package includes the widget as a separate folder so existing sidebars stay unchanged ([upstream #323](https://github.com/oakimov/cursor-opencode-provider/pull/323) by @adonm).
+
+### Fixed
+
+- OpenCode now shows which compaction step failed and identifies an Anthropic refusal during history import. The message excludes provider details and preserves the final retry decision.
+- Muse Ember 1.1 now uses the rates published for after its free promotion. Price refreshes also verify the paid Gemini Standard and Claude Fast tables ([upstream #320](https://github.com/oakimov/cursor-opencode-provider/pull/320) by @oakimov).
+- Keep a request waiting at compaction through retries, restarts and a lost tool step. A reminder added to a stopped request no longer sends it again after compaction ([upstream #328](https://github.com/oakimov/cursor-opencode-provider/pull/328) by @oakimov and [#319](https://github.com/oakimov/cursor-opencode-provider/pull/319) by @nkoynov).
+- A late cancellation after a tool result was delivered no longer blocks recovery from complete history. Calls withdrawn before completion still prevent replay ([upstream #327](https://github.com/oakimov/cursor-opencode-provider/pull/327) by @oakimov, reported by @nkoynov).
+- OpenCode receives the provider's final error and retry decision even after streaming starts. It recognizes oversized history as a context overflow and stops after a failed tool reply ([upstream #312](https://github.com/oakimov/cursor-opencode-provider/pull/312) by @adonm).
+- Resolve direct MCP tools with mixed configuration, custom config directories and a server named `opencode`. Explain when to use Code Mode before falling back to shell tools ([upstream #285](https://github.com/oakimov/cursor-opencode-provider/pull/285) by @lazyalex616).
+- A checkpoint resume that repeats a plain answer in different chunks now shows it once and keeps any new text that follows.
+- Direct video answers keep streamed text, the original delivery receipt and the turn's tool restrictions after reconnecting. Switching away from video retains completed tool results even if another checkpoint reference is missing.
+- Queued attachments recheck the published model, current settings, file identity and permissions before changing any message in the batch. A missing file now asks you to attach it again. Adapted from [upstream #324](https://github.com/oakimov/cursor-opencode-provider/pull/324) by @oakimov.
+
 ## [0.14.3] - 2026-12-23
 
 [Pull request #23](https://github.com/lazyalex616/cursor-opencode-provider/pull/23) by @lazyalex616

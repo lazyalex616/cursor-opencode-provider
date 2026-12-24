@@ -111,10 +111,10 @@ describe("provider / compatibility-layer architecture", () => {
     expect(found).toEqual([])
   })
 
-  test("OpenCode 2.0 plugin does not depend on the host SDK package", () => {
+  test("the server and TUI do not depend on the host SDK package", () => {
     const found = importViolations(
-      [...SOURCE_FILES, ...DIST_FILES],
-      /^@opencode\/plugin(?:\/|$)/,
+      [...SOURCE_FILES, ...DIST_FILES].filter(file => !/^(?:src\/gui|dist\/gui(?:-experimental)?)\//.test(relative(file).split(path.sep).join("/"))),
+      /^@opencode\/(?:plugin|ui)(?:\/|$)/,
     )
     expect(found).toEqual([])
     const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
@@ -131,16 +131,21 @@ describe("provider / compatibility-layer architecture", () => {
       ...pkg.optionalDependencies,
     }
     expect(deps["@opencode/plugin"]).toBeUndefined()
+    expect(deps["@opencode/ui"]).toBeUndefined()
     expect(pkg.scripts?.typecheck).toContain("tsconfig.test.json")
   })
 
-  test("usage ships through the TUI and RPC without a desktop entry or bundle", () => {
-    expect(filesUnder("src/gui", [""])).toEqual([])
-    expect(filesUnder("dist/gui", [""])).toEqual([])
+  test("the optional Desktop folder is not a package entry and only uses host modules", () => {
+    expect(JSON.parse(source(PACKAGE_FILES[0]!)).exports["./gui-experimental"]).toBeUndefined()
     expect(existsSync(path.join(ROOT, "dist/gui-experimental.cjs"))).toBe(false)
-    expect(violations([...SOURCE_FILES, ...DIST_FILES, PACKAGE_FILES[0]!],
-      /gui-experimental|build:gui|composer-pill|GUI_REGISTRY|data-component=["']cursor-usage["']/)).toEqual([])
     const external = (name: string) => staticImports(source(path.join(ROOT, name)), /^[^.]/, true)
+    expect(external("src/gui/index.ts").sort()).toEqual(["@opencode/plugin", "@opencode/ui"])
+    if (DIST_FILES.length) {
+      const bundle = source(path.join(ROOT, "dist/gui-experimental/init.js"))
+      const required = [...bundle.matchAll(/require\(["']([^"']+)["']\)/g)].map(m => m[1])
+      expect([...new Set(required)].sort()).toEqual(["@opencode/plugin", "@opencode/ui"])
+      expect(existsSync(path.join(ROOT, "dist/gui-experimental/plugin.toml"))).toBe(true)
+    }
     expect(external("src/tui/index.ts")).toEqual(["@opentui/solid", "solid-js"])
     expect(external("src/usage-feed.ts")).toEqual(["solid-js"])
     expect(external("src/usage-format.ts")).toEqual([])
