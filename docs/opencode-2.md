@@ -618,6 +618,12 @@ and Cursor is told they did not run. See [tool call order](reference.md#tool-cal
 
 ## Interrupted model requests
 
+If Cursor resumes a plain answer from a checkpoint and starts by repeating
+everything already shown, OpenCode displays only the new suffix. A partial
+match is kept. This check applies within one interrupted turn, before tools,
+steering or progress notes. It skips short answers (under 32 characters after
+trimming) and answers longer than 65,536 UTF-16 code units.
+
 OpenCode retries a transient failure after only text or reasoning when the
 turn has no new checkpoint. An unfinished tool display row also permits retry
 if no exec or started tool lifecycle arrived; it closes without execution.

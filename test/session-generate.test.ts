@@ -1178,6 +1178,32 @@ describe("OpenCode 2 session.generate (warming / /btw) non-mutating Runs", () =>
     })
   })
 
+  it("filters an in-turn replay but keeps the same answer on a fresh user turn", async () => {
+    const id = "ses_plain_text_resume"
+    const value = '["amber","cedar","hazel","indigo","juniper","maple","pine","spruce","teal","violet"]'
+    const cp = makeCheckpoint(100, 1000, "plain")
+    handler = (run, stream) => {
+      const cuts = run.index === 1 ? [26, 82] : [7, 60]
+      let offset = 0
+      for (const end of [...cuts, value.length]) {
+        stream.write(serverFrame({ interaction_update: { text_delta: { text: value.slice(offset, end) } } }))
+        offset = end
+      }
+      stream.write(serverFrame({ conversation_checkpoint_update: cp }))
+      if (run.index === 1) return void stream.end()
+      stream.end(serverFrame({ interaction_update: { turn_ended: { input_tokens: 110, output_tokens: 3 } } }))
+    }
+    const prompt = [userMsg("Sort these words")]
+    const first = await runModel(id, prompt)
+    expect(runs).toHaveLength(2)
+    expect(runs[1]?.checkpoint).toEqual(cp)
+    expect(first.text).toBe(value)
+    expect(first.parts.filter(p => p.type === "text-start")).toHaveLength(1)
+    const next = await runModel(id, [...prompt, assistantMsg(first.text), userMsg("Repeat that")])
+    expect(next.text).toBe(value)
+    expect(runs).toHaveLength(3)
+  })
+
   it("keeps text already received when a side answer resumes from a checkpoint", async () => {
     handler = (run, stream) => {
       if (run.index === 1) {

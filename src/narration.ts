@@ -3,6 +3,46 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 type DisplayPart = Extract<LanguageModelV3StreamPart, { type: `text-${string}` | `reasoning-${string}` }>
 type Span = { kind: "text"; id: string } | { kind: "reasoning"; id: string; pending: string }
 
+/** Scoped to one recovery loop. Cursor can restart an answer at character zero
+ * with different chunk boundaries. Only a complete match is safe to omit.
+ * Keep short replies (easy to repeat intentionally) and bound retained text. */
+export class ResumeText {
+  private sent: string | undefined = ""
+  private offset = -1
+
+  resume(): void {
+    this.offset = this.sent && this.sent.trim().length >= 32 ? 0 : -1
+  }
+
+  get comparing(): boolean { return this.offset >= 0 }
+  get pending(): boolean { return this.offset > 0 }
+
+  text(delta: string): string {
+    if (this.sent === undefined) return delta
+    if (this.comparing) {
+      const count = Math.min(delta.length, this.sent.length - this.offset)
+      if (!this.sent.startsWith(delta.slice(0, count), this.offset)) {
+        delta = this.sent.slice(0, this.offset) + delta
+      } else {
+        this.offset += count
+        if (this.offset < this.sent.length) return ""
+        delta = delta.slice(count)
+      }
+      this.offset = -1
+    }
+    this.sent = this.sent.length + delta.length <= 65_536 ? this.sent + delta : undefined
+    return delta
+  }
+
+  /** Flush an inconclusive comparison before a new kind of output. */
+  stop(): string {
+    const pending = this.pending ? this.sent!.slice(0, this.offset) : ""
+    this.sent = undefined
+    this.offset = -1
+    return pending
+  }
+}
+
 /**
  * Own all text and reasoning parts of one pump pass. The host clocks a span
  * from start to end, but its channel is immutable. Start the clock without

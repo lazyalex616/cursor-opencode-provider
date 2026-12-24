@@ -14,6 +14,7 @@
 - A late cancellation after a tool result was delivered no longer blocks recovery from complete history. Calls withdrawn before completion still prevent replay ([upstream #327](https://github.com/oakimov/cursor-opencode-provider/pull/327) by @oakimov, reported by @nkoynov).
 - OpenCode receives the provider's final error and retry decision even after streaming starts. It recognizes oversized history as a context overflow and stops after a failed tool reply ([upstream #312](https://github.com/oakimov/cursor-opencode-provider/pull/312) by @adonm).
 - Resolve direct MCP tools with mixed configuration, custom config directories and a server named `opencode`. Explain when to use Code Mode before falling back to shell tools ([upstream #285](https://github.com/oakimov/cursor-opencode-provider/pull/285) by @lazyalex616).
+- A checkpoint resume that repeats a plain answer in different chunks now shows it once and keeps any new text that follows.
 
 ## [0.14.3] - 2026-12-23
 

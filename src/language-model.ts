@@ -7,7 +7,7 @@ import { APICallError } from "@ai-sdk/provider"
 import protobuf from "protobufjs"
 import { newRetryBudget, turnRetryBudget, forgetRetryBudget, reserveRetry, resetRetryBudgetsForTests, type RetryBudget } from "./retry-budget.js"
 import { isOfflineFailure, retrySleep, startOfflineWait, waitOffline, type OfflineWait } from "./offline.js"
-import { RunDisplay } from "./narration.js"
+import { ResumeText, RunDisplay } from "./narration.js"
 import { rememberBounded } from "./values.js"
 import { admitExec, answerControl } from "./run-exec.js"
 import { dispatchInteraction } from "./run-interaction.js"
@@ -2612,6 +2612,8 @@ export async function pumpWithRecovery(input: {
   // Blobs a read-only `session.generate` turn wrote: they are never in the
   // shared store, so an in-turn resume carries them.
   let turnReadOnlyBlobs: Map<string, Uint8Array> | undefined
+  let resumeText = input.controller && session.allowTools && !session.readOnlyConversation
+    && !session.replaySafety?.statefulBarrier ? new ResumeText() : undefined
   let resumedAttempt = false
   let noProgressResumes = 0
   let openingFailure: CursorProviderError | undefined
@@ -2633,6 +2635,11 @@ export async function pumpWithRecovery(input: {
           }
         : { kind: "rebase", ...(input.canRebaseFromHistory?.(pumpedSession) ? { reason: "completed-tool-results" as const } : {}) }
     resumedAttempt = recovery.kind === "resume"
+    if (!resumedAttempt || pumpedSession.injections?.length || pumpedSession.replaySafety?.statefulBarrier) {
+      resumeText = undefined
+    } else {
+      resumeText?.resume()
+    }
     // A rebase opens another conversation; its checkpoints start over.
     if (!resumedAttempt) {
       turnCheckpoint = undefined
@@ -2768,6 +2775,7 @@ export async function pumpWithRecovery(input: {
           reasoningId: crypto.randomUUID(),
         },
         input.abortSignal,
+        resumeText,
       )
       try {
         await pumpPass()
@@ -6778,6 +6786,7 @@ export async function pump(
     reasoningId: string
   },
   abortSignal?: AbortSignal,
+  resumeText?: ResumeText,
 ): Promise<void> {
   sessionManager.registerSession(session)
   const cacheDiagnostics = session.cacheDiagnostics ??= {
@@ -7659,6 +7668,15 @@ export async function pump(
 
     const execVariant = esm ? detectExecVariantField(payload) : undefined
     const newExec = !!esm && !isExecRequestWithoutNewCall(execVariant)
+    // Never match across a steer, tool, plan or visible progress note. Hidden
+    // reasoning before a resumed answer is independent of the text stream.
+    if (resumeText && (replayFrame?.barrier || interactionQuery || newExec || session.injections?.length
+      || iu?.partial_tool_call || iu?.tool_call_delta || iu?.tool_requests_listed || iu?.turn_ended
+      || (iu?.thinking_completed as { narration?: boolean } | undefined)?.narration
+      || (iu?.thinking_delta && resumeText.pending))) {
+      display.text(resumeText.stop(), false)
+      resumeText = undefined
+    }
     const breakBefore = display.breakPending
     if (iu?.tool_call_started || iu?.tool_call_completed || iu?.step_completed || interactionQuery || newExec) {
       display.breakParagraph()
@@ -7722,7 +7740,16 @@ export async function pump(
       display.complete()
     }
     if (iu?.text_delta && !session.planReviewDeclined) {
-      display.text(((iu.text_delta as Record<string, unknown>).text as string) ?? "")
+      const raw = ((iu.text_delta as Record<string, unknown>).text as string) ?? ""
+      const comparing = resumeText?.comparing === true
+      if (comparing && raw) {
+        // Charge and classify the original delta once even if none reaches the
+        // host. Only the visible suffix belongs in the host's step history.
+        replaySafety.markBarrier("visible-text")
+        session.usageEstimate.outputTokens += estimateTokens(raw.length)
+        settlement.record({ type: "text-delta", id: ids.textId, delta: raw })
+      }
+      display.text(resumeText?.text(raw) ?? raw, !comparing)
     } else if (iu?.thinking_delta && !session.planReviewDeclined) {
       const { text } = iu.thinking_delta as { text?: string }
       if (typeof text === "string") display.thinking(text)
