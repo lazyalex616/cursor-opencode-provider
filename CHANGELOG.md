@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.5] - 2026-12-24
+
 ### Fixed
 
 - Gemini models are asked to say what they are doing between tool calls and to update the todo list as items finish, instead of working silently until the final answer. A running conversation picks this up after its next compaction.
