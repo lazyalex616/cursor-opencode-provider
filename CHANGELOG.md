@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Muse Ember 1.1 now uses the rates published for after its free promotion. Price refreshes also verify the paid Gemini Standard and Claude Fast tables ([upstream #320](https://github.com/oakimov/cursor-opencode-provider/pull/320) by @oakimov).
 - Keep a request waiting at compaction through retries, restarts and a lost tool step. A reminder added to a stopped request no longer sends it again after compaction ([upstream #328](https://github.com/oakimov/cursor-opencode-provider/pull/328) by @oakimov and [#319](https://github.com/oakimov/cursor-opencode-provider/pull/319) by @nkoynov).
 - A late cancellation after a tool result was delivered no longer blocks recovery from complete history. Calls withdrawn before completion still prevent replay ([upstream #327](https://github.com/oakimov/cursor-opencode-provider/pull/327) by @oakimov, reported by @nkoynov).
 - OpenCode receives the provider's final error and retry decision even after streaming starts. It recognizes oversized history as a context overflow and stops after a failed tool reply ([upstream #312](https://github.com/oakimov/cursor-opencode-provider/pull/312) by @adonm).

@@ -811,9 +811,9 @@ export const CURSOR_MODEL_COSTS = {
     "cache_read": 0.3
   },
   "muse-ember-1.1": {
-    "input": 0,
-    "output": 0,
-    "cache_read": 0
+    "input": 0.07,
+    "output": 0.35,
+    "cache_read": 0.002
   },
   "muse-spark-1.3": {
     "input": 1.25,

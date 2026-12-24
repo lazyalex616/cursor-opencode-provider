@@ -27,7 +27,10 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
   A markdown row wins when the page disagrees. A note can supply the billing
   threshold for that row, which can differ from the model's default context.
   Parse the visible text of pricing notes so inline markup preserves the threshold.
-  A note alone supplies no rate.
+  A promotional note can replace its own row only after its stated end time,
+  with the rates it explicitly lists for afterwards. Refuse ambiguous dates,
+  missing prices or notes without a matching model. Otherwise a price check
+  can reproduce the same expired free row and still pass (`currentRow`).
   Auto remains unpriced. The provider page exists
   because Cursor bills third-party models at API list price and sometimes
   publishes no number of its own for a variant. Copying the standard row into
