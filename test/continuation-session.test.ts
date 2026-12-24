@@ -564,9 +564,9 @@ describe("deliverContinuationResults", () => {
     expect(closes).toBe(1)
     expect(during).toBeGreaterThan(0)
     expect(live.resumeCheckpointAfterFrame).toBeLessThan(during)
-    expect(safety.isLateSearchAbort(id, during)).toBe(false)
-    expect(safety.isLateSearchAbort(id, recordFrameArrivalForTests({}))).toBe(true)
-    expect(safety.isLateSearchAbort(id, recordFrameArrivalForTests({}))).toBe(false)
+    expect(safety.isLateExecAbort(id, during)).toBe(false)
+    expect(safety.isLateExecAbort(id, recordFrameArrivalForTests({}))).toBe(true)
+    expect(safety.isLateExecAbort(id, recordFrameArrivalForTests({}))).toBe(false)
   })
 
   it("keeps parallel search receipts independent and expires them on stream replacement", async () => {
@@ -578,10 +578,10 @@ describe("deliverContinuationResults", () => {
       return { sessionId: live.sessionId, execId, toolName: "grep", toolCallId: `cursor_${live.sessionId}_${execId}`, output: "ok" }
     })
     expect(await deliverContinuationResults(live, results.reverse())).toBe(live)
-    expect(safety.isLateSearchAbort(7, recordFrameArrivalForTests({}))).toBe(true)
-    expect(safety.isLateSearchAbort(0, recordFrameArrivalForTests({}))).toBe(true)
+    expect(safety.isLateExecAbort(7, recordFrameArrivalForTests({}))).toBe(true)
+    expect(safety.isLateExecAbort(0, recordFrameArrivalForTests({}))).toBe(true)
     sessionManager.replaceStream(live, fakeSession("replacement").stream, "new-run")
-    expect(safety.isLateSearchAbort(8, recordFrameArrivalForTests({}))).toBe(false)
+    expect(safety.isLateExecAbort(8, recordFrameArrivalForTests({}))).toBe(false)
   })
 
   it.each(["failed", "misnamed", "interrupted", "broken drain", "wrong result"])("never admits a %s search as delivered", async mode => {
@@ -597,7 +597,7 @@ describe("deliverContinuationResults", () => {
       toolCallId: `cursor_${live.sessionId}_0`, toolName: mode === "misnamed" ? "shell" : "grep", output: "ok",
       error: mode === "failed" ? "failed" : undefined, interrupted: mode === "interrupted" }])
     expect(delivered).toBe(mode === "broken drain" ? undefined : live)
-    expect(safety.isLateSearchAbort(0, recordFrameArrivalForTests({}))).toBe(false)
+    expect(safety.isLateExecAbort(0, recordFrameArrivalForTests({}))).toBe(false)
   })
 
   it("writes pending exec results and keeps the live session", async () => {

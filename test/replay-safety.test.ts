@@ -56,20 +56,23 @@ describe("late search cancellation", () => {
 
   it("requires receipt order and the same Run, retaining the original history requirement", () => {
     const state: ReplaySafetyState = { execs: [
-      { sessionId: "first", id: 0, searchField: "grep_result", searchResultAfterFrame: 7 }, { sessionId: "next", id: 0 },
+      { sessionId: "first", id: 0, searchField: "grep_result", resultAfterFrame: 7 }, { sessionId: "next", id: 0 },
     ] }
     const safety = new AttemptReplaySafety("first", state)
-    expect(safety.isLateSearchAbort(0, 7)).toBe(false)
-    expect(safety.isLateSearchAbort(0, 6)).toBe(false)
-    expect(safety.isLateSearchAbort(0, undefined)).toBe(false)
-    expect(safety.isLateSearchAbort(1, 8)).toBe(false)
-    expect(new AttemptReplaySafety("next", state).isLateSearchAbort(0, 8)).toBe(false)
-    expect(safety.isLateSearchAbort(0, 8)).toBe(true)
-    expect(safety.isLateSearchAbort(0, 9)).toBe(false)
+    expect(safety.isLateExecAbort(0, 7)).toBe(false)
+    expect(safety.isLateExecAbort(0, 6)).toBe(false)
+    expect(safety.isLateExecAbort(0, undefined)).toBe(false)
+    expect(safety.isLateExecAbort(1, 8)).toBe(false)
+    expect(new AttemptReplaySafety("next", state).isLateExecAbort(0, 8)).toBe(false)
+    expect(safety.isLateExecAbort(0, 8)).toBe(true)
+    expect(safety.isLateExecAbort(0, 9)).toBe(false)
     expect(historyCoverage(state, new Set(["next:0"])).complete).toBe(false)
   })
 
   it("rejects repeated ids, mixed requests and unknown search fields", () => {
+    // Exec #2, McpArgs #11, tool_name #5. Check the wire, not the advertised alias.
+    expect(strictSearchField(Uint8Array.of(18, 8, 90, 6, 42, 4, 103, 108, 111, 98), 0)).toBe("mcp_result")
+    expect(strictSearchField(Uint8Array.of(18, 8, 90, 6, 42, 4, 114, 101, 97, 100), 0)).toBeUndefined()
     for (const bytes of [[18, 4, 8, 0, 42, 0], [18, 2, 42, 0]]) {
       expect(strictSearchField(Uint8Array.from(bytes), 0)).toBe("grep_result")
       expect(strictSearchField(Uint8Array.from(bytes), 7)).toBeUndefined()
@@ -78,10 +81,10 @@ describe("late search cancellation", () => {
       [18, 2, 42, 0, 26, 0], [18, 4, 42, 0, 42, 0], [18, 2, 18, 0]]) {
       expect(strictSearchField(Uint8Array.from(bytes), 0)).toBeUndefined()
     }
-    const state: ReplaySafetyState = { execs: [{ sessionId: "run", id: 7, searchField: "grep_result", searchResultAfterFrame: 1 }] }
+    const state: ReplaySafetyState = { execs: [{ sessionId: "run", id: 7, searchField: "grep_result", resultAfterFrame: 1 }] }
     const safety = new AttemptReplaySafety("run", state)
     safety.recordExec(7)
-    expect(safety.isLateSearchAbort(7, 2)).toBe(false)
+    expect(safety.isLateExecAbort(7, 2)).toBe(false)
   })
 })
 
@@ -785,5 +788,54 @@ describe("Cursor CLI 2026.09.28 frame shapes", () => {
     expect(analyzeReplayFrame(Uint8Array.from(update(26, text)), { interactionUpdate: {} }).barrier).toBe("unknown-or-malformed-frame")
     expect(analyzeReplayFrame(Uint8Array.from([...update(1, text), ...ttft, ...ttft]), { interactionUpdate: { text_delta: { text: "hm" } } }).barrier)
       .toBe("unknown-or-malformed-frame")
+  })
+})
+
+describe("exec server control aborts", () => {
+  // Independent wire bytes from live captures (#286): AgentServerMessage #5 ->
+  // ExecServerControlMessage.abort #1 -> ExecServerAbort.id #1 (uint32, omitted for 0).
+  const abortZeroOmitted = Uint8Array.of(0x2a, 0x02, 0x0a, 0x00)
+  const abortZeroExplicit = Uint8Array.of(0x2a, 0x04, 0x0a, 0x02, 0x08, 0x00)
+  const abortThree = Uint8Array.of(0x2a, 0x04, 0x0a, 0x02, 0x08, 0x03)
+  const abortMaxUint32 = Uint8Array.of(0x2a, 0x08, 0x0a, 0x06, 0x08, 0xff, 0xff, 0xff, 0xff, 0x0f)
+
+  it("treats exact exec abort frames as control frames with no replay barrier", () => {
+    expect(describeFrameLayout(abortZeroOmitted)).toBe("5:2{1:2}")
+    expect(describeFrameLayout(abortZeroExplicit)).toBe("5:2{1:2{1:0}}")
+    expect(describeFrameLayout(abortThree)).toBe("5:2{1:2{1:0}}")
+
+    for (const [frame, expectedId] of [
+      [abortZeroOmitted, 0],
+      [abortZeroExplicit, 0],
+      [abortThree, 3],
+      [abortMaxUint32, 0xffff_ffff],
+    ] as const) {
+      const decoded = decodeMessage<{ exec_server_control_message: Record<string, unknown> }>("AgentServerMessage", frame)
+      expect(decoded.exec_server_control_message).toEqual({ abort: { id: expectedId } })
+      expect(analyzeReplayFrame(frame, { execControl: decoded.exec_server_control_message })).toEqual({ barrier: undefined })
+    }
+    expect(analyzeReplayFrame(abortZeroOmitted, { execControl: { abort: {} } })).toEqual({ barrier: undefined })
+  })
+
+  it.each([
+    ["empty control message", Uint8Array.of(0x2a, 0x00), {}],
+    ["unknown control member", Uint8Array.of(0x2a, 0x02, 0x12, 0x00), {}],
+    ["extra field beside abort", Uint8Array.of(0x2a, 0x04, 0x0a, 0x00, 0x10, 0x01), { abort: { id: 0 } }],
+    ["repeated abort", Uint8Array.of(0x2a, 0x04, 0x0a, 0x00, 0x0a, 0x00), { abort: { id: 0 } }],
+    ["non-length-delimited abort", Uint8Array.of(0x2a, 0x02, 0x08, 0x01), {}],
+    ["extra field inside abort", Uint8Array.of(0x2a, 0x06, 0x0a, 0x04, 0x08, 0x02, 0x10, 0x00), { abort: { id: 2 } }],
+    ["repeated id inside abort", Uint8Array.of(0x2a, 0x06, 0x0a, 0x04, 0x08, 0x01, 0x08, 0x02), { abort: { id: 2 } }],
+    ["non-varint id inside abort", Uint8Array.of(0x2a, 0x04, 0x0a, 0x02, 0x0a, 0x00), { abort: { id: 0 } }],
+    ["id overflowing uint32", Uint8Array.of(0x2a, 0x08, 0x0a, 0x06, 0x08, 0x80, 0x80, 0x80, 0x80, 0x10), { abort: { id: 0 } }],
+    ["second top-level oneof member", Uint8Array.from([...abortZeroOmitted, ...updateFrame(13, [])]), { abort: { id: 0 } }],
+    ["unknown top-level field beside abort", Uint8Array.from([...abortZeroOmitted, 0xa2, 0x06, 0x00]), { abort: { id: 0 } }],
+    ["decoded control missing abort", abortZeroOmitted, {}],
+    ["decoded abort id mismatch", abortThree, { abort: { id: 1 } }],
+  ] as const)("keeps %s as unknown-or-malformed-frame", (_name, frame, execControl) => {
+    expect(analyzeReplayFrame(frame, { execControl }).barrier).toBe("unknown-or-malformed-frame")
+  })
+
+  it("keeps a field-5 frame without decoded execControl as unknown-or-malformed-frame", () => {
+    expect(analyzeReplayFrame(abortZeroOmitted, {}).barrier).toBe("unknown-or-malformed-frame")
   })
 })

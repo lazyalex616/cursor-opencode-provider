@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test"
 import { seedText } from "./seed-text.js"
+import { hostReader } from "./host-reader.js"
 import fs from "node:fs"
 import http2 from "node:http2"
 import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
@@ -93,7 +94,7 @@ async function failedTurn(root: string, sessionKey: string, prompt: LanguageMode
       tools: [{ type: "function", name: "read", description: "Read a file", inputSchema: { type: "object", properties: {} } }],
       headers: { "x-opencode-session-id": sessionKey },
     } as LanguageModelV3CallOptions)
-    const reader = stream.getReader()
+    const reader = hostReader(stream)
     for (;;) {
       const { done } = await reader.read()
       if (done) return

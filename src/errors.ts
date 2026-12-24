@@ -373,6 +373,12 @@ export function sanitizeHostTerminalMessage(message: string): string {
     }
     if (!changed) break
   }
+  // The host also scans the serialized body. An escape such as a carriage
+  // return followed by "ate limit" must not become a retry trigger.
+  const encoded = JSON.stringify(text)
+  if (HOST_RETRY_MESSAGE_PATTERNS.some(pattern => encoded.search(pattern) !== -1)) {
+    text = text.replace(/[\u0000-\u001f\ud800-\udfff](?=\w)/gu, "$&" + WORD_JOINER)
+  }
   return text
 }
 

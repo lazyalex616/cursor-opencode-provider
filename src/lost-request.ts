@@ -13,8 +13,10 @@ export type LostRequest = {
   text: string
   /** That attempt's own live text, before anything was prepended. */
   latest: string
-  /** No Run has sent it: the host compacted first, and the next Run sends it. */
+  /** Compacted before delivery. Keep it until the first changed checkpoint. */
   unsent?: true
+  /** That checkpoint holds it, but a tool-step rebuild still needs the text. */
+  activeTurn?: true
 }
 
 const MAX_RECORDS = 1_024
@@ -52,6 +54,34 @@ export function unsentRequest(
 
 const records = () => processShared("lost-request.v2", () => new Map<string, LostRequest>())
 
+function startsWithRequest(text: string, request: string): boolean {
+  return text === request || text.startsWith(`${request}\n\n`) || text.startsWith(`${request}\n<system-reminder>`)
+}
+
+export function lastSummaryIndex(prompt: LanguageModelV3CallOptions["prompt"]): number {
+  for (let i = prompt.length - 1; i >= 0; i--) if (isHostSummary(prompt[i]!)) return i
+  return -1
+}
+
+/** Only a standalone copy counts. The summary may quote this request in recent context. */
+export function missingCompactionTurnRequest(sessionKey: string | undefined, prompt: LanguageModelV3CallOptions["prompt"]) {
+  const record = sessionKey && records().get(sessionKey)
+  if (!record || !(record.unsent || record.activeTurn)) return
+  let index = lastSummaryIndex(prompt) + 1
+  if (!index) {
+    let end = prompt.length
+    while (end && hostTailNote(prompt[end - 1]!)) end--
+    while (end && (prompt[end - 1]!.role === "assistant" || prompt[end - 1]!.role === "tool")) end--
+    index = end
+    while (index && prompt[index - 1]!.role === "user") index--
+  }
+  for (const message of prompt.slice(index)) {
+    if (message.role === "assistant" || message.role === "tool") break
+    if (message.role === "user" && !hostTailNote(message) && startsWithRequest(extractUserText(message), record.text)) return
+  }
+  return { index, text: record.text }
+}
+
 export function checkpointKey(bytes: Uint8Array | undefined): string {
   if (!bytes?.length) return "none"
   return createHash("sha256").update(bytes).digest("hex")
@@ -59,7 +89,8 @@ export function checkpointKey(bytes: Uint8Array | undefined): string {
 
 /**
  * Prepend a user message whose Run never received a newer checkpoint.
- * A history rebuild already contains it, so that path drops the record.
+ * A history rebuild contains ordinary lost requests. A request held back by
+ * compaction can be missing there, so it follows the replacement conversation.
  * A retry is the previous attempt's live text again: it sends what that
  * attempt sent. A host that sends the same note before every attempt must not
  * pile it up. Any other text is a new request and is appended, even when it
@@ -75,8 +106,14 @@ export function carryLostRequest(input: {
   const map = records()
   const record = map.get(input.sessionKey)
   if (!record) return input.text
+  if (record.activeTurn) {
+    map.delete(input.sessionKey)
+    return input.text
+  }
   const key = checkpointKey(input.checkpoint)
-  if (
+  if (record.unsent && input.rebuildFromHistory) {
+    rebindCompactionTurnRequest(input.sessionKey, input.conversationId, input.checkpoint)
+  } else if (
     input.rebuildFromHistory
     || record.conversationId !== input.conversationId
     || record.checkpointKey !== key
@@ -85,11 +122,8 @@ export function carryLostRequest(input: {
     return input.text
   }
   if (input.text === record.latest) return record.text
-  // The host already resends the lost text ahead of this one (OpenCode 1.x
-  // merges user messages left without a reply into one live turn).
-  if (input.text === record.text || input.text.startsWith(`${record.text}\n\n`)
-    || input.text.startsWith(`${record.text}\n<system-reminder>`)) return input.text
-  map.delete(input.sessionKey)
+  if (startsWithRequest(input.text, record.text)) return input.text
+  if (!record.unsent) map.delete(input.sessionKey)
   // "." stands for a turn without text of its own, such as a summary copy left out.
   if (input.text === ".") return record.text
   return `${record.text}\n\n${input.text}`
@@ -119,13 +153,32 @@ function setRecord(sessionKey: string, record: LostRequest): void {
   rememberBounded(records(), sessionKey, record, MAX_RECORDS)
 }
 
-/** A checkpoint other than the one this turn was sent on means Cursor kept the turn. */
+/** Track a compaction-held request through tool steps even after its first checkpoint. */
 export function noteCheckpoint(sessionKey: string | undefined, bytes: Uint8Array): void {
   if (!sessionKey) return
   const map = records()
   const record = map.get(sessionKey)
   if (!record) return
-  if (checkpointKey(bytes) !== record.checkpointKey) map.delete(sessionKey)
+  if (checkpointKey(bytes) === record.checkpointKey) return
+  if (record.unsent || record.activeTurn) {
+    setRecord(sessionKey, { conversationId: record.conversationId, checkpointKey: checkpointKey(bytes),
+      text: record.text, latest: record.text, activeTurn: true })
+  } else map.delete(sessionKey)
+}
+
+export function hasCompactionTurnRequest(sessionKey: string): boolean {
+  const record = records().get(sessionKey)
+  return !!(record?.unsent || record?.activeTurn)
+}
+
+export function rebindCompactionTurnRequest(sessionKey: string, conversationId: string, checkpoint?: Uint8Array): void {
+  const record = records().get(sessionKey)
+  if (!record || !(record.unsent || record.activeTurn)) return
+  setRecord(sessionKey, { ...record, conversationId, checkpointKey: checkpointKey(checkpoint) })
+}
+
+export function clearActiveTurnRequest(sessionKey: string | undefined): void {
+  if (sessionKey && records().get(sessionKey)?.activeTurn) records().delete(sessionKey)
 }
 
 export function peekLostRequest(sessionKey: string): Readonly<LostRequest> | undefined {
@@ -166,7 +219,7 @@ export function restoreLostRequest(sessionKey: string, raw: string | undefined):
     checkpointKey: parsed.checkpointKey,
     text: parsed.text,
     latest: parsed.latest ?? parsed.text,
-    ...(parsed.unsent === true ? { unsent: true } : {}),
+    ...(parsed.unsent === true ? { unsent: true } : parsed.activeTurn === true ? { activeTurn: true } : {}),
   })
 }
 

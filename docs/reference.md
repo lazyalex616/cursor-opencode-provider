@@ -270,6 +270,8 @@ host once per process. Native media is off for a bare factory unless
 | `CURSOR_AGENT_TRANSCRIPTS_FOLDER` | Existing directory advertised as past-chat transcripts; frozen per conversation |
 | `CURSOR_OPENCODE2_DEV_ENTRY` | Absolute built entry (`aisdk:file://…`) used instead of the plugin's own `dist/index.js`; set before `opencode service start` |
 | `CURSOR_OPENCODE2_TODOS` | `1` / `true` registers in-memory `todowrite` / `todoread` |
+| `CURSOR_OPENCODE2_NATIVE_COMPACTION` | `1` / `true` keeps [Grok Build compaction](opencode-2.md#compaction-with-another-provider) on Grok Build sessions when the global summary model belongs to another provider. Off by default. |
+| `CURSOR_USAGE_UI` | `0` / `false` hides [usage](opencode-2.md#usage-limits) in the TUI and optional Desktop widget. Defaults to on. `/cursor-usage` saves a choice for the current value of the variable. |
 | `XDG_CACHE_HOME` / `XDG_DATA_HOME` | Native OpenCode cache and auth roots when no bridge or `cacheDir` is set |
 
 ## Development

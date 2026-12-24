@@ -135,6 +135,10 @@ can read the session's context without running tools or replacing its checkpoint
 
 The plugin manages your model list automatically. It checks for updates on startup, reload and login changes, then on activity after ten minutes. The [reference](docs/reference.md) covers model variants, retries, image saves, environment variables and the programmatic API. See the [OpenCode 2 guide](docs/opencode-2.md) for host details.
 
+`/cursor-usage` shows or hides the usage display. Set `CURSOR_USAGE_UI=0` to start hidden. The [Desktop composer widget](docs/opencode-2.md#optional-desktop-widget) is optional and loads only when you add its folder. If you already use a separate quota sidebar, leave the widget off to avoid seeing the same allowance twice.
+
+If `agents.compaction.model` points to another provider, set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` to [use native summaries for Grok Build sessions](docs/opencode-2.md#compaction-with-another-provider).
+
 <img src="assets/grokbuild/demo.png" width="720" alt="OpenCode 2 with a Grok Build model selected: a short chat, the context panel and the Grok Build usage card in the sidebar (redrawn from a real session)">
 
 ## Known limitations

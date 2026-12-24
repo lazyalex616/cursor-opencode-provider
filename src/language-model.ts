@@ -11,7 +11,7 @@ import { RunDisplay } from "./narration.js"
 import { rememberBounded } from "./values.js"
 import { admitExec, answerControl } from "./run-exec.js"
 import { dispatchInteraction } from "./run-interaction.js"
-import { confirmSearchDelivery, historyRecovery } from "./run-recovery.js"
+import { confirmExecDelivery, historyRecovery } from "./run-recovery.js"
 import { abortsPendingExec, cancelsInFlight, HOST_INTERRUPT_GRACE_MS, isOwedCursorExec, stopRun, waitUntilNotPumping, withdrawExec } from "./run-cancellation.js"
 export { HOST_INTERRUPT_GRACE_MS }
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamResult, LanguageModelV3GenerateResult, LanguageModelV3StreamPart, LanguageModelV3Usage, LanguageModelV3FinishReason } from "@ai-sdk/provider"
@@ -239,10 +239,15 @@ import {
 import {
   carryLostRequest,
   checkpointKey,
+  clearActiveTurnRequest,
   dropLostRequest,
+  hasCompactionTurnRequest,
   hasLostRequest,
+  lastSummaryIndex,
+  missingCompactionTurnRequest,
   noteCheckpoint,
   peekLostRequest,
+  rebindCompactionTurnRequest,
   rememberLostRequest,
   unsentRequest,
 } from "./lost-request.js"
@@ -1286,6 +1291,7 @@ export function createCursorLanguageModel(
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        if (value.type === "error") throw value.error
         parts.push(value)
       }
       return foldStreamParts(parts)
@@ -1580,7 +1586,7 @@ async function runSummarizeAction(input: {
     }
     if (input.unsentRequest) {
       rememberLostRequest({ sessionKey, conversationId, checkpoint: getCheckpoint(conversationId), text: input.unsentRequest, unsent: true })
-    }
+    } else clearActiveTurnRequest(sessionKey)
     // Summarized images are no longer in Cursor's context; the host's tail resends its own.
     forgetHeldHistoryImages(sessionKey)
     const identity = promptIdentityBySession.get(sessionKey)
@@ -1779,7 +1785,7 @@ async function summarizeForHostCompactionBody(
     const carried = !historyReplaced
       && lost?.conversationId === liveId && lost.checkpointKey === checkpointKey(checkpoint)
     waiting = carried && lost.unsent ? lost.text : undefined
-    const lostRequest = carried && !lost.unsent
+    const lostRequest = carried && !lost.unsent && !lost.activeTurn
     if (lostRequest) {
       lostRequestMessages = compactionRequestMessages(input.history, lost.text, input.recordStep)
       if (!lostRequestMessages) {
@@ -1862,6 +1868,8 @@ async function summarizeForHostCompactionBody(
         lostRequestMessages,
         priorSteers: historyReplaced || input.recordStep ? [] : priorSteers,
         hostMessageCount: input.history.length,
+        missingTurnRequest: !historyReplaced && previous?.lost?.activeTurn
+          ? missingCompactionTurnRequest(sessionKey, input.history) : undefined,
       },
       requestedAt,
     }).catch((error: unknown) => {
@@ -2531,7 +2539,13 @@ async function doStreamImpl(
             sessionManager.close(activeSession)
           }
           try {
-            controller.error(hostFacingError(e))
+            // OpenCode classifies mid-stream provider errors from an SDK error
+            // part. A rejected stream loses the status and retry verdict.
+            if (e instanceof CursorLocalCancellationError || callOptions.abortSignal?.aborted) controller.error(e)
+            else {
+              controller.enqueue({ type: "error", error: hostFacingError(e) })
+              controller.close()
+            }
           } catch {
             /* controller already errored/closed */
           }
@@ -2657,7 +2671,7 @@ export async function pumpWithRecovery(input: {
       for (const [key, data] of turnReadOnlyBlobs ?? []) next.blobs.set(key, data)
       next.replaySafety = {
         ...pumpedSession.replaySafety,
-        execs: pumpedSession.replaySafety?.execs?.map(({ searchResultAfterFrame: _, ...exec }) => exec),
+        execs: pumpedSession.replaySafety?.execs?.map(({ resultAfterFrame: _, ...exec }) => exec),
         announcedCalls: pumpedSession.replaySafety?.announcedCalls?.slice(),
         catalogCalls: pumpedSession.replaySafety?.catalogCalls && { ...pumpedSession.replaySafety.catalogCalls },
         waitCalls: pumpedSession.replaySafety?.waitCalls
@@ -3193,7 +3207,7 @@ async function replaceSavedConversation(
     const prior = getTurnProvenance(sessionKey)
     const withdrawn = prior?.withdrawn?.length || prior?.withdrawalOverflow
     if (!withdrawn && !serializeEarlySteers(sessionKey) && undeliveredHostNotes(sessionKey).length === 0
-      && !encodeShellCompletions(sessionKey)) {
+      && !encodeShellCompletions(sessionKey) && !hasCompactionTurnRequest(sessionKey)) {
       await clearPersistedConversationState(cacheDir, sessionKey, bound.previousId)
       return
     }
@@ -3269,6 +3283,7 @@ async function startSession(
       lostRequestMessages?: readonly number[]
       priorSteers: readonly EarlySteer[]
       hostMessageCount: number
+      missingTurnRequest?: ReturnType<typeof missingCompactionTurnRequest>
     }
   },
 ): Promise<CursorSession> {
@@ -3400,10 +3415,29 @@ async function startSession(
       transferFrozenRequestContext(historyImport.previousId, bound.conversationId, true)
     }
   }
+  const ordinary = !isCompaction && !ephemeralRun && !sessionGenerate
+  const rawLiveTurn = ordinary && !resuming ? liveUserTurn(prompt) : undefined
+  const hasLiveUser = rawLiveTurn && prompt.slice(rawLiveTurn.start).some(m => m.role === "user" && !hostTailNote(m))
+  const waiting = sessionKey && ordinary && !resuming && peekLostRequest(sessionKey)?.unsent
+  const summaryIndex = waiting ? lastSummaryIndex(prompt) : -1
+  const summaryAnswered = summaryIndex >= 0 && (!rawLiveTurn || summaryIndex < rawLiveTurn.start)
+  const useWaiting = waiting && hasLiveUser && !summaryAnswered && !resetState.reset && !foreignHistory
+  const continueInterruptedTurn = recovery?.kind === "rebase" && !isCompaction && !sessionGenerate
+    && !checkpointUnusable && !unfinishedPriorRun && !useWaiting
   if (sessionKey && !ephemeralRun && !isCompaction) {
     if (bound.reset) acknowledgeHostHistoryRewrite(cacheDir, sessionKey)
     // The host's new history replaces the conversation these steers waited in, also when this Run then fails to open.
     if (resetState.reset) clearUnansweredEarlySteers(sessionKey)
+    if (ordinary) {
+      if (resetState.reset || foreignHistory) dropLostRequest(sessionKey)
+      else {
+        if (!continueInterruptedTurn && !resuming) {
+          clearActiveTurnRequest(sessionKey)
+          if (waiting && summaryAnswered) dropLostRequest(sessionKey)
+        }
+        if (bound.reset) rebindCompactionTurnRequest(sessionKey, bound.conversationId)
+      }
+    }
     trackTurnProvenance(sessionKey, bound.conversationId)
   }
   let conversationState = resuming
@@ -3467,7 +3501,7 @@ async function startSession(
 
   const lastUser = [...prompt].reverse().find((message) => message.role === "user")
   const computesLiveTurn = !isCompaction && !ephemeralRun && !resuming
-    && (!recovery || checkpointUnusable || unfinishedPriorRun)
+    && (!recovery || checkpointUnusable || unfinishedPriorRun || useWaiting)
   // A turn on a checkpoint this provider summarized for the host: the host's
   // copy of that summary is a user message here, and Cursor holds it.
   const answeredSummary = (computesLiveTurn || warmGenerate) && sessionKey && !recovery && conversationState?.length
@@ -3481,9 +3515,10 @@ async function startSession(
     return omittedSummary
   }
   const liveTurn = computesLiveTurn ? liveUserTurn(prompt, { omit: omitSummary }) : undefined
-  // An import retry seeds the same transcript and keeps the acknowledgment as its action.
-  const continueInterruptedTurn = recovery?.kind === "rebase" && !isCompaction && !sessionGenerate
-    && !checkpointUnusable && !unfinishedPriorRun
+  // A failed first Run can lose its checkpoint. Seed the summary once, then
+  // send the waiting request and any follow-up as the live turn.
+  const seedSummary = useWaiting && !conversationState && summaryIndex >= 0
+  const liveTurnSeedStart = seedSummary ? summaryIndex + 1 : liveTurn?.start
   let userText = continueInterruptedTurn
     ? "Continue the interrupted turn from the conversation history above. Do not repeat completed work."
     : (liveTurn?.text || (warmGenerate && unansweredUserText(prompt, sessionKey, omitSummary))
@@ -3491,8 +3526,11 @@ async function startSession(
   if (omittedSummary) {
     trace(`compaction: left the host's summary copy out of the resumed turn sessionKey=${sessionKey}`)
   }
-  if (sessionKey && liveTurn && recovery?.kind !== "rebase"
-    && prompt.slice(liveTurn.start).some((message) => message.role === "user" && !hostTailNote(message))) {
+  if (sessionKey && useWaiting) {
+    const text = seedSummary ? liveUserTurn(prompt.slice(summaryIndex + 1))?.text || "." : userText
+    userText = carryLostRequest({ sessionKey, conversationId, checkpoint: conversationState,
+      text, rebuildFromHistory: !conversationState })
+  } else if (sessionKey && liveTurn && recovery?.kind !== "rebase" && hasLiveUser) {
     // A Run without a checkpoint seeds the host history, which already holds
     // the earlier request; only a checkpoint can be missing it.
     const rebuildFromHistory = !conversationState?.length
@@ -3513,7 +3551,7 @@ async function startSession(
         latest: liveText,
       })
     }
-  } else if (sessionKey && !isCompaction && !sessionGenerate && recovery?.kind === "rebase") {
+  } else if (sessionKey && ordinary && recovery?.kind === "rebase" && !hasCompactionTurnRequest(sessionKey)) {
     dropLostRequest(sessionKey)
   }
   // The turn held nothing but the summary copy. This text is the provider's
@@ -3545,8 +3583,9 @@ async function startSession(
     sessionKey,
     // Generate appends exactly one request. A file-only request has no seed
     // text to pop, so split by position before converting the earlier messages.
-    liveTurnStart: sessionGenerate && prompt.at(-1)?.role === "user" ? prompt.length - 1 : liveTurn?.start,
+    liveTurnStart: sessionGenerate && prompt.at(-1)?.role === "user" ? prompt.length - 1 : liveTurnSeedStart,
     preserveTrailingUser: continueInterruptedTurn,
+    missingTurnRequest: continueInterruptedTurn ? missingCompactionTurnRequest(sessionKey, prompt) : historyImport?.missingTurnRequest,
     // First contact has no provenance against which to detect a foreign turn.
     // An isolated `session.generate` Run has no checkpoint, so it needs every
     // completed tool result to answer about what earlier tools returned.
@@ -3565,7 +3604,7 @@ async function startSession(
     resuming,
     seedHistory: history,
     ...(continueInterruptedTurn ? { seededStepNotes: liveTail(prompt).notes } : {}),
-    liveTurnStart: liveTurn?.start,
+    liveTurnStart: liveTurnSeedStart,
   })
   const editGuidance = isCompaction || lifecycle || sessionGenerate || resuming
     ? undefined
@@ -4764,7 +4803,7 @@ export async function drainSessionUntilTurnEnded(
         acknowledgeHostResults(session, analyzeReplayFrame(payload, { interactionUpdate: iu }, envelopeFields(payload)).toolLifecycle, frame)
       }
       const requiredChannel = responseRequiredChannel(payload)
-      if (execControl) {
+      if (execControl && soleExecAbortId(payload) !== undefined) {
         applyExecControl(session, execControl, "drain")
         continue
       }
@@ -4789,6 +4828,7 @@ export async function drainSessionUntilTurnEnded(
         keepUndeliveredHostNotes(session)
         settleEarlySteers(session.openCodeSessionId, session.sessionId)
         confirmRunImagesAtTurnEnd(session)
+        if (!session.readOnlyConversation) clearActiveTurnRequest(session.openCodeSessionId)
         await persistTerminalCheckpoint(session)
         // Record TurnEnded cache counters on diagnostics for the abandoned Run
         // even though no OpenCode stream consumer will see this finish.
@@ -5455,7 +5495,7 @@ async function deliverContinuationResultsNow(
       if (outcome.kind === "duplicate") continue
       return undefined
     }
-    if (outcome.framesWritten > 0) confirmSearchDelivery(session, pending, r, lastFrameArrival())
+    if (outcome.framesWritten > 0) confirmExecDelivery(session, pending, r, lastFrameArrival())
     if (session.readChildTask && pending.toolName === "subagent" && !pending.bridged
       && outcome.framesWritten > 0 && !r.error && !r.refusal && !r.interrupted) {
       const child = pending.resultMetadata?.hostChildID
@@ -6787,9 +6827,10 @@ export async function pump(
     || !!session.planReviewDeclined
     || isHostAgentHandoffPending(session.openCodeSessionId, session.sessionId)
   const replaySafety = new AttemptReplaySafety(session.sessionId, session.replaySafety ??= {})
-  const failRunProtocol = (message: string, code: string): never => {
+  const failRunProtocol = (message: string, code: string, cause?: unknown): never => {
     replaySafety.markBarrier("unknown-or-malformed-frame")
-    const error = new CursorProtocolError(message, { code, ...(code === "CURSOR_FRAME_SIZE_LIMIT" ? { retryable: false } : {}) })
+    const error = new CursorProtocolError(message, { code, cause,
+      ...(code === "CURSOR_FRAME_SIZE_LIMIT" || code === RUN_REPLY_FAILED ? { retryable: false } : {}) })
     sessionManager.close(session, "remote-error", error)
     throw error
   }
@@ -6817,9 +6858,7 @@ export async function pump(
         `Failed to ${operation}: ${(error as Error).message}`,
       )
       trace(`exec: reply FAILED ${wrapped.message}`)
-      safeError(wrapped)
-      sessionManager.close(session)
-      return false
+      return failReply(wrapped)
     }
   }
   // OpenCode cancels the ReadableStream between turns (see the cancel handler
@@ -6847,18 +6886,9 @@ export async function pump(
     }
   }
   const settlement = stepSettlement(session, part => safeEnqueue(part, false), scheduleHeldRunSave)
-  const safeError = (err: Error): void => {
-    // A history import has no host stream to report an error through. Let its
-    // caller reject rather than adopt a checkpoint from an unfinished Run.
-    if (!controller) throw new CursorProtocolError(err.message, { code: RUN_REPLY_FAILED, cause: err })
-    if (streamClosed) return
-    closeOpenSpans()
-    try {
-      controller.error(err)
-    } catch (e) {
-      trace(`pump: controller.error failed (suppressing) err=${(e as Error).message}`)
-    }
-    streamClosed = true
+  const failReply = (err: Error): never => {
+    if (controller && !streamClosed) closeOpenSpans()
+    return failRunProtocol(err.message, RUN_REPLY_FAILED, err)
   }
 
   /** Reply on Cursor's correlated exec channel without exposing a host tool call. */
@@ -7064,9 +7094,7 @@ export async function pump(
         `Failed to recover Cursor edit read: ${(e as Error).message}`,
       )
       trace(`exec: edit read recovery FAILED ${error.message}`)
-      safeError(error)
-      sessionManager.close(session)
-      return true
+      return failReply(error)
     }
   }
 
@@ -7164,9 +7192,7 @@ export async function pump(
       rethrowTransportWriteFailure(e)
       const error = new Error(`Failed to answer Cursor's read of an unsaved attachment copy: ${(e as Error).message}`)
       trace(`exec: unsaved copy read reply FAILED ${error.message}`)
-      safeError(error)
-      sessionManager.close(session)
-      return true
+      return failReply(error)
     }
   }
 
@@ -7208,9 +7234,7 @@ export async function pump(
         `Failed to reject Cursor read of a missing path: ${(e as Error).message}`,
       )
       trace(`exec: missing read rejection FAILED ${error.message}`)
-      safeError(error)
-      sessionManager.close(session)
-      return true
+      return failReply(error)
     }
   }
 
@@ -7522,6 +7546,7 @@ export async function pump(
         // Preserve its final checkpoint without inventing aggregate billing.
         reportQuietPlanOutcome()
         if (session.openCodeSessionId) finishEmittedStep(session.openCodeSessionId, session.conversationId)
+        if (!session.readOnlyConversation) clearActiveTurnRequest(session.openCodeSessionId)
         await persistTerminalCheckpoint(session)
         trace(session.planReviewDeclined
           ? "create_plan: Run cancellation acknowledged after execution was declined"
@@ -7578,13 +7603,13 @@ export async function pump(
     }
     // A held exec dispatched again was already accounted for when it arrived.
     const redispatched = redispatchedFrames.delete(frame)
-    // Cursor can withdraw a search after receiving its result (#286). Only
+    // Cursor can abort an exec after receiving its result (#286). Only
     // that exact, already-settled notification is a no-op. The original exec
     // remains a replay barrier and still needs its result in host history.
     const abortId = execControl ? soleExecAbortId(payload) : undefined
     if (abortId !== undefined && !session.pending.has(abortId)
-      && replaySafety.isLateSearchAbort(abortId, frameArrival(frame))) {
-      trace(`recovery: late search abort after delivery execId=${abortId} sessionId=${session.sessionId}`)
+      && replaySafety.isLateExecAbort(abortId, frameArrival(frame))) {
+      trace(`recovery: late exec abort after delivery execId=${abortId} sessionId=${session.sessionId}`)
       continue
     }
     const replayFrame = redispatched ? undefined : analyzeReplayFrame(payload, {
@@ -7741,6 +7766,7 @@ export async function pump(
       const reportedPlanOutcome = reportQuietPlanOutcome()
       if (session.openCodeSessionId) finishEmittedStep(session.openCodeSessionId, session.conversationId)
       confirmRunImagesAtTurnEnd(session)
+      if (!session.readOnlyConversation) clearActiveTurnRequest(session.openCodeSessionId)
       await persistTerminalCheckpoint(session)
       const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
       const nextRun = await reopenAfterTurn(session, {
@@ -8292,7 +8318,7 @@ export async function pump(
                 // Both sends are optional for an attachment copy once Cursor has
                 // ended the response. Let the reader consume its queued finish
                 // or report the interruption if Cursor sent no finish.
-                if (!inputCopy || !runEndedBeforeReply(session, error)) throw error
+                if (error instanceof CursorProtocolError || !inputCopy || !runEndedBeforeReply(session, error)) throw error
               } finally {
                 if (inputCopy && wroteToRun) invalidateResumeCheckpoint(session, beforeReply, true)
               }
@@ -8581,7 +8607,12 @@ export async function pump(
         if (closeIfParallelStepComplete()) return
       }
     } else if (execControl) {
-      applyExecControl(session, execControl, "pump")
+      if (!malformed && abortId !== undefined) {
+        // The wire shape alone cannot prove this was a completed call. A
+        // withdrawal before its result, or for another Run, stays a barrier.
+        if (!session.pending.has(abortId)) replaySafety.markBarrier("unknown-or-malformed-frame")
+        applyExecControl(session, execControl, "pump")
+      }
     } else if (kv) {
       // KV blob channel: ack set_blob / answer get_blob, then keep pumping.
       // Not replying hangs the turn — see protocol/kv.ts.
@@ -9051,9 +9082,11 @@ export function assertMeasuredContextFits(input: {
   if (tokens <= budget) return
   trace(`seed over measured context: model=${input.cursorModelId} estimatedTokens=${tokens} budget=${budget} ` +
     "→ requesting host compaction")
+  const message = `prompt is too long: rebuilding this session on ${input.cursorModelId} needs ~${tokens} tokens, ` +
+    `over the ${budget} its route reliably keeps`
   throw new APICallError({
-    message: `prompt is too long: rebuilding this session on ${input.cursorModelId} needs ~${tokens} tokens, ` +
-      `over the ${budget} its route reliably keeps`,
+    message,
+    responseBody: JSON.stringify({ error: { message } }),
     url: "cursor://agent.v1.AgentService/Run",
     requestBodyValues: {},
     statusCode: 413,

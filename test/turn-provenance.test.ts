@@ -386,6 +386,13 @@ describe("detectForeignHistory", () => {
   )
 })
 
+it("ignores only standalone reminder parts in the live request digest", () => {
+  const request = (...texts: string[]) => stepRequest([{ role: "user", content: texts.map(text => ({ type: "text", text })) }])
+  const example = "<system-reminder>Plan</system-reminder>"
+  expect(request("Inspect", example)).toEqual(request("Inspect"))
+  expect(request(`Inspect ${example}`)).not.toEqual(request("Inspect"))
+})
+
 describe("a foreign answer with the same words as Cursor's last one", () => {
   beforeEach(resetTurnProvenanceForTests)
 

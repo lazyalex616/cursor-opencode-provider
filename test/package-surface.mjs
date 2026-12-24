@@ -28,9 +28,10 @@ for (const removed of ["./plugin", "./plugin/v2"]) {
   assert.throws(() => import.meta.resolve(`${manifest.name}/${removed.slice(2)}`), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
 }
 assert.throws(() => import.meta.resolve(`${manifest.name}/gui-experimental`), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
-for (const obsolete of ["dist/gui", "dist/gui-experimental.cjs"]) {
-  assert.equal(existsSync(path.join(root, obsolete)), false, `Unexpected desktop output: ${obsolete}`)
-}
+assert.equal(existsSync(path.join(root, "dist/gui-experimental.cjs")), false)
+const gui = path.join(root, "dist/gui-experimental")
+assert.deepEqual(readFileSync(path.join(gui, "plugin.toml"), "utf8").match(/^entry = .+$/m)?.[0], 'entry = "init.js"')
+assert.ok(readFileSync(path.join(gui, "init.js")).length)
 const targets = Object.entries(manifest.exports).flatMap(([subpath, target]) =>
   (typeof target === "string" ? [target] : Object.values(target)).map(file => ({ subpath, file })))
 assert.equal(targets.length, 20)
@@ -44,6 +45,7 @@ const rpc = await import("opencode-grokbuild-provider/rpc")
 assert.equal(rpc.default, rpc.cursorUsageRpc)
 assert.equal(rpc.cursorUsageRpc.id, "cursor.usage")
 assert.ok(rpc.cursorUsageRpc.methods.get)
+assert.ok(rpc.cursorUsageRpc.methods.setEnabled)
 assert.ok(rpc.cursorUsageRpc.events.changed)
 
 const { PACKAGE_NAME, sharedStateKey } = await import("../dist/package-identity.js")

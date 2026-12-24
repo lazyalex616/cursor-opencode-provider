@@ -93,6 +93,10 @@ describe("lost requests", () => {
       expect(carry(held)).toBe(held)
     }
     expect(carry(".")).toBe("waiting")
+    expect(carry("Next")).toBe("waiting\n\nNext")
+    noteCheckpoint("ses", Uint8Array.of(2))
+    expect(peekLostRequest("ses")?.activeTurn).toBe(true)
+    expect(carry("Fresh turn")).toBe("Fresh turn")
     expect(hasLostRequest("ses")).toBe(false)
   })
 

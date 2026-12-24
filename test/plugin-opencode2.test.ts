@@ -64,6 +64,7 @@ import type {
   ProviderEditor,
   ProviderInfo,
   PermissionAssertInput,
+  SessionModelResolve,
 } from "../src/opencode2/types.js"
 import type { ModelInfo } from "../src/models.js"
 import { withTempHostCache } from "./host-cache.js"
@@ -2637,6 +2638,82 @@ describe("opencode2 setup", () => {
       await second()
       sessionActivity.clear()
     }
+  })
+
+  describe("native compaction preference", () => {
+    const setup = async (value?: string, bus?: ReturnType<typeof fakeEventBus>) => {
+      const previous = process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
+      try {
+        if (value === undefined) delete process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
+        else process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION = value
+        const { ctx, hooks } = fakeContext()
+        if (bus) ctx.event.subscribe = bus.subscribe
+        await setupPlugin(ctx)
+        const resolve = hooks.get("session.experimental.model.resolve")!
+        return async (sessionID: string, model: SessionModelResolve["model"],
+          kind: SessionModelResolve["kind"] = "compaction", agent = "compaction") => {
+          const event = { sessionID, model, kind, agent }
+          await resolve(event)
+          return event.model
+        }
+      } finally {
+        if (previous === undefined) delete process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION
+        else process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION = previous
+      }
+    }
+
+    const primary = { providerID: "cursor", id: "composer-long", variant: "High" }
+    const foreign = { providerID: "other", id: "summary", variant: "cheap" }
+
+    test.each([undefined, "0", "false", "yes"])("keeps the configured agent by default (%p)", async value => {
+      const resolve = await setup(value)
+      await resolve("a", primary, "primary", "build")
+      expect(await resolve("a", foreign)).toBe(foreign)
+    })
+
+    test("keeps the next turn's selection when the previous turn's end event arrives late", async () => {
+      const bus = fakeEventBus()
+      const resolve = await setup("1", bus)
+      for (const type of ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]) {
+        await resolve("a", primary, "primary", "build")
+        await bus.publish({ type, data: { sessionID: "a" } })
+        expect(await resolve("a", foreign)).toEqual(primary)
+      }
+    })
+
+    test("forgets the selection of a deleted session", async () => {
+      const bus = fakeEventBus()
+      const resolve = await setup("1", bus)
+      await resolve("a", primary, "primary", "build")
+      await resolve("b", primary, "primary", "build")
+      await bus.publish({ type: "session.deleted", data: { sessionID: "a" } })
+      expect(await resolve("a", foreign)).toBe(foreign)
+      expect(await resolve("b", foreign)).toEqual(primary)
+    })
+
+    test.each(["1", "TRUE"])("uses the current primary only for that session's foreign compaction (%s)", async value => {
+      const resolve = await setup(value)
+      const other = { providerID: "other", id: "main" }
+      const configured = { providerID: "cursor", id: "summary" }
+      expect(await resolve("unknown", foreign)).toBe(foreign)
+      expect(await resolve("a", primary, "primary", "plan")).toBe(primary)
+      await resolve("b", other, "primary", "build")
+      expect(await resolve("a", foreign, "title", "title")).toBe(foreign)
+      expect(await resolve("a", foreign, "generate")).toBe(foreign)
+      // A manual /compact can be the first event after activation.
+      expect(await resolve("manual", primary, "compaction", "plan")).toBe(primary)
+      expect(await resolve("manual", foreign)).toEqual(primary)
+      expect(await resolve("manual", other, "compaction", "build")).toBe(other)
+      expect(await resolve("manual", foreign)).toBe(foreign)
+      expect(await resolve("a", configured)).toBe(configured)
+      expect(await resolve("b", foreign)).toBe(foreign)
+      expect(await resolve("a", foreign)).toEqual(primary)
+      expect(foreign).toEqual({ providerID: "other", id: "summary", variant: "cheap" })
+      await resolve("a", other, "primary", "plan")
+      expect(await resolve("a", foreign)).toBe(foreign)
+      await resolve("a", configured, "primary", "plan")
+      expect(await resolve("a", foreign)).toEqual(configured)
+    })
   })
 
   test("the session hook records the compaction agent", async () => {

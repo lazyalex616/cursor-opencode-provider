@@ -122,6 +122,13 @@ conversation id, and the next turn resumes Cursor's checkpoint.
 
 ## Compaction with another provider
 
+To keep native summaries for Grok Build sessions while `agents.compaction.model`
+points to another provider, set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` in
+the server environment before startup. The plugin follows the session's
+selected Grok Build model and variant for automatic and manual compaction.
+Other providers' sessions keep the configured summary model. The option is
+off by default. An explicit Grok Build summary model still takes precedence.
+
 You can use another provider's model for the host's compaction summary. After
 OpenCode commits that summary, the next normal Cursor request starts from the
 compacted host history, keeping the recent messages and completed tool results.
@@ -331,9 +338,9 @@ The member's allowance appears as Total and a shared pool as Team. The summary's
 
 The TUI sidebar, its collapsed title and the prompt footer read the same Cursor plan allowance from `cursor.usage`. The default label `剩余 56.88%` means 56.88% remaining. A reported total takes precedence; otherwise the smallest remaining lane wins. The unrounded percentage sets the color: danger below 10%, warning from 10% to below 25%, normal otherwise. Tiny positive values show `<0.01%`. Only explicit unlimited usage without plan lanes shows `∞`. A failed refresh marks the last reading stale. An expired period shows no old percentage.
 
-*Toggle Cursor usage details* adds cards for Cursor, Third Party and Total (Weekly or Team where applicable), pace, reset, daily share and the seven-day cost grid. Missing amounts show `—`; an incomplete event list omits the grid. The sidebar remembers expansion and detail settings.
+*Toggle Grok Build usage details* adds cards for Cursor, Third Party and Total (Weekly or Team where applicable), pace, reset, daily share and the seven-day cost grid. Missing amounts show `—`; an incomplete event list omits the grid. The sidebar remembers expansion and detail settings.
 
-Numbers use the runtime locale, as OpenCode's own counts do. `/cursor-usage` (also in the command palette as *Hide/Show Cursor usage*) turns the display off and on; it is on by default, and the choice is shared live by every running TUI. *Refresh Cursor usage* refetches unless the data is under 30 s old. While the display is off, the TUI makes no calls.
+`/cursor-usage` (also *Hide/Show Grok Build usage* in the terminal palette) switches the display across terminals and the optional Desktop widget. The initial setting is on. Set `CURSOR_USAGE_UI=0` or `false` in the server environment to start hidden. The command saves a choice under `<host cache>/cursor-usage/` until the variable changes. The terminal carries an older hidden preference over once. *Refresh Grok Build usage* refetches unless the data is under 30 s old. Hidden clients can still check the switch; the server skips account and usage lookups and answers `{ snapshot: null, disabled: true }`.
 
 **One fetch for every session.** Sessions, Locations and OpenCode processes share one snapshot per Cursor account under `<host cache>/cursor-usage/` (keyed by the SHA-256 hash of the account subject). The first read after upgrading fetches fresh data because older filenames can collide on case-insensitive filesystems. One process fetches at a time under a lease; every other process picks up the new file. As in Cursor IDE, data is fresh for 30 s, refreshed after 5 min while the TUI watches, and retried 30 min after a failure. A turn on a Cursor model triggers a refresh only while an RPC client has read usage recently.
 
@@ -344,11 +351,27 @@ Numbers use the runtime locale, as OpenCode's own counts do. `/cursor-usage` (al
 import { cursorUsageRpc } from "./dist/opencode2/usage-rpc.js"
 
 const usage = client.rpc(cursorUsageRpc)
-const state = await usage.get({})            // { snapshot, error?, retryAt? }
+const state = await usage.get({})            // { snapshot, disabled?, error?, retryAt? }
+await usage.setEnabled({ enabled: true })    // explicit change for all usage clients
 usage.events.on("changed", (event) => event.data)
 ```
 
 For the `./tui` entry in a local wrapper, see [Config isolation](#config-isolation).
+
+### Optional Desktop widget
+
+The npm package and `bun run build` include a [Psychoscript plugin directory](https://opencode.ai/docs/build/plugins/gui/) in `dist/gui-experimental`. The main plugin has no GUI export, so installing it alone leaves the Desktop layout unchanged. To opt in, keep the provider enabled and add the absolute path of that directory as a separate entry in `plugins` in `opencode.jsonc`. For example, with a local npm installation:
+
+```jsonc
+{
+  "plugins": [
+    "opencode-grokbuild-provider",
+    "/absolute/path/to/node_modules/opencode-grokbuild-provider/dist/gui-experimental"
+  ]
+}
+```
+
+Point to the directory containing both `plugin.toml` and `init.js`. A TypeScript-only build lacks this optional bundle. Desktop uses the `server-rpc` capability to show the current server's allowance beside the composer in a Grok Build session. Select the indicator to open the cards and spending details. Remove just the directory entry to disable the widget while keeping terminal usage enabled. If an independent sidebar also shows Grok Build usage, enabling both displays the allowance twice. The shared switch controls only this provider's displays.
 
 ## Workspace directory
 
@@ -800,9 +823,9 @@ Then `/connect` → **Grok Build** if credentials are missing. Filter the picker
 | `opencode2 plugin list` shows `-` for the ID and version, or the log says `Plugin entrypoint not found` or `Package checks only support registry and Git package specs` | The `plugins` entry is a package spec or subpath. Replace it with the local plugin directory ([Install](#install)), then restart the service. |
 | No Cursor models in the picker | `/connect` → **Cursor**. Use a dedicated `OPENCODE_CONFIG_DIR`. Check the built directory or wrapper ([Install](#install)). Filter by provider **Cursor** (`time.released` is `0`). Remove leftover `providers.cursor` (see [Safe transition](#safe-transition)). |
 | Daemon publishes an unverified entry | `opencode2 api provider.list` shows `"package": "aisdk:file:///…/opencode-grokbuild-provider-unverified-entry.js"` for `cursor`, so a model the `sdk` hook does not create fails to load. Rebuild (`bun run build`) so `dist/index.js` exists, keep the build's `package.json` (name `opencode-grokbuild-provider`, root entry `dist/index.js`), and restart the daemon. To name the entry yourself, set `CURSOR_OPENCODE2_DEV_ENTRY` before start; see [From a local clone](#from-a-local-clone). |
-| No *Cursor Usage* sidebar section or footer | **No `/cursor-usage` command in the palette:** the TUI half did not load. A local wrapper needs `tui.js`, or a `"./tui"` export when its `package.json` has `exports` ([Config isolation](#config-isolation)); restart OpenCode after adding it. **The command is there:** check that it reads *Hide Cursor usage*; *Show Cursor usage* means the display is off. The footer shows only in a session on a Cursor model, and so does the section until a first snapshot exists. **Still nothing:** the TUI waits for the server plugin's `cursor.usage` RPC, retrying up to every 30 s, so the server half (`index.js`) must load too. With `CURSOR_PROVIDER_DEBUG=1`, a host that refuses the RPC logs `opencode2 usage: rpc registration failed`. `Usage unavailable: …` in the section is the fetch's error; every process retries it 30 min later. |
+| No *Grok Build Usage* sidebar section or footer | **No `/cursor-usage` in the palette:** check that a local wrapper includes `tui.js` or a `"./tui"` export ([Config isolation](#config-isolation)). **Show Grok Build usage** means the display is off. The footer appears only on Grok Build sessions, as does the section until a first snapshot exists. The TUI waits for the server plugin's `cursor.usage` RPC, retrying up to every 30 s. With `CURSOR_PROVIDER_DEBUG=1`, a host that refuses the RPC logs `opencode2 usage: rpc registration failed`. A fetch error appears as `Usage unavailable: …`; automatic retries wait 30 min. |
 | Usage cards but no cost grid | The grid needs every usage event of the last 7 days. A page that fails, a count that changes while paging, or a malformed event drops the grid until the next refresh; the cards stay. |
-| The model cannot find an MCP tool and searches files for it instead | The server set `"codemode": true`, so its tools stay inside `execute`. Remove that field to put them on the direct catalog; see [MCP tools](#mcp-tools). |
+| The model cannot find an MCP tool and searches files for it instead | OpenCode puts tools inside `execute` by default. Set `"codemode": false` on that server for direct calls; see [MCP tools](#mcp-tools). |
 | A prompt immediately after startup does not see MCP tools | Expected. OpenCode connects MCP servers asynchronously and does not block startup on a slow server. The next turn in the same session includes tools that have connected. Do not treat this as a catalog bug or delay startup to wait for MCP. |
 | Picker / auth broke after an upgrade | You are likely still on the next-era `ctx.catalog` build or the dump-era plugin. Follow [Safe transition](#safe-transition) and restart. |
 | `opencode.json` ballooned to thousands of lines | That was the dump-era `providers.cursor.models` map. Remove `providers.cursor` as above. The current plugin will not recreate it. |

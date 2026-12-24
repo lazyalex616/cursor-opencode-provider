@@ -90,6 +90,10 @@ export function opencodeGlobalConfigDirs(): string[] {
   return pathBridge()?.globalConfigDirs() ?? [opencodeGlobalConfigDir()]
 }
 
+export function opencodeConfigDirOverride(): string | undefined {
+  return pathBridge() ? undefined : process.env.OPENCODE_CONFIG_DIR || undefined
+}
+
 export function opencodeConfigFileNames(): string[] {
   return pathBridge()?.configFileNames?.length
     ? [...pathBridge()!.configFileNames!]

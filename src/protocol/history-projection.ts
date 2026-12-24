@@ -10,6 +10,7 @@ export type HistoryOptions = {
   preserveTrailingUser?: boolean
   toolResults?: "omit" | "all" | "trailing"
   liveTurnStart?: number
+  missingTurnRequest?: { index: number; text: string }
   seeds?: Map<number, SeedHistoryMessage>
 }
 
@@ -55,6 +56,10 @@ export function projectHistory(prompt: Prompt, options: HistoryOptions, readers:
     ?? (prompt.at(-1)?.role === "user" ? prompt.length - 1 : prompt.length)
   const seen = new Set<string>()
   for (let index = 0; index < end; index++) {
+    if (options.missingTurnRequest?.index === index) {
+      out.push({ role: "user", content: options.missingTurnRequest.text })
+      seen.clear()
+    }
     const message = prompt[index]!
     const add = (role: SeedHistoryMessage["role"], content: string, merge = true) => {
       const last = out.at(-1)
@@ -104,5 +109,6 @@ export function projectHistory(prompt: Prompt, options: HistoryOptions, readers:
     }
     flush()
   }
+  if (options.missingTurnRequest?.index === end) out.push({ role: "user", content: options.missingTurnRequest.text })
   return out
 }

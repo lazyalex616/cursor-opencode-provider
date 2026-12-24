@@ -37,6 +37,13 @@ export interface UsageMetric {
   readonly emphasis: boolean
 }
 
+/** Number formatters; a host without `Intl` (OpenCode Desktop's Psychoscript VM) passes its own. */
+export interface UsageNumberFormat {
+  readonly money: (value: number) => string
+  readonly compact: (value: number) => string
+  readonly percent: (value: number) => string
+}
+
 export interface UsageView {
   readonly cards: readonly UsageCard[]
   /** CodexBar's cost grid, two cells to a row: metered, today, the window's cost, tokens and requests. */
@@ -53,9 +60,22 @@ export interface UsageView {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
-/** CodexBar's compact counts: `615M` tokens, `1.2K` requests. */
-const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 })
+let intlFormat: UsageNumberFormat | undefined
+
+/** Created on first use: Desktop's bundle holds this module and must load without `Intl`. */
+function intlNumberFormat(): UsageNumberFormat {
+  if (!intlFormat) {
+    const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+    /** CodexBar's compact counts: `615M` tokens, `1.2K` requests. */
+    const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 })
+    intlFormat = {
+      money: (value) => money.format(value),
+      compact: (value) => compact.format(value),
+      percent: (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 }),
+    }
+  }
+  return intlFormat
+}
 
 /** CodexBar's compact countdown: `5d 2h`, `3h 20m`, `45m`. */
 export function formatCountdown(ms: number): string {
@@ -89,10 +109,6 @@ export function dailyShare(leftPercent: number, resetsAt: number | undefined, no
   return leftPercent / Math.max(1, days + (resetsAt > resetDay ? 1 : 0))
 }
 
-function percentNumber(value: number): string {
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 })
-}
-
 function laneLabel(lane: UsageLane, snapshot: CursorUsageSnapshot): string {
   return lane.id === "total" && lane.label === "Total" && snapshot.period === "weekly" ? "Weekly" : lane.label
 }
@@ -122,14 +138,19 @@ function paceLine(snapshot: CursorUsageSnapshot, lane: UsageLane, now: number): 
 
 type LaneReading = { lane: UsageLane; leftPercent: number; line: UsageLine }
 
-function card(snapshot: CursorUsageSnapshot, { lane, leftPercent, line }: LaneReading, now: number): UsageCard {
+function card(
+  snapshot: CursorUsageSnapshot,
+  { lane, leftPercent, line }: LaneReading,
+  now: number,
+  format: UsageNumberFormat,
+): UsageCard {
   const details: UsageLine[] = []
   const pace = paceLine(snapshot, lane, now)
   if (pace) details.push(pace)
   // CodexBar shows the daily share on monthly windows only.
   const share = snapshot.period === "monthly" ? dailyShare(leftPercent, snapshot.resetsAt, now) : undefined
   if (share !== undefined && leftPercent > 0) {
-    details.push({ text: `≈ ${percentNumber(share)}% / day to last until reset`, tone: "muted" })
+    details.push({ text: `≈ ${format.percent(share)}% / day to last until reset`, tone: "muted" })
   }
   return {
     title: `${laneLabel(lane, snapshot)} ${line.text} left`,
@@ -172,21 +193,30 @@ export function usageStatusLine(state: UsageState, now = Date.now()): UsageLine 
 }
 
 /** CodexBar's Cursor cost KPIs; today's cost only while the snapshot is from today. */
-function spendMetrics(spend: UsageSpend | undefined, now: number): UsageMetric[] {
+function spendMetrics(
+  spend: UsageSpend | undefined,
+  now: number,
+  format: UsageNumberFormat,
+): UsageMetric[] {
   if (!spend) return []
-  const amount = (usd: number | undefined) => usd === undefined ? "—" : money.format(usd)
+  const amount = (usd: number | undefined) => usd === undefined ? "—" : format.money(usd)
   const window = `Last ${spend.days} days`
   return [
-    ...(spend.meteredUsd === undefined ? [] : [{ label: "Grok Build metered", value: money.format(spend.meteredUsd), emphasis: true }]),
+    ...(spend.meteredUsd === undefined ? [] : [{ label: "Grok Build metered", value: format.money(spend.meteredUsd), emphasis: true }]),
     { label: "Today", value: amount(spend.today.day === localDay(now) ? spend.today.costUsd : undefined), emphasis: true },
     { label: `${window} Cost`, value: amount(spend.costUsd), emphasis: true },
-    { label: `${window} tokens`, value: compact.format(spend.tokens), emphasis: false },
-    { label: "Requests", value: compact.format(spend.requests), emphasis: false },
+    { label: `${window} tokens`, value: format.compact(spend.tokens), emphasis: false },
+    { label: "Requests", value: format.compact(spend.requests), emphasis: false },
   ]
 }
 
 /** The sidebar section's content, without its title. */
-export function usageView(state: UsageState, now = Date.now(), mode: "remaining" | "details" = "remaining"): UsageView {
+export function usageView(
+  state: UsageState,
+  now = Date.now(),
+  mode: "remaining" | "details" = "remaining",
+  format: UsageNumberFormat = intlNumberFormat(),
+): UsageView {
   const snapshot = state.snapshot
   const { status, lanes, expired } = projectAllowance(state, now)
   const headline = status ? { status, summary: status.text, summaryTone: status.tone } : {}
@@ -200,10 +230,10 @@ export function usageView(state: UsageState, now = Date.now(), mode: "remaining"
   if (status && (mode === "remaining" || expired || !lanes.length)) lines.push(status)
   if (!status) lines.push({ text: "No plan usage reported", tone: "muted" })
   if (snapshot.extra) {
-    const limit = snapshot.extra.limitUsd === undefined ? "" : ` / ${money.format(snapshot.extra.limitUsd)}`
+    const limit = snapshot.extra.limitUsd === undefined ? "" : ` / ${format.money(snapshot.extra.limitUsd)}`
     const reached = snapshot.extra.limitUsd !== undefined && snapshot.extra.usedUsd >= snapshot.extra.limitUsd
     lines.push({
-      text: `Extra usage${snapshot.extra.pooled ? " (team)" : ""}: ${money.format(snapshot.extra.usedUsd)}${limit}`,
+      text: `Extra usage${snapshot.extra.pooled ? " (team)" : ""}: ${format.money(snapshot.extra.usedUsd)}${limit}`,
       tone: reached ? "danger" : "normal",
     })
   }
@@ -214,8 +244,8 @@ export function usageView(state: UsageState, now = Date.now(), mode: "remaining"
   // The split lanes first; the total closes the section.
   const detailed = mode === "details" && !expired
   return {
-    cards: detailed ? lanes.map(lane => card(snapshot, lane, now)) : [],
-    metrics: detailed ? spendMetrics(snapshot.spend, now) : [],
+    cards: detailed ? lanes.map(lane => card(snapshot, lane, now, format)) : [],
+    metrics: detailed ? spendMetrics(snapshot.spend, now, format) : [],
     lines,
     ...(detailed && snapshot.plan ? { plan: snapshot.plan.name } : {}),
     ...headline,

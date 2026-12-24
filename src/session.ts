@@ -1070,7 +1070,7 @@ export class SessionManager {
     session.stream = next
     // A follow-up can reuse the session object, never the previous wire's
     // exception for a post-delivery cancellation.
-    for (const exec of session.replaySafety?.execs ?? []) delete exec.searchResultAfterFrame
+    for (const exec of session.replaySafety?.execs ?? []) delete exec.resultAfterFrame
     // Preserve session totals but give the replacement Run its own estimates.
     session.billing.estimatedUsd = 0
     session.billing.estimatedOutputTokens = 0

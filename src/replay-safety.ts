@@ -98,7 +98,7 @@ export type ReplaySafetyState = {
     /** A strict wire request, independent of the tool name the host remaps it to. */
     searchField?: string
     /** Last arrival after the final write and any buffered drain completed. */
-    searchResultAfterFrame?: number
+    resultAfterFrame?: number
   }>
   /** Display calls Cursor announced; history holds one only through the host exec that claims it. */
   announcedCalls?: string[]
@@ -245,11 +245,11 @@ export class AttemptReplaySafety {
 
   /** An abort that arrived before delivery can sit in the queue until after it.
    * Processing time is not evidence that the server had already received a result. */
-  isLateSearchAbort(id: number, arrival: number | undefined): boolean {
+  isLateExecAbort(id: number, arrival: number | undefined): boolean {
     if (arrival === undefined || this.state.historyRebaseUnsafe) return false
     const exec = this.state.execs?.find(exec => exec.sessionId === this.sessionId && exec.id === id)
-    if (!exec?.searchField || exec.answer || exec.searchResultAfterFrame === undefined || arrival <= exec.searchResultAfterFrame) return false
-    delete exec.searchResultAfterFrame
+    if (!exec || exec.answer || exec.resultAfterFrame === undefined || arrival <= exec.resultAfterFrame) return false
+    delete exec.resultAfterFrame
     return true
   }
 
@@ -380,13 +380,30 @@ export function soleExecAbortId(payload: Uint8Array): number | undefined {
   return id <= 0xffff_ffffn ? Number(id) : undefined
 }
 
+function matchesExecAbort(payload: Uint8Array, control: Record<string, unknown>): boolean {
+  const id = soleExecAbortId(payload)
+  const abort = control.abort
+  if (id === undefined || !abort || typeof abort !== "object") return false
+  const decoded = (abort as { id?: unknown }).id
+  return id === (decoded === undefined ? 0 : decoded)
+}
+
 /** Never grant the late-abort exception from a host tool alias alone. */
 export function strictSearchField(payload: Uint8Array, id: number): string | undefined {
-  const fields = onlyFields(soleField(payload, 2), { 1: 0, 5: 2, 15: 2, 19: 2, 49: 2, 50: 2, 55: 0 })
+  const fields = onlyFields(soleField(payload, 2), { 1: 0, 5: 2, 11: 2, 15: 2, 19: 2, 49: 2, 50: 2, 55: 0 })
   if (!fields || (fields.find(f => f.fn === 1)?.varint ?? 0n) !== BigInt(id)) return
-  const calls = fields.filter(f => f.fn === 5 || f.fn === 49 || f.fn === 50)
+  const calls = fields.filter(f => f.fn === 5 || f.fn === 11 || f.fn === 49 || f.fn === 50)
   if (calls.length !== 1) return
   const call = calls[0]!
+  // Cursor also sends Glob as McpArgs (#11). Only args (#2) may repeat.
+  if (call.fn === 11) {
+    const args = call.bytes && readAllFieldsStrict(call.bytes)
+    if (!args?.every(field => field.fn >= 1 && field.fn <= 5 && field.wt === 2)
+      || ![1, 3, 4, 5].every(fn => optionalField(args, fn, 2))) return
+    const tool = args.find(field => field.fn === 5)?.bytes
+    if (tool && ["glob", "grep"].includes(Buffer.from(tool).toString())) return "mcp_result"
+    return
+  }
   const args = call.fn === 5 ? onlyFields(call.bytes, { 1: 2, 2: 2, 3: 2, 4: 2, 8: 0, 10: 0, 14: 2, 16: 0 })
     : call.fn === 49 ? onlyFields(call.bytes, { 1: 2, 2: 2, 3: 2, 4: 0, 5: 0, 6: 0, 7: 0 })
     : onlyFields(call.bytes, { 1: 2, 2: 2, 3: 0 })
@@ -648,7 +665,7 @@ export function analyzeReplayFrame(
     || !validInteractionUpdateWire(topLevel, decoded.interactionUpdate)
     || !validInteractionQueryWire(topLevel, decoded.interactionQuery)
     || !decodedMatchesWire(topLevel, decoded)
-    || !!decoded.execControl
+    || (!!decoded.execControl && !matchesExecAbort(payload, decoded.execControl))
 
   const started = decoded.interactionUpdate?.tool_call_started as Record<string, unknown> | undefined
   const completed = decoded.interactionUpdate?.tool_call_completed as Record<string, unknown> | undefined

@@ -4,6 +4,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test"
 import { seedText } from "./seed-text.js"
+import { hostReader } from "./host-reader.js"
 import fs from "node:fs"
 import http2 from "node:http2"
 import { closeLoopback, connectLoopback, listenLoopback, suspendProxy, waitForConnect } from "./run-loopback.js"
@@ -147,7 +148,7 @@ async function collect(model: Model, prompt: Prompt, sessionKey: string, tools =
     headers: { "x-opencode-session-id": sessionKey },
   } as LanguageModelV3CallOptions)
   const parts: LanguageModelV3StreamPart[] = []
-  const reader = stream.getReader()
+  const reader = hostReader(stream)
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break

@@ -96,6 +96,7 @@ import type {
   Plugin2,
   SessionCompaction,
   SessionContext,
+  SessionModelResolve,
 } from "./opencode2/types.js"
 
 /**
@@ -389,11 +390,25 @@ const plugin: Plugin2 = {
 
     // Keep the picker and saved labels unchanged. Resolve aliases against the
     // host's effective catalog so an explicit variant in config takes priority.
+    const nativeCompaction = /^(1|true)$/i.test(process.env.CURSOR_OPENCODE2_NATIVE_COMPACTION ?? "")
+    const cursorPrimaries = new Map<string, SessionModelResolve>()
     const hostModels = ctx.model
     if (hostModels) {
       try {
         await track(ctx.session.hook("experimental.model.resolve", async (event) => {
           const ref = event.model
+          // The runner resolves the session selection before the compaction
+          // agent, including the first manual /compact after activation.
+          if (nativeCompaction) {
+            const summary = event.kind === "compaction" && event.agent === "compaction"
+            if (event.kind === "primary" || (event.kind === "compaction" && !summary)) {
+              if (ref.providerID === CURSOR_PROVIDER_ID) cursorPrimaries.set(event.sessionID, event)
+              else cursorPrimaries.delete(event.sessionID)
+            } else if (summary && ref.providerID !== CURSOR_PROVIDER_ID) {
+              const primary = cursorPrimaries.get(event.sessionID)
+              if (primary) event.model = { ...primary.model }
+            }
+          }
           if (ref.providerID !== CURSOR_PROVIDER_ID || !ref.variant || !/^[a-z][a-z0-9.-]*$/.test(ref.variant)) return
           const listed = await hostModels.list().catch((error: unknown) => {
             trace(`opencode2 variants: model lookup failed: ${String(error)}`)
@@ -403,7 +418,7 @@ const plugin: Plugin2 = {
           if (!model) return
           const variant = shortVariantAliases(model.variants, model.limit.context).get(ref.variant)
           if (variant) event.model = { ...ref, variant }
-        }, { providerID: CURSOR_PROVIDER_ID }))
+        }, nativeCompaction ? undefined : { providerID: CURSOR_PROVIDER_ID }))
       } catch (error) {
         // Earlier hosts can still select the display IDs.
         trace(`opencode2 variants: model resolve hook unavailable: ${String(error)}`)
@@ -980,10 +995,11 @@ const plugin: Plugin2 = {
     const onHostEvent = (event: unknown) => {
       toolLifecycle(event)
       const type = (event as { type?: unknown } | null)?.type
-      if (usage && typeof type === "string" && EXECUTION_ENDED.has(type)) {
-        const sessionID = eventPayload(event)?.sessionID
-        if (typeof sessionID === "string") usage.executionEnded(sessionID)
-      }
+      if (typeof type !== "string") return
+      const sessionID = eventPayload(event)?.sessionID
+      if (typeof sessionID !== "string") return
+      if (type === "session.deleted") cursorPrimaries.delete(sessionID)
+      else if (EXECUTION_ENDED.has(type)) usage?.executionEnded(sessionID)
     }
 
     // Own the observer before iteration: an iterator can throw synchronously
