@@ -72,6 +72,15 @@ describe("buildOpenCodeInteractionGuidance", () => {
     expect(guidance).not.toContain("`webfetch`")
   })
 
+  it("asks for progress notes only when the model needs it", () => {
+    const guidance = (progressNotes?: boolean) => buildOpenCodeInteractionGuidance(
+      [{ name: "todowrite" }], false, "/workspace", { progressNotes },
+    )!
+    expect(guidance(true)).toContain("keep the user informed")
+    expect(guidance(true)).toContain("update the todo list")
+    expect(guidance()).not.toContain("keep the user informed")
+  })
+
   it("gates native question and helper guidance independently by the canonical catalog", () => {
     const cases = [false, true].flatMap(question =>
       [undefined, "task", "subagent"].map(executor => ({ question, executor })),

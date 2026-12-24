@@ -3393,6 +3393,7 @@ async function startSession(
     knownMcpServers,
     allowTools: allowTools || isCompaction,
     currentToolNames: isCompaction ? undefined : currentToolNames,
+    progressNotes: resolveCursorWireModelId(providerOptions, modelId).startsWith("gemini-"),
   })
   // Prompt-identity diagnostics are filled after Context Epoch admission below
   // (baseline hash is the epoch baseline, not a per-turn host hash).

@@ -8,8 +8,18 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
 }
 
+const MAX_EDIT_FAILURE_DETAIL = 300
+
+/** Cursor's error can append a "did you mean" excerpt of the file. The model
+ * already has it; showing it floods the answer with file content. */
+function failureSummary(detail: string): string {
+  const line = detail.split("Found a possible fuzzy match")[0]!.trim().split(/\r?\n/)[0]!.trim()
+  if (!line) return "unknown error."
+  return line.length <= MAX_EDIT_FAILURE_DETAIL ? line : `${line.slice(0, MAX_EDIT_FAILURE_DETAIL)}…`
+}
+
 export function cursorEditFailure(filePath: string, detail: string): { text: string; isError: true } {
-  return { text: `Cursor's edit of ${filePath} failed: ${detail}`, isError: true }
+  return { text: `Cursor's edit of ${filePath} failed: ${failureSummary(detail)}`, isError: true }
 }
 
 /**

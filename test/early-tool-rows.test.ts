@@ -214,6 +214,15 @@ describe("Cursor edit outcomes", () => {
       .toEqual({ text: `Cursor's edit of file.txt failed: ${detail}`, isError: true })
   })
 
+  it.each([
+    ["String not found. Found a possible fuzzy match, did you mean:\n74|  $secret = 1", "String not found."],
+    ["String not found.\r\n74|  $secret = 1", "String not found."],
+    ["x".repeat(400), `${"x".repeat(300)}…`],
+  ])("keeps file excerpts out of a failure notice", (error, detail) => {
+    expect(cursorEditOutcome({ edit_tool_call: { result: { error: { model_visible_error: error } } } }, "file.txt"))
+      .toEqual({ text: `Cursor's edit of file.txt failed: ${detail}`, isError: true })
+  })
+
   it.each([null, [], {}, { edit_tool_call: { result: {} } }, { edit_tool_call: { result: { success: [] } } }].map(value => [value]))
     ("does not invent an outcome from %p", value => {
       expect(cursorEditOutcome(value, "file.txt")).toBeUndefined()

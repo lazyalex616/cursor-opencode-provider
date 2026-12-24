@@ -15,7 +15,11 @@ export function buildOpenCodeInteractionGuidance(
   advertised: OpencodeToolDef[],
   isCompaction: boolean,
   workspaceRoot: string,
-  options: { knownMcpServers?: Iterable<string>; allowTools?: boolean; currentToolNames?: ReadonlySet<string> } = {},
+  options: {
+    knownMcpServers?: Iterable<string>; allowTools?: boolean; currentToolNames?: ReadonlySet<string>
+    /** The model works silently between tool calls unless asked to report. */
+    progressNotes?: boolean
+  } = {},
 ): string | undefined {
   if (options.allowTools === false) {
     return "This request permits text output only. All tools, including native tools and "
@@ -213,5 +217,9 @@ export function buildOpenCodeInteractionGuidance(
       ? "After an approved SwitchMode into plan, report that the switch was accepted and the next host turn will plan, then end this turn without tools. This completed handoff takes precedence over progress/tool instructions. In all other cases, after progress narration call a listed tool or provide the complete answer before finishing."
       : "After progress narration, call a listed tool in the same turn; if no tool is needed, provide the complete user-facing answer before finishing.",
     "Never end a turn with progress narration alone; a completed mode handoff is a valid end of turn.",
+    ...(options.progressNotes
+      ? ["While working, keep the user informed: before each new step of tool calls, write one short sentence in the user's language, as ordinary assistant text (thinking is hidden from the user), saying what you found and what you do next; then make the tool call in the same turn."
+        + (names.has("todowrite") ? " When a todo item finishes, update the todo list before starting the next one." : "")]
+      : []),
   ].join("\n")
 }

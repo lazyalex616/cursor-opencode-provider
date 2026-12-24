@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Gemini models are asked to say what they are doing between tool calls and to update the todo list as items finish, instead of working silently until the final answer. A running conversation picks this up after its next compaction.
+- A failed Grok Build edit reports one line. The "did you mean" file excerpt no longer appears in the answer.
+
 ## [0.14.4] - 2026-12-24
 
 ### Added
