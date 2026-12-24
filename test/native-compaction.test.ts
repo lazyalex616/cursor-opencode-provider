@@ -490,12 +490,39 @@ describe("native compaction", () => {
       await compact(failed)
       expect(failed.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("summary-run")
       await expect(compaction([user("Summarize")], failed.options)).rejects.toMatchObject({
-        message: "Cursor compaction could not complete its summary Run",
+        message: "Cursor compaction could not complete its summary Run (invalid_argument)",
         isRetryable: false,
         responseHeaders: { "x-should-retry": "false" },
       })
       expect(getCheckpoint(request.conversation_id)).toBe(preserved)
       expect(runs).toHaveLength(4)
+      if (!held) {
+        // Independent ErrorDetails { error: 13, details { title, detail, is_retryable: false } }.
+        const title = Buffer.from("Request blocked by Anthropic")
+        const detail = Buffer.from("private provider detail")
+        const body = [10, title.length, ...title, 18, detail.length, ...detail, 32, 0]
+        const value = Buffer.from([8, 13, 18, body.length, ...body]).toString("base64")
+        script = (run, message) => {
+          if (!message.run_request) return
+          const end = frame(Buffer.from(JSON.stringify({ error: { code: "invalid_argument", message: "Error",
+            details: [{ type: "aiserver.v1.ErrorDetails", value }] } })))
+          end[0] = 2
+          run.raw(end)
+          run.end()
+        }
+        const switched: SessionCompaction = { ...event, sessionID: "ses_import_refusal", result: undefined,
+          messages: [user("Earlier request"), assistant("Another model's answer")], options: {} }
+        await compact(switched)
+        expect(switched.options?.[CURSOR_COMPACTION_FAILURE_OPTION]).toBe("history-import")
+        expect(JSON.stringify(switched.options)).not.toContain("private provider detail")
+        const failure = await compaction([user("Summarize")], switched.options, switched.sessionID).catch(error => error)
+        expect(failure).toMatchObject({ statusCode: 400, isRetryable: false, responseHeaders: { "x-should-retry": "false" } })
+        expect(JSON.parse(failure.responseBody)).toEqual({ error: {
+          message: "Cursor compaction could not import the session history (invalid_argument). Request blocked by Anthropic under its usage policy.",
+        } })
+        expect(runs).toHaveLength(5)
+        expect(runs[4]!.request.action.summarize_action).toBeUndefined()
+      }
     } finally {
       markCompactionSession(SESSION, false)
       await cleanup?.()
