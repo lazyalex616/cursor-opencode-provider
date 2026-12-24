@@ -79,6 +79,34 @@ export const compactionFailureMessages = {
 
 export type CompactionFailure = keyof typeof compactionFailureMessages
 
+// Only these fixed labels may cross the hook boundary. Never pass the
+// provider's message, ErrorDetails, request or arbitrary code to host storage.
+const compactionReasons = {
+  "anthropic-policy": " (invalid_argument). Request blocked by Anthropic under its usage policy.",
+  invalid_argument: " (invalid_argument)",
+  permission_denied: " (permission_denied)",
+  failed_precondition: " (failed_precondition)",
+  out_of_range: " (out_of_range)",
+  unauthenticated: " (unauthenticated)",
+} as const
+
+export function compactionCode(error: unknown): string | undefined {
+  for (let depth = 0; depth < 8 && error instanceof Error; depth++, error = error.cause) {
+    if (!(error instanceof CursorProviderError)) continue
+    if (error.code === "invalid_argument" && error.cursorError === 13 &&
+        error.message.startsWith("Cursor API error (code=invalid_argument): Request blocked by Anthropic ")) {
+      return "anthropic-policy"
+    }
+    if (error.code && error.code !== "anthropic-policy" && Object.hasOwn(compactionReasons, error.code)) return error.code
+  }
+  return undefined
+}
+
+export function compactionReason(code: unknown): string {
+  return typeof code === "string" && Object.hasOwn(compactionReasons, code)
+    ? compactionReasons[code as keyof typeof compactionReasons] : ""
+}
+
 // Record where the failure occurred without wrapping it or changing its retry classification.
 const compactionFailures = new WeakMap<Error, CompactionFailure>()
 
