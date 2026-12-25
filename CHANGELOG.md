@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When the connection drops while OpenCode runs a tool, the next message gets that tool's finished result, and the rebuilt turn keeps the results of all its earlier calls. A Run cut after Grok Build stored a large tool output no longer stops with "automatic retry unsafe" ([upstream #338](https://github.com/oakimov/cursor-opencode-provider/pull/338) by @oakimov, reported by @nkoynov).
+
 ## [0.14.5] - 2026-12-24
 
 ### Fixed

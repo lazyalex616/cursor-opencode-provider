@@ -8,7 +8,7 @@ type Part = Record<string, unknown>
 export type HistoryOptions = {
   sessionKey?: string
   preserveTrailingUser?: boolean
-  toolResults?: "omit" | "all" | "trailing"
+  toolResults?: "omit" | "all"
   liveTurnStart?: number
   missingTurnRequest?: { index: number; text: string }
   seeds?: Map<number, SeedHistoryMessage>
@@ -46,12 +46,7 @@ export function projectHistory(prompt: Prompt, options: HistoryOptions, readers:
   output: (output: unknown, name: string) => { text: string; isError: boolean }
 }): SeedHistoryMessage[] {
   const out: SeedHistoryMessage[] = []
-  const policy = options.toolResults ?? "omit"
-  let trailing = prompt.length
-  if (policy === "trailing") {
-    while (trailing && readers.isNote(prompt[trailing - 1]!)) trailing--
-    while (trailing && prompt[trailing - 1]?.role === "tool") trailing--
-  }
+  const include = options.toolResults === "all"
   const end = options.preserveTrailingUser ? prompt.length : options.liveTurnStart
     ?? (prompt.at(-1)?.role === "user" ? prompt.length - 1 : prompt.length)
   const seen = new Set<string>()
@@ -77,7 +72,6 @@ export function projectHistory(prompt: Prompt, options: HistoryOptions, readers:
       continue
     }
     if (message.role !== "assistant" && message.role !== "tool") continue
-    const include = policy === "all" || (policy === "trailing" && index >= trailing)
     if (message.role === "assistant" && (!include || !Array.isArray(message.content))) {
       const text = extractAssistantHistoryText(message)
       if (text) add("assistant", text)

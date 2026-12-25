@@ -12,7 +12,7 @@ A finding needs a cited contract, a reachable trigger, the causal path, and a co
 
 - Every review: `docs/review-rules.md` and `CONTRIBUTING.md`.
 - `src/**`, `test/**`, `package.json`, or `scripts/**`: `AGENTS.md`.
-- `src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/billing.ts`, `src/usage.ts`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, `src/shell-completion.ts`, `src/shell-native.ts`, `src/shell-timeout.ts`, or `src/terminal-runner.ts`: `docs/cache-log-runbook.md`.
+- `src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/billing.ts`, `src/usage.ts`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, `src/lost-run-calls.ts`, `src/shell-completion.ts`, `src/shell-native.ts`, `src/shell-timeout.ts`, or `src/terminal-runner.ts`: `docs/cache-log-runbook.md`.
 - `src/protocol/create-plan.ts`, `src/protocol/switch-mode.ts`, `src/host-agent-mode.ts`, `src/host-plan-file.ts`, or `src/context/**`: `docs/host-compat-acceptance.md`.
 
 ## High
