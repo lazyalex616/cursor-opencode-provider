@@ -411,6 +411,14 @@ record finalization and payload shutdown separately after group-leader death.
 It observes only processes in the test job's session. A platform skip leaves
 these failure paths unverified on that run.
 
+`CREATE_PLAN_CONTRACTS` runs the harness-owned
+`scripts/review-plan-contracts.mjs` against the archived subject. It delivers a
+failed plan write after a parallel refusal has already closed the execution
+gate, and it closes the remote stream while a completed plan receipt is still
+being persisted. The later result must keep its own error, and queued terminal
+frames must still settle that result. Read each scenario's head result. The
+subject's isolated write-failure tests do not cover those orders.
+
 `COMPACTION_RETRY_CONTRACTS` opens the archived subject's built provider in Node
 against a synthetic Cursor peer. It checks the classic transcript and 2.x hook
 projections, the reopened action and seed, the shared setup and stream retry
