@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When the connection drops while OpenCode runs a tool, the next message gets that tool's finished result, and the rebuilt turn keeps the results of all its earlier calls. A Run cut after Grok Build stored a large tool output no longer stops with "automatic retry unsafe" ([upstream #338](https://github.com/oakimov/cursor-opencode-provider/pull/338) by @oakimov, reported by @nkoynov).
+- A failed plan save keeps its own error after a parallel refusal, and a connection that closes while the plan receipt is cleared no longer loses the final notice. On macOS and Linux, a native shell that finishes before its hard deadline no longer waits for it ([upstream #340](https://github.com/oakimov/cursor-opencode-provider/pull/340) by @oakimov).
+- Images pasted in Desktop and labeled attachments from the terminal keep their original bytes when original images are enabled ([upstream #324](https://github.com/oakimov/cursor-opencode-provider/pull/324) by @oakimov).
+- On Windows, a busy cleanup folder no longer interrupts loading a saved conversation ([upstream #333](https://github.com/oakimov/cursor-opencode-provider/pull/333) by @oakimov).
+
 ## [0.14.5] - 2026-12-24
 
 ### Fixed

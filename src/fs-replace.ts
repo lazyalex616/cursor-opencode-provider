@@ -26,6 +26,11 @@ function retryable(error: unknown, platform: NodeJS.Platform): boolean {
     RETRYABLE_REPLACE_CODES.has(String(error.code))
 }
 
+/** A Windows reader may still hold the file or directory open. */
+export function isWindowsSharingError(error: unknown): boolean {
+  return retryable(error, process.platform)
+}
+
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }

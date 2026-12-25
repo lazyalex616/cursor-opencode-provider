@@ -15,7 +15,7 @@ Greptile comments and `caeliq-reviewer` review comments have the same weight, an
 
 - Every review: `docs/review-rules.md`, `docs/pr-review.md`, `CONTRIBUTING.md`, and the in-scope `.cursor/rules/` files
 - When the diff touches `src/**`, `test/**`, `package.json`, or `scripts/**`: `AGENTS.md`
-- When the diff touches `src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/billing.ts`, `src/usage.ts`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, or `src/lost-request.ts`: `docs/cache-log-runbook.md`
+- When the diff touches `src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/billing.ts`, `src/usage.ts`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, or `src/lost-run-calls.ts`: `docs/cache-log-runbook.md`
 - When the diff touches `src/protocol/create-plan.ts`, `src/protocol/switch-mode.ts`, `src/host-agent-mode.ts`, `src/host-plan-file.ts`, or `src/context/**`: `docs/host-compat-acceptance.md`
 
 Report logic and syntax. Style nits, at most five, as `docs/review-rules.md` describes. Cite a repository-relative `file:line`, the rule id, the severity, and the consequence. Say what you could not check. Absolute worktree and plugin paths stay in the private log.
@@ -410,6 +410,14 @@ on Linux. It checks supervisor death during an active idle wait and reports
 record finalization and payload shutdown separately after group-leader death.
 It observes only processes in the test job's session. A platform skip leaves
 these failure paths unverified on that run.
+
+`CREATE_PLAN_CONTRACTS` runs the harness-owned
+`scripts/review-plan-contracts.mjs` against the archived subject. It delivers a
+failed plan write after a parallel refusal has already closed the execution
+gate, and it closes the remote stream while a completed plan receipt is still
+being persisted. The later result must keep its own error, and queued terminal
+frames must still settle that result. Read each scenario's head result. The
+subject's isolated write-failure tests do not cover those orders.
 
 `COMPACTION_RETRY_CONTRACTS` opens the archived subject's built provider in Node
 against a synthetic Cursor peer. It checks the classic transcript and 2.x hook

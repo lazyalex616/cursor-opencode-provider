@@ -12,7 +12,7 @@ A finding needs a cited contract, a reachable trigger, the causal path, and a co
 
 - Every review: `docs/review-rules.md` and `CONTRIBUTING.md`.
 - `src/**`, `test/**`, `package.json`, or `scripts/**`: `AGENTS.md`.
-- `src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/billing.ts`, `src/usage.ts`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, `src/shell-completion.ts`, `src/shell-native.ts`, `src/shell-timeout.ts`, or `src/terminal-runner.ts`: `docs/cache-log-runbook.md`.
+- `src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/billing.ts`, `src/usage.ts`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, `src/lost-run-calls.ts`, `src/shell-completion.ts`, `src/shell-native.ts`, `src/shell-timeout.ts`, or `src/terminal-runner.ts`: `docs/cache-log-runbook.md`.
 - `src/protocol/create-plan.ts`, `src/protocol/switch-mode.ts`, `src/host-agent-mode.ts`, `src/host-plan-file.ts`, or `src/context/**`: `docs/host-compat-acceptance.md`.
 
 ## High
@@ -39,7 +39,7 @@ Flag these. The Greptile id is the rule id.
 
 `behavior-test` (`src/**`). A runtime behavior change needs a regression test in `test/` that `bun test` can run. A missing test is not, by itself, a behavior defect when runtime behavior did not change.
 
-`cache-continuity` (`src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, `src/shell-completion.ts`, `src/shell-native.ts`, `src/shell-timeout.ts`, `src/terminal-runner.ts`). A bug fix must not remint a sticky conversation or rewrite frozen RequestContext bytes without a stated reason. Read `docs/cache-log-runbook.md` before judging a cache result.
+`cache-continuity` (`src/context/**`, `src/session.ts`, `src/language-model.ts`, `src/protocol/**`, `src/compaction-run.ts`, `src/host-history-rewrite.ts`, `src/host-steer.ts`, `src/lost-request.ts`, `src/lost-run-calls.ts`, `src/shell-completion.ts`, `src/shell-native.ts`, `src/shell-timeout.ts`, `src/terminal-runner.ts`). A bug fix must not remint a sticky conversation or rewrite frozen RequestContext bytes without a stated reason. Read `docs/cache-log-runbook.md` before judging a cache result.
 
 `changelog` (all files). A user-facing behavior change needs a `CHANGELOG.md` line under `## [Unreleased]`. Pure docs, test, and CI corrections are exempt. Keep released changelog sections immutable.
 

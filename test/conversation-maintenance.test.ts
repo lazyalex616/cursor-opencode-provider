@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import * as files from "node:fs/promises"
 import { chmod, mkdir, mkdtemp, open, opendir, readFile, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -207,6 +208,33 @@ describe("bounded conversation maintenance", () => {
     setConversationPersistenceHookForTests((phase) => { if (phase === "full-decode") decodes++ })
     expect((await loadPersistedConversation(cacheDir, sessionKey, now)).status).toBe("invalid")
     expect(decodes).toBe(0)
+  })
+
+  it.each([
+    ["win32", "EPERM", true], ["win32", "EACCES", true], ["win32", "EBUSY", true],
+    ["win32", "EIO", false], ["linux", "EPERM", false],
+  ] as const)("defers only a busy Windows quarantine directory to the next pass (%s %s)", async (platform, code, deferred) => {
+    const cacheDir = await root()
+    await waitForConversationMaintenanceForTests(cacheDir, now)
+    const file = await snapshot(cacheDir, Buffer.from("not a snapshot"))
+    const directory = path.join(path.dirname(file), ".gc", path.basename(file))
+    const failure = Object.assign(new Error("rmdir failed"), { code })
+    const actual = Object.getOwnPropertyDescriptor(process, "platform")!
+    const remove = spyOn(files, "rmdir").mockRejectedValue(failure)
+    Object.defineProperty(process, "platform", { ...actual, value: platform })
+    try {
+      const load = loadPersistedConversation(cacheDir, sessionKey, now)
+      if (deferred) expect((await load).status).toBe("invalid")
+      else await expect(load).rejects.toBe(failure)
+      expect(remove).toHaveBeenCalledWith(directory)
+    } finally {
+      Object.defineProperty(process, "platform", actual)
+      remove.mockRestore()
+    }
+    if (!deferred) return
+    expect(await files.readdir(directory)).toEqual([])
+    await waitForConversationMaintenanceForTests(cacheDir, now)
+    await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
   })
 
   it("preserves a fresh atomic replacement made before quarantine", async () => {

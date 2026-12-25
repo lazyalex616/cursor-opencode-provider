@@ -28,6 +28,11 @@ These are general OpenCode failure lessons, not a replacement for
 - **Observe races while active.** Completed-file checks missed transient growth;
   a shell trace disproved a lost-TERM diagnosis. Stress the producer and inspect
   its actual wait/state transitions (`test/terminal-runner.test.ts`).
+- **Keep the live failure before deleting its session.** `scripts/live-shell.py`
+  printed only a generic compaction or probe failure and then removed the
+  temporary session, so the host error and transcript were gone. Print the
+  compaction error, probe state, summarize trace, redacted transcript and
+  process tree before cleanup (`test/review-scripts.test.ts`).
 - **A provider completion trace can precede durable host state.** The compaction
   eval could stop OpenCode before it stored the summary, or read the previous
   summary after a failed second compaction. Pin the host session, require a new
@@ -249,7 +254,7 @@ These are general OpenCode failure lessons, not a replacement for
   read the frame's `message_id` before attributing it. Match the echo to the
   Run's own injection and check at rebuild time that the seeded prompt holds
   it; also exempt a failed attempt whose only barriers were such echoes
-  (`replayBarrierEchoesOnly`, `test/early-steer.test.ts`,
+  (`replayBarrierRebuildable`, `test/early-steer.test.ts`,
   `test/run-error-host.test.ts`).
   That fix's tests had no Cursor-side wait, so the live AwaitShell case still
   failed (`missing-host-results`): the history check required a host result for
@@ -275,6 +280,12 @@ These are general OpenCode failure lessons, not a replacement for
   the result must belong to the requested task (`cursorWaitArgs`;
   `test/replay-safety.test.ts`, `soft-denied-*` and `await-*` in
   `test/run-error-host.test.ts`).
+  Cursor's writes of large output to `agent-tools/` were the next such exec
+  ([#336](https://github.com/oakimov/cursor-opencode-provider/issues/336)). They
+  carry the call id of the call whose output they store, so an exempted write
+  must not count as that call's owner: it would pass off a call Cursor ran itself
+  as held by history. Check the claim in both places that read it
+  (`claimsCall`), and keep reads of the file refused.
   A failed replacement open moves a Run's injected notes into the deferred
   store before retrying. The rebuild guard must recognize that retained copy
   too: recomputing recovery from the emptied injection registry otherwise
@@ -445,6 +456,19 @@ These are general OpenCode failure lessons, not a replacement for
   delivered and clear it when a checkpoint holds it (`unsavedResults`). Keep a
   turn that ended apart: it resumes warm, and only a compaction imports. Do not
   stand in the host-rewrite mark for it; that drops the lost request and steers.
+  `unsavedResults` covers only results Cursor received. One that finished after
+  its Run was lost reaches no Run, and the continuation rebuild misses it once a
+  user message follows
+  ([#337](https://github.com/oakimov/cursor-opencode-provider/issues/337)).
+  Remember the calls when the Run closes, by close reason. The rebuild itself can
+  fail before its first checkpoint, and an ordinary turn without a checkpoint
+  seeds no tool results, so mark the new conversation until one arrives
+  (`src/lost-run-calls.ts`, `test/run-error-host.test.ts`).
+  A rebuild that seeded only the last step's results lost the earlier ones, since
+  a rebuilt conversation holds nothing else: seed every step's. And check a rule
+  about interrupted calls on a real host, with a shell: OpenCode 2 marks other
+  tools' results `aborted` but reports a stopped shell as an ordinary failure
+  (`isStoppedShellFailure`).
 - **Predict the tool the remap will produce.** An announced edit on a new file
   becomes `write`; predicting `edit` showed a failed row beside every created
   file. An empty file has no text to replace, so it stays `write` too. A
@@ -722,6 +746,13 @@ These are general OpenCode failure lessons, not a replacement for
   ended the Run. Give quiet plan completions their terminal outcome, and
   distinguish a settled result from a transport write that never reached
   terminal completion (`SessionManager.settleTurn`, `test/create-plan.test.ts`).
+  A parallel SwitchMode refusal hid a later plan write error behind the
+  execution decision. Take the save outcome from the writer itself, even
+  when the turn is already ending (`parallel SwitchMode` in the same suite).
+  Cursor also closed after the reply while receipt cleanup was still writing
+  to disk. Keep the final frames for the pump and skip cancellation on an
+  ended stream. Only a terminal frame can settle the result (`plan receipt
+  cleanup`).
 - **Empty tools are not compaction evidence.** Waiting for a sibling catalog
   stalled standalone titles. Tool-less Runs advertise empty tools; explicit
   compaction metadata controls reset (`resolveTurnToolState`).

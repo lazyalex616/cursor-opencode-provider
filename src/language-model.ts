@@ -89,7 +89,7 @@ export {
   buildOpenCodeInteractionGuidance, computeAllowTools, extractTools, MAX_TURN_STATE_SESSIONS,
   refreshHeldSessionToolCatalog, resolveTurnToolState, restoreTurnToolCatalog,
 }
-import { toolResultFailure, type ToolRefusal } from "./opencode2/tool-results.js"
+import { isStoppedShellFailure, toolResultFailure, type ToolRefusal } from "./opencode2/tool-results.js"
 import { isExchangeableApiKey } from "./auth.js"
 import { resolveBearerToken } from "./auth-renewal.js"
 import { buildRunRequest, buildHeartbeat, buildExecHeartbeat } from "./protocol/request.js"
@@ -141,7 +141,8 @@ import {
   type ParsedExecRequest,
 } from "./protocol/tools.js"
 import { hostPatchTool, isHostPatchTool } from "./protocol/apply-patch.js"
-import { isTerminalRecordRead, runtimeExecMessages, runtimeRootFromContext } from "./runtime-files.js"
+import { lacksLostRunResults, noteConversationRebuilt, resetLostRunCallsForTests } from "./lost-run-calls.js"
+import { isSpillWrite, isTerminalRecordRead, runtimeExecMessages, runtimeRootFromContext } from "./runtime-files.js"
 import { createManagedTerminal } from "./terminal-runner.js"
 import { cursorExecVariantByRequestField, describeCursorExecVariant, isExecRequestWithoutNewCall } from "./protocol/exec-variants.js"
 import { appendCheckpointUserGrounding, appendWorkspaceRootGrounding } from "./protocol/workspace-grounding.js"
@@ -1172,6 +1173,16 @@ function markCheckpointMissingToolResults(session: CursorSession, missing: boole
 function hasUnsavedResults(sessionKey: string): boolean {
   const step = getTurnProvenance(sessionKey)
   return !!step?.unsavedResults && step.conversationId === peekConversationId(sessionKey)
+}
+
+/** Host history holds a finished result of a call whose Run was lost, or of a rebuild without a checkpoint yet. */
+function hasLostRunResults(sessionKey: string, results: readonly ExtractedToolResult[]): boolean {
+  const conversationId = peekConversationId(sessionKey)
+  // An interrupted call has no result the model misses: the checkpoint stays usable.
+  // The host marks the result itself, except a stopped shell.
+  const finished = new Set(results.flatMap((result) =>
+    result.interrupted || isStoppedShellFailure(result.toolName, result.error) ? [] : [`${result.sessionId}:${result.execId}`]))
+  return lacksLostRunResults(sessionKey, conversationId, finished, !!conversationId && !!getCheckpoint(conversationId)?.length)
 }
 
 /** Both the normal pump and terminal drain consume result acknowledgements. */
@@ -2437,6 +2448,11 @@ async function doStreamImpl(
           unfinishedPrior = true
           trace("fresh turn: the checkpoint lacks tool results of an unfinished turn — rebasing from host history")
         }
+        if (!unfinishedPrior && !lifecycleCall && sessionKey
+          && hasLostRunResults(sessionKey, historicalResults)) {
+          unfinishedPrior = true
+          trace("fresh turn: the checkpoint lacks results of host tools whose Run was lost — rebasing from host history")
+        }
         // Without TurnEnded, the checkpoint may predate completed side effects.
         // Include their host results instead of resuming that model step.
         const newUserTurn = liveUserTurn(prompt)
@@ -2502,6 +2518,7 @@ async function doStreamImpl(
                   `missingReads=${answers["missing-read"] ?? 0} editHandshakes=${answers["edit-handshake"] ?? 0} ` +
                   `attachmentReads=${answers["task-attachment"] ?? 0} forceBackground=${answers["force-background"] ?? 0} ` +
                   `skippedImageCopies=${answers["input-image-copy"] ?? 0} ` +
+                  `spillWrites=${answers["spill-write"] ?? 0} ` +
                   `results=${completed.size} pending=${failed.pending.size}`)
                 return allowed
               },
@@ -2876,7 +2893,7 @@ export async function pumpWithRecovery(input: {
       }
       // Output or opaque activity in the failed attempt itself stays final; echoes of the
       // Run's own steers and notes are left to the history check.
-      const historyRecovery = (failure.replayBarrier === undefined || failure.replayBarrierEchoesOnly)
+      const historyRecovery = (failure.replayBarrier === undefined || failure.replayBarrierRebuildable)
         && input.canRebaseFromHistory?.(pumpedSession)
       // A dropped network fails the reopen before any host answers. Wait it out
       // when we can still resume or replay safely. A stateful turn with no
@@ -3408,9 +3425,6 @@ async function startSession(
   // Cursor could not restore the stored checkpoint (missing blobs) before this
   // turn produced anything: reseed from the full host history as a new turn.
   const checkpointUnusable = recovery?.kind === "rebase" && recovery.reason === "checkpoint-unusable"
-  // The Run dropped right after completed host results: reseed the turn from
-  // the full history, every tool result included.
-  const completedResultsRebase = recovery?.kind === "rebase" && recovery.reason === "completed-tool-results"
   // Another model (other provider or a local model) answered since this
   // conversation's last checkpoint: resuming it would hide that work from Cursor.
   // A Cursor-to-Cursor model switch resumes the same conversation, as in the CLI.
@@ -3450,6 +3464,7 @@ async function startSession(
     && !checkpointUnusable && !unfinishedPriorRun && !useWaiting
   if (sessionKey && !ephemeralRun && !isCompaction) {
     if (bound.reset) acknowledgeHostHistoryRewrite(cacheDir, sessionKey)
+    if (bound.reset && recovery?.kind === "rebase") noteConversationRebuilt(sessionKey, bound.conversationId)
     // The host's new history replaces the conversation these steers waited in, also when this Run then fails to open.
     if (resetState.reset) clearUnansweredEarlySteers(sessionKey)
     if (ordinary) {
@@ -3613,10 +3628,12 @@ async function startSession(
     // First contact has no provenance against which to detect a foreign turn.
     // An isolated `session.generate` Run has no checkpoint, so it needs every
     // completed tool result to answer about what earlier tools returned.
+    // A rebuilt conversation holds nothing but this history, so it carries the
+    // results of every step, not only the last one.
     toolResults: (!startedWithCheckpoint && !ephemeralRun && !recovery) || isCompaction
-      || resetState.reset || foreignHistory || checkpointUnusable || unfinishedPriorRun || completedResultsRebase
+      || resetState.reset || foreignHistory || recovery?.kind === "rebase"
       || (sessionGenerate && !conversationState)
-      ? "all" : (recovery?.kind === "rebase" ? "trailing" : "omit"),
+      ? "all" : "omit",
     seeds,
   })
   const userTurnHostNotes = prepareUserTurnHostNotes({
@@ -5224,6 +5241,7 @@ async function deliverContinuationResultsNow(
     let deliveredSwitchMode: { target: string; bridgeKind?: unknown } | undefined
     let endTurnAfterDelivery = false
     let deliveredCreatePlan: { approved: boolean; emulated: boolean; endTurn: boolean } | undefined
+    let planWrite: CursorSession["planWrite"]
     let deliveredImageHashes: string[] = []
     let resultHasMedia = false
     let completedPlanOperation: string | undefined
@@ -5272,17 +5290,16 @@ async function deliverContinuationResultsNow(
             throw new CursorProtocolError("Bridged CreatePlan write lost its interaction identity")
           }
           const receiptHostCallId = `cursor_${session.sessionId}_${r.execId}`
-          if (reviewResult.error !== undefined || r.interrupted || r.refusal) {
+          // A parallel refusal can close the execution gate while the host
+          // is still writing. Only the writer knows whether the save failed.
+          planWrite = r.error !== undefined || r.interrupted || r.refusal
+            ? { saved: false, reason: r.error?.trim() || r.refusal }
+            : { saved: true }
+          if (!planWrite.saved || session.planReviewDeclined) {
             completedPlanOperation = receiptHostCallId
-            const writeError = reviewResult.error?.trim()
-              || (typeof r.refusal === "string" ? r.refusal : "")
-              || "Failed to write plan file"
-            // The plan was never reviewed; say why it was not saved.
-            session.planWriteFailed = writeError
+            const reason = planWrite.saved ? CREATE_PLAN_NOT_APPROVED_REASON : planWrite.reason || "Failed to write plan file"
             frames = [buildCreatePlanInteractionReply(interactionId, {
-              error: {
-                error: writeError,
-              },
+              error: { error: reason },
               plan_uri: "",
             })]
             deliveredCreatePlan = { approved: false, emulated: false, endTurn: true }
@@ -5529,17 +5546,23 @@ async function deliverContinuationResultsNow(
       for (const bytes of frames) observeMediaWire(session.openCodeSessionId, "read", bytes)
     }
     deliveredResults++
-    const planWrite = pending.resultField === CREATE_PLAN_RESULT_FIELD && pending.resultMetadata?.createPlanPhase === "write"
-    if (planWrite && reviewResult.error === undefined && !reviewResult.interrupted && !reviewResult.refusal) {
-      session.planSaved = true
-    }
+    if (planWrite) session.planWrite = planWrite
     if (noteExecResult(session.stepOrder, r.execId, r.refusal || r.interrupted ? "refused" : "done")) {
       trace(`step-order: result execId=${r.execId} refused=${!!(r.refusal || r.interrupted)} held=${session.stepOrder?.held.length ?? 0}`)
     }
     if (resultHasMedia) session.occupancyMediaAfterFrame = beforeResultWrite
     if (completedPlanOperation) {
+      // Cursor can finish and close the response while the receipt is being
+      // removed on disk. Keep its final frames for the continuation pump.
+      session.answeredContinuation = true
       clearPlanOperation(session.openCodeSessionId, completedPlanOperation)
-      await persistPlanOperations(session)
+      try {
+        await persistPlanOperations(session)
+      } catch (error) {
+        // No pump will take ownership of the retained response.
+        sessionManager.close(session, "ordinary-cleanup")
+        throw error
+      }
     }
     if (endTurnAfterDelivery) session.planReviewDeclined = true
     if (outcome.framesWritten > 0 || replyDeferred || (pending.bridged && !pending.aborted)) {
@@ -7301,9 +7324,14 @@ export async function pump(
     const rows = earlyRows.drain()
     if (!deferred) for (const row of rows) closeEarlyRow(row)
   }
-  const planOutcomeNotice = () => session.planWriteFailed ? `The plan file was not saved: ${session.planWriteFailed}`
-    : session.planReviewDeclined ? "Plan execution was not approved."
-    : session.planSaved ? "Plan saved." : undefined
+  const planOutcomeNotice = () => {
+    const write = session.planWrite
+    if (write && !write.saved) {
+      return write.reason ? `The plan file was not saved: ${write.reason}` : "The plan file was not saved."
+    }
+    if (session.planReviewDeclined) return "Plan execution was not approved."
+    return write?.saved ? "Plan saved." : undefined
+  }
 
   const reportQuietPlanOutcome = (): boolean => {
     const notice = planOutcomeNotice()
@@ -7477,20 +7505,20 @@ export async function pump(
     let next: IteratorResult<Frame>
     try {
       if (!planTurnCancellationRequested && session.pending.size === 0
-        && (session.planReviewDeclined || isHostAgentHandoffPending(session.openCodeSessionId, session.sessionId))) {
+        && (session.planReviewDeclined || isHostAgentHandoffPending(session.openCodeSessionId, session.sessionId))
+        && !session.stream.isClosed()) {
         // Approval is delivered before cancellation. The replacement agent
         // starts only after Cursor acknowledges the old Run's termination.
         session.heartbeatCancel?.()
         replaySafety.markBarrier("stateful-interaction")
         invalidateResumeCheckpoint(session)
         clearParallelStep()
-        await writeWithBackpressure(session.stream, encodeMessage("AgentClientMessage", {
+        planTurnCancellationRequested = await writeWithBackpressure(session.stream, encodeMessage("AgentClientMessage", {
           conversation_action: { cancel_action: {
             reason: session.planReviewDeclined ? "plan_execution_declined" : "host_plan_agent_handoff",
           } },
-        }), "plan agent handoff")
-        planTurnCancellationRequested = true
-        trace(session.planReviewDeclined
+        }), "plan agent handoff", () => !session.stream.isClosed())
+        if (planTurnCancellationRequested) trace(session.planReviewDeclined
           ? "create_plan: cancelling Run after execution was declined"
           : "host-agent-mode: cancelling Run for plan handoff")
       }
@@ -7664,7 +7692,7 @@ export async function pump(
           `parsed=${!!replayFrame.appendedUserMessage} sessionId=${session.sessionId}`)
       }
       replaySafety.recordAppendedMessage(injection)
-    } else if (replayFrame?.barrier) replaySafety.markBarrier(replayFrame.barrier)
+    } else if (replayFrame?.barrier) replaySafety.markBarrier(replayFrame.barrier, esm?.id)
     if (replayFrame?.barrier === "non-control-exec") {
       replaySafety.recordExec(esm?.id, execDisplayId, payload)
     }
@@ -8043,7 +8071,7 @@ export async function pump(
         return failRunProtocol(`Cursor ${operation} reply failed`, RUN_REPLY_FAILED)
       }, !isPlanTurnEnding() && (advertisedToolNameSet.has("subagent") || advertisedToolNameSet.has("task")))
       if (!control) {
-        replaySafety.markBarrier("non-control-exec")
+        replaySafety.markBarrier("non-control-exec", esmId)
         const displayCallId = execDisplayId
         const orderedCallId = displayCallId ?? `cursor_${session.sessionId}_${esmId}`
         const disposeExecCall = () => disposeParallelCall(displayCallId
@@ -8080,6 +8108,8 @@ export async function pump(
           (record) => { completedTerminal = record },
         )
         if (runtimeMessages) {
+          // Stored or refused, and also when this reply is lost: the model learns nothing from it.
+          if (isSpillWrite(esm, session.requestContext)) replaySafety.recordProviderAnswer(esmId, "spill-write")
           for (const message of runtimeMessages) {
             await writeWithBackpressure(session.stream, message, `runtime metadata reply id=${esmId}`)
           }
@@ -9309,6 +9339,7 @@ export function resetTurnStateForTests(): void {
   promptIdentityBySession.clear()
   mirroredTodosBySession.clear()
   resetHeldHistoryImagesForTests()
+  resetLostRunCallsForTests()
   undeliveredHostNotesBySession.clear()
   checkpointHostNotesBySession.clear()
   steerAnsweringRuns.clear()

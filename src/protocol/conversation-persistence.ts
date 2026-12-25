@@ -17,7 +17,7 @@ import { decodeMessageSparse, encodeMessage } from "./messages.js"
 import type { ConversationBlobSnapshot } from "./blob-store.js"
 import type { OpencodeToolDef } from "./tools.js"
 import { trace } from "../debug.js"
-import { replaceFile } from "../fs-replace.js"
+import { isWindowsSharingError, replaceFile } from "../fs-replace.js"
 import { readConversationCacheHeader } from "./conversation-cache-header.js"
 
 export type PersistedConversation = {
@@ -734,11 +734,22 @@ async function discardCacheCandidate(
     await unlink(quarantinePath).catch((error) => {
       if (errorCode(error) !== "ENOENT") throw error
     })
-    await rmdir(directory).catch((error) => {
-      if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTEMPTY") throw error
-    })
+    await removeEmptyQuarantine(directory)
   }
   return removable ? "removed" : "preserved"
+}
+
+/** Only housekeeping remains after the snapshot itself has been handled.
+ * A Windows reader can still have the directory open. The next maintenance
+ * pass visits it again, so hydration need not wait for that reader. */
+async function removeEmptyQuarantine(directory: string): Promise<void> {
+  try {
+    await rmdir(directory)
+  } catch (error) {
+    if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTEMPTY") return
+    if (!isWindowsSharingError(error)) throw error
+    trace(`conversation persistence: deferred quarantine cleanup: ${String(error)}`)
+  }
 }
 
 async function writeConversationFile(cacheDir: string, value: PersistedConversation): Promise<void> {
@@ -948,9 +959,7 @@ async function recoverQuarantine(filePath: string, now: number, signal: AbortSig
     })
   }
 
-  await rmdir(directory).catch((error) => {
-    if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTEMPTY") throw error
-  })
+  await removeEmptyQuarantine(directory)
 }
 
 async function pruneConversationDirectory(cacheDir: string, now: number, signal: AbortSignal): Promise<void> {
