@@ -11,8 +11,8 @@ import { asRecord } from "../values.js"
 import type { PluginContext, SessionContext, SessionPrompt, ToolDraft } from "./types.js"
 
 // OpenCode 2.6.4 sends large desktop files as path references. Only an
-// explicit user attachment is eligible, never a path parsed from prose, an
-// @mention, a tool result, a URL supplied by a model or an old history item.
+// explicit user attachment is eligible, never a path parsed from prose, a
+// file reference, a tool result, a URL supplied by a model or an old history item.
 const types = new Map([
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
   [".webp", "image/webp"], [".gif", "image/gif"], [".pdf", "application/pdf"],
@@ -203,7 +203,18 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
   }
   let before = 0
   for (const input of files) {
-    if (!input.mention && input.uri.startsWith("file:")) {
+    // OpenCode 2.x packages/tui/src/prompt/attachment.ts uses [Image 1].
+    // Desktop (packages/desktop/crates/opencode-kit/src/prompt.rs,
+    // attachment_inputs_with_mentions) labels pasted bytes @filename.
+    // Only the URI supplies bytes. Leave @ path references to the host.
+    const inline = input.uri.startsWith("data:")
+    const label = asRecord(input.mention)?.text
+    if (!inline && input.mention && (typeof label !== "string" || label.startsWith("@"))) {
+      keep.push(input)
+      if (mimeOf(input.uri)) before++
+      continue
+    }
+    if (input.uri.startsWith("file:")) {
       const url = URL.parse(input.uri)
       if (url && !url.host && !url.hash && !url.search) {
         let file: string
@@ -222,7 +233,7 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     // Only an explicitly submitted data URL without a backing path needs
     // inline storage. Its single copy belongs to this user message. It is
     // never put in text, a config, a provider header or a global cache.
-    if (!input.mention && input.uri.startsWith("data:")) {
+    if (inline) {
       const mime = /^data:([^;,]{1,48})[;,]/.exec(input.uri)?.[1]?.toLowerCase()
       if (mime) rejection ??= mediaIssue(mime, wire, options)
       if (rejection && mime && /^(?:image\/|audio\/|video\/|application\/pdf$)/.test(mime)) continue

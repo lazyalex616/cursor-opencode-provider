@@ -501,6 +501,86 @@ describe("request-local native media", () => {
     }
   })
 
+  it("captures labeled composer images while leaving @ references and small documents to the host", () =>
+    withTempHostCache(async cache => {
+      const directory = realpathSync.native(cache)
+      const opts = { ...config, originalImages: true }
+      const limits = attachmentLimits(opts)
+      const file = path.join(directory, "shot.png")
+      const onDisk = Buffer.from("89504e470d0a1a0a01", "hex")
+      const inline = Buffer.from("89504e470d0a1a0a02", "hex")
+      writeFileSync(file, onDisk)
+      const reads: string[] = []
+      const host = { location: { directory },
+        permission: { assert: async ({ resources }: { resources: string[] }) => { reads.push(...resources) } },
+        session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) },
+      } as unknown as PluginContext
+      const text = "[Image 1] [Image 2] [PDF 1] @ref.png"
+      const mention = (label: string) => ({ text: label, start: text.indexOf(label), end: text.indexOf(label) + label.length })
+      const doc = { uri: "data:application/pdf;base64," + pdf.toString("base64"), mention: mention("[PDF 1]") }
+      const ref = { uri: pathToFileURL(path.join(directory, "ref.png")).href, mention: mention("@ref.png") }
+      const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer", prompt: { text, files: [
+        { uri: pathToFileURL(file).href, mention: mention("[Image 1]") },
+        { uri: "data:image/png;base64," + inline.toString("base64"), mention: mention("[Image 2]") },
+        doc, ref,
+      ] } }
+      await admitAttachments(host, prompt, opts, () => ({ wire: videoModel, limits }))
+      expect(prompt.prompt.files).toEqual([doc, ref])
+      expect(prompt.delivery).toBe("queue")
+      const turn = event([{ role: "user", id: "m", metadata: prompt.metadata, content: text }])
+      await includeAttachments(host, turn, opts, videoModel, limits)
+      expect(reads).toEqual(["shot.png", "shot.png"])
+      expect(turn.messages[0]?.content).toEqual([{ type: "text", text }, ...[onDisk, inline].map(data =>
+        expect.objectContaining({ media: { mediaType: "image/png", source: { type: "bytes", data } } }))])
+    }))
+
+  it("captures Desktop @filename inline bytes only with original images enabled", async () => {
+    const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) } } as unknown as PluginContext
+    const opts = { ...config, originalImages: true }
+    const limits = attachmentLimits(opts)
+    const bytes = Buffer.from("89504e470d0a1a0a01", "hex")
+    const file = { uri: "data:image/png;base64," + bytes.toString("base64"), name: "shot.png",
+      mention: { start: 0, end: 9, text: "@shot.png" } }
+    const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+      prompt: { text: "@shot.png inspect", files: [file] } }
+    const resolve = () => ({ wire: videoModel, limits })
+    await admitAttachments(host, prompt, config, resolve)
+    expect(prompt.prompt.files).toEqual([file])
+    expect(prompt.delivery).toBe("steer")
+    await admitAttachments(host, prompt, opts, resolve)
+    expect(prompt.prompt.files).toEqual([])
+    expect(prompt.delivery).toBe("queue")
+    const turn = event([{ role: "user", id: "m", metadata: prompt.metadata, content: prompt.prompt.text }])
+    await includeAttachments(host, turn, opts, videoModel, limits)
+    expect(turn.messages[0]?.content).toEqual([
+      { type: "text", text: prompt.prompt.text },
+      { type: "media", filename: "shot.png", media: { mediaType: "image/png", source: { type: "bytes", data: bytes } } },
+    ])
+  })
+
+  it("keeps labeled images in order around a document the host sends", async () => {
+    const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) } } as unknown as PluginContext
+    const opts = { ...config, originalImages: true }
+    const limits = attachmentLimits(opts)
+    const image = (n: number) => Buffer.from("89504e470d0a1a0a0" + n, "hex")
+    const input = (n: number) => ({ uri: "data:image/png;base64," + image(n).toString("base64"), name: n + ".png",
+      mention: { start: 0, end: 6, text: "@" + n + ".png" } })
+    const doc = { uri: "data:application/pdf;base64," + pdf.toString("base64"), name: "doc.pdf" }
+    const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+      prompt: { text: "compare", files: [input(1), doc, input(2)] } }
+    await admitAttachments(host, prompt, opts, () => ({ wire: videoModel, limits }))
+    expect(prompt.prompt.files).toEqual([doc])
+    const sent = { type: "media", filename: "doc.pdf", media: { mediaType: "application/pdf",
+      source: { type: "base64", data: pdf.toString("base64") } } }
+    const turn = event([{ role: "user", id: "m", metadata: prompt.metadata, content: [sent] }])
+    await includeAttachments(host, turn, opts, videoModel, limits)
+    expect(turn.messages[0]?.content).toEqual([
+      expect.objectContaining({ filename: "1.png", media: { mediaType: "image/png", source: { type: "bytes", data: image(1) } } }),
+      sent,
+      expect.objectContaining({ filename: "2.png", media: { mediaType: "image/png", source: { type: "bytes", data: image(2) } } }),
+    ])
+  })
+
   it("merges larger attachments in source order, preserving host text and old descriptor behavior", async () => {
     const doc = (name: string, before?: number) => ({ mime: document.mediaType, name, before, size: pdf.length, base64: pdf.toString("base64") })
     const hostDoc = { type: "media", filename: "second.pdf", media: { mediaType: document.mediaType } }
