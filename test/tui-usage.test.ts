@@ -382,7 +382,7 @@ describe("Cursor usage TUI plugin", () => {
         snapshot: {
           ...state.snapshot!,
           lanes: [
-            { id: "total", label: "Total", usedPercent: 25 },
+            { id: "total", label: "Total", usedPercent: 25, spentUsd: 5, limitUsd: 20 },
             { id: "cursor", label: "Cursor", usedPercent: 95 },
             { id: "thirdParty", label: "Third Party", usedPercent: 100 },
           ],
@@ -399,6 +399,7 @@ describe("Cursor usage TUI plugin", () => {
     expect(of("▼")).toEqual(["base"])
     expect(of(" · Pro")).toEqual(["muted"])
     expect(of("Total 75.00% left")).toEqual(["base"])
+    expect(of("Included: $5.00 of $20.00 used")).toEqual(["muted"])
     expect(of("Cursor 5.00% left")).toEqual(["err"])
     expect(of("Third Party 0.00% left")).toEqual(["err"])
     expect(of("━".repeat(27))).toEqual(["accent"])

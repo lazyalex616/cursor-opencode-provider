@@ -148,7 +148,7 @@ describe("normalizeCursorUsage", () => {
     expect(result.period).toBe("weekly")
     expect(result.resetsAt).toBe(reset)
     expect(result.windowStart).toBe(reset - 7 * DAY)
-    expect(result.lanes).toEqual([{ id: "total", label: "Total", usedPercent: 42.5, spentUsd: 0 }])
+    expect(result.lanes).toEqual([{ id: "total", label: "Total", usedPercent: 42.5 }])
   })
 
   it("keeps the usage without a plan response and takes the cycle end from the plan when usage lacks it", () => {
@@ -480,6 +480,62 @@ describe("usage text", () => {
     expect(view.lines).toEqual([{ text: "Extra usage: $2.50 / $10.00", tone: "normal" }])
   })
 
+  it("adds a lane's included dollars only when Cursor reports both amounts", () => {
+    const view = usageView({
+      snapshot: snapshot({
+        lanes: [
+          // Bonus usage: the included amount is spent while the percentage still has room.
+          { id: "total", label: "Total", usedPercent: 45, spentUsd: 400, limitUsd: 400 },
+          { id: "cursor", label: "Cursor", usedPercent: 30, spentUsd: 3 },
+          { id: "thirdParty", label: "Third Party", usedPercent: 90, limitUsd: 10 },
+        ],
+      }),
+    }, NOW, "details")
+    const [cursor, thirdParty, total] = view.cards.map((card) => card.details.map((line) => line.text))
+    expect(total!.at(-1)).toBe("Included: $400.00 of $400.00 used")
+    expect(view.cards[2]!.details.at(-1)!.tone).toBe("muted")
+    expect([...cursor!, ...thirdParty!].filter((line) => line.startsWith("Included"))).toEqual([])
+    expect(view.summary).toBe("剩余 55.00%")
+  })
+
+  it("keeps the reported percentage and extra usage without inventing included spend", () => {
+    for (const includedSpend of [undefined, null, "", "invalid", "0x0", false, -1, Infinity, NaN]) {
+      const snapshot = normalizeCursorUsage({
+        planUsage: { totalPercentUsed: 50, limit: 2000, includedSpend, autoPercentUsed: 25, autoSpend: includedSpend, autoLimit: 1000 },
+        spendLimitUsage: { individualUsed: 250, individualLimit: 1000 },
+      }, undefined, NOW)
+      const view = usageView({ snapshot }, NOW, "details")
+      expect(view.cards.map(card => card.details)).toEqual([[], []])
+      expect(view.summary).toBe("剩余 50.00%")
+      expect(view.lines[0]!.text).toBe("Extra usage: $2.50 / $10.00")
+    }
+    const limitOnly = normalizeCursorUsage({ planUsage: { limit: 2000 } }, undefined, NOW)
+    expect(limitOnly.lanes).toEqual([{ id: "total", label: "Total", usedPercent: 0, limitUsd: 20 }])
+    expect(usageView({ snapshot: limitOnly }, NOW, "details").cards[0]!.details).toEqual([])
+  })
+
+  it("shows an explicit zero after caching, but not a legacy total's ambiguous zero", () => {
+    const empty = normalizeCursorUsage({}, undefined, NOW)
+    for (const current of [
+      normalizeCursorUsage({ planUsage: { includedSpend: 0, limit: 2000 } }, undefined, NOW),
+      normalizeCursorUsage({ plan_usage: { included_spend: "0", limit: "2000" } }, undefined, NOW),
+      applyUsageSummary(empty, { individualUsage: { plan: { used: 0, limit: 2000 } } }),
+    ]) {
+      const cached = parseCursorUsageSnapshot(JSON.parse(JSON.stringify(current)))!
+      expect(usageView({ snapshot: cached }, NOW, "details").cards[0]!.details[0]!.text).toBe("Included: $0.00 of $20.00 used")
+    }
+    for (const [spentUsd, limitUsd] of [[0, 20], [null, 20], ["0", 20], [1, 0], [1, -1], [1, Infinity]]) {
+      const cached = parseCursorUsageSnapshot({ ...empty, lanes: [
+        { id: "total", label: "Total", usedPercent: 50, spentUsd, limitUsd },
+        { id: "cursor", label: "Cursor", usedPercent: 0, spentUsd: 0, limitUsd: 10 },
+      ] })!
+      const view = usageView({ snapshot: cached }, NOW, "details")
+      expect(view.cards[0]!.details[0]!.text).toBe("Included: $0.00 of $10.00 used")
+      expect(view.cards[1]!.details).toEqual([])
+      expect(view.summary).toBe("剩余 50.00%")
+    }
+  })
+
   it("labels a weekly total, a team budget, a used-up lane and a failed refresh", () => {
     const weekly = snapshot({
       period: "weekly",
@@ -502,7 +558,7 @@ describe("usage text", () => {
     expect(view.cards[0]!.details[0]!.text).toBe("On pace · Lasts until reset")
     const bare = usageView({ snapshot: snapshot({ windowStart: undefined, resetsAt: undefined }) }, NOW, "details")
     expect(bare.cards[0]).not.toHaveProperty("reset")
-    expect(bare.cards[0]!.details).toEqual([])
+    expect(bare.cards[0]!.details).toEqual([{ text: "Included: $3.00 of $10.00 used", tone: "muted" }])
   })
 
   it("explains loading, missing usage and unavailability", () => {
