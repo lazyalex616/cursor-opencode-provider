@@ -4045,6 +4045,7 @@ async function startSession(
     toolCatalog: sessionKey && !sessionGenerate ? snapshotToolCatalog(sessionKey) : structuredClone(tools),
     currentTools,
     knownMcpServers,
+    configuredPlugins: { plugin: mergedConfig.plugin, plugins: mergedConfig.plugins },
     stream,
     frames: stream.frames()[Symbol.asyncIterator](),
     pending: new Map(),

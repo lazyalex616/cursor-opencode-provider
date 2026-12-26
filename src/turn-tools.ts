@@ -182,6 +182,7 @@ export async function refreshHeldSessionToolCatalog(
     && getFrozenRequestContext(conversationId)
   ) {
     const mergedConfig = {
+      ...session.configuredPlugins,
       mcp: Object.fromEntries((session.knownMcpServers ?? []).map((id) => [id, {}])),
     } as OpencodeJson
     await getOrBuildRequestContext(conversationId, {
