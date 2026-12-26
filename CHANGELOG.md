@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- A rejected video no longer interrupts the next request when it resumes after a tool call.
 - Block shell, delegated and alternate file reads that could turn a strict video request into extracted frames. A late quota response for an old login cannot replace the new selection.
 
 ## [0.15.0] - 2026-12-26

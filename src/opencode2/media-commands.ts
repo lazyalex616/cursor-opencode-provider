@@ -76,11 +76,24 @@ function localMediaRejection(item: Record<string, unknown> | undefined): boolean
       (value.includes(MEDIA_REJECTION_PREFIX) || LEGACY_MEDIA_REJECTIONS.some(prefix => value.startsWith(prefix))))
 }
 
+// Context is rebuilt after each tool step. Use the same user boundary for
+// both history cleanup and tool restrictions, even after a later tool ran.
+function activeUserBatch(event: SessionContext) {
+  let end = event.messages.length
+  while (end > 0) {
+    const last = event.messages[end - 1]
+    if (last?.role === "user" && !hostTailNote(last)) break
+    end--
+  }
+  const messages = event.messages.slice(0, end)
+  const batch = messages.slice(userBatchStart(messages)).filter(m => m.role === "user" && !hostTailNote(m))
+  return { end, batch }
+}
+
 export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"], strictNative = false) {
   if (!context || event.agent === "compaction") return
   const cursor = event.model.providerID === CURSOR_PROVIDER_ID
-  const tail = event.messages.slice(userBatchStart(event.messages))
-    .filter(m => m.role === "user" && typeof m.id === "string" && !hostTailNote(m))
+  const tail = activeUserBatch(event).batch.filter(m => typeof m.id === "string")
   if (tail.length < 2) return
   // A queued command can be refused after a provider switch. Its metadata
   // still belongs to us, but attachments on other providers never do.
@@ -113,15 +126,8 @@ export async function leaveFailedMediaInHistory(event: SessionContext, context: 
  * Only narrow the existing catalog. The provider still has to supply the native tool. */
 export function scopeMediaRequest(event: SessionContext, options: NativeMediaOptions,
   wireId: string | undefined, commands: boolean, primary = true): void {
-  let end = event.messages.length
-  while (end > 0) {
-    const last = event.messages[end - 1]
-    if (last?.role === "user" && !hostTailNote(last)) break
-    end--
-  }
+  const { end, batch } = activeUserBatch(event)
   if (!end) return
-  const messages = event.messages.slice(0, end)
-  const batch = messages.slice(userBatchStart(messages)).filter(m => m.role === "user" && !hostTailNote(m))
   const requests = commands ? batch.map(m => asRecord(m.metadata)?.[GENERATION_OPTION])
     .filter(kind => kind === "image" || kind === "video") : []
   const kind = requests[0]

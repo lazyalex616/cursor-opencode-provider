@@ -298,6 +298,20 @@ describe("strict video path requests", () => {
     expect(current.tools.shell).toBeDefined()
   })
 
+  it("keeps a rejected video out after the next request runs a tool", async () => {
+    const next = { ...message("read check.txt"), id: "b" }
+    const steps = [{ role: "assistant", content: [] }, { role: "tool", content: [] }]
+    const current = event([path, next, ...steps])
+    await leaveFailedMediaInHistory(current, async () => [
+      { type: "user", id: "a" },
+      { type: "idle", outcome: "failed", error: { message: "Grok Build attachment rejected: Strict native video" } },
+      { type: "user", id: "b" },
+    ], true)
+    expect(current.messages).toEqual([next, ...steps])
+    scopeMediaRequest(current, strict, "gpt-6.3-astra", true)
+    expect(current.tools.shell).toBeDefined()
+  })
+
   it("scopes only the active batch and never invents a reader grant", async () => {
     for (const messages of [[path], [path, { role: "assistant", content: [] }, { role: "tool", content: [] }]]) {
       const current = event(messages)
