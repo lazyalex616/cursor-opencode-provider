@@ -55,7 +55,11 @@ export function mediaIssue(mime: string, wire: string, options: NativeMediaOptio
   if (mime === "application/pdf" && !access.pdf) return "Native PDF input is unavailable on the selected Grok Build model."
   if (mime.startsWith("video/")) {
     if (!supported.has(mime)) return "Only inline MP4 and WebM are supported."
-    if (!access.video) return "This Grok Build model cannot receive native inline video. Select a model configured for video input."
+    if (!access.video) {
+      const target = /^[a-z0-9._-]{1,100}$/i.test(wire) ? wire : "the selected model"
+      return `The attached ${mime === "video/mp4" ? "MP4" : "WebM"} was not sent. ` +
+        `Grok Build has no native inline video input enabled for ${target}. Remove the attachment or choose a video model.`
+    }
   }
 }
 
@@ -116,7 +120,8 @@ async function authorize(ctx: Reader, sessionID: string, agent: string | undefin
 }
 
 function intakeThreshold(mime: string, options: NativeMediaOptions) {
-  if (options.strictNative && mime.startsWith("video/")) return 0
+  // Even a short inline clip must survive a steer and the generic SDK adapter.
+  if (mime.startsWith("video/")) return 0
   if (!mime.startsWith("image/")) return HOST_INLINE_BYTES
   return options.originalImages ? 0 : options.maxAttachmentBytes ? 288 * 1024 : HOST_INLINE_BYTES
 }
@@ -160,7 +165,7 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     }
     // Leave the path in the message: the model opens it with cursor_watch_video,
     // which checks permissions, converts the clip and attaches it to this conversation.
-    if (!options.strictNative && ctx.permission?.assert && CONVERTIBLE.test(path.extname(file).toLowerCase()) && nativeAccess(options, wire).video) {
+    if (ctx.permission?.assert && CONVERTIBLE.test(path.extname(file).toLowerCase()) && nativeAccess(options, wire).video) {
       const line = "Attached file: `" + file + "`"
       if (!event.prompt.text.split(/\r?\n/).includes(line)) event.prompt.text += (event.prompt.text ? "\n" : "") + line
       return true
@@ -170,7 +175,7 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     // The default prompt hook validates explicit references and handles
     // desktop video. Larger local-file reads require an explicit size policy.
     if (!fromDesktop && capturedPaths.has(file)) return true
-    const originalVideo = (fromDesktop || options.strictNative) && mime.startsWith("video/")
+    const originalVideo = fromDesktop && mime.startsWith("video/")
     if (!options.maxAttachmentBytes && !(options.originalImages && mime.startsWith("image/")) && !originalVideo) return false
     const directory = await authorize(ctx, event.sessionID, session.agent, file)
     const info = await stamp(file, directory).catch(() => undefined)

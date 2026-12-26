@@ -80,29 +80,12 @@ describe("cursor_watch_video", () => {
     expect(result.content).toStartWith("A red square.")
   }))
 
-  it("prevents model changes and conversion even if strict tool parameters are forged", () => fixture(async f => {
-    const tools: ToolDefinition[] = []
-    const ctx = { ...f.host, model: {} } as PluginContext
-    registerWatchVideoTool({ add: t => { tools.push(t) } }, ctx, f.open, 0, true)
-    expect(tools).toHaveLength(0)
-    registerWatchVideoTool({ add: t => { tools.push(t) } }, ctx, f.open, 180, true)
-    const tool = tools[0]!
-    expect(tool.input).toMatchObject({ additionalProperties: false })
-    expect(Object.keys((tool.input as any).properties)).toEqual(["path", "question"])
-    const watch = (extra: object) => tool.execute({ path: "clip.mp4", question: "?", ...extra }, f.context)
-    for (const extra of [{}, { model: "gemini-4-neon" }, { path: "clip.mov" }, { start: 0 }, { end: 5 }]) {
-      await expect(watch(extra)).rejects.toThrow("Strict native video")
-    }
-    expect(f.opened).toEqual([])
-    expect(f.asked).toEqual([])
-  }))
-
-  it.skipIf(!hasFfmpeg)("strict mode stages an unchanged clip and never falls back when it will not fit", () => fixture(async f => {
+  it.skipIf(!hasFfmpeg)("stages a whole clip only for its own session and uses a separate request when it will not fit", () => fixture(async f => {
     const file = path.join(f.directory, "clip.mp4")
     expect(spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=2:duration=1", file],
       { windowsHide: true }).status).toBe(0)
     const bytes = fs.readFileSync(file)
-    const watch = () => watchVideo({ path: "clip.mp4", question: "?" }, f.host, f.context, f.open, true)
+    const watch = () => f.watch({ path: "clip.mp4", question: "?" })
     const offer = { sessionID: f.context.sessionID, limit: bytes.length, maxBytes: bytes.length, maxSeconds: 10 }
     try {
       offerVideoInjection(f.context.id, { ...offer, sessionID: "other" })
@@ -111,13 +94,16 @@ describe("cursor_watch_video", () => {
       expect((await watch()).output).toMatchObject({ attached: true, converted: false })
       expect(takeStagedVideo(f.context.id, "other")).toBeUndefined()
       expect(Buffer.from(takeStagedVideo(f.context.id, f.context.sessionID)!.data)).toEqual(bytes)
-      for (const limits of [{ limit: 1 }, { maxBytes: 1 }, { maxSeconds: 0.1 }]) {
+      expect(f.opened).toEqual([])
+      for (const limits of [{ maxBytes: 1 }, { maxSeconds: 0.1 }]) {
         offerVideoInjection(f.context.id, { ...offer, ...limits })
-        await expect(watch()).rejects.toThrow("Strict native video")
+        const result = await watch()
+        expect(result.output).toMatchObject({ converted: false, answer: "A red square." })
+        expect(result.content).toContain("A separate request was used")
         expect(takeStagedVideo(f.context.id, f.context.sessionID)).toBeUndefined()
       }
-      expect(f.opened).toEqual([])
-      expect(f.asked.map(a => a.action)).toEqual(["read", "read", "read", "read"])
+      expect(f.opened).toHaveLength(2)
+      expect(f.asked.map(a => a.action)).toEqual(["read", "read", "read"])
     } finally { takeStagedVideo(f.context.id, f.context.sessionID) }
   }), 30_000)
 
@@ -233,7 +219,8 @@ describe("cursor_watch_video", () => {
     const ctx = { ...f.host, model: { list: async () => ({ data: [] }) } } as unknown as PluginContext
     registerWatchVideoTool({ add: t => { tools.push(t) }, get: () => ({}) as ToolDefinition }, ctx, f.open)
     expect(tools).toHaveLength(0)
-    registerWatchVideoTool({ add: t => { tools.push(t) } }, ctx, f.open)
+    registerWatchVideoTool({ add: t => { tools.push(t) } }, ctx, f.open, 0)
+    expect(Object.keys((tools[0]!.input as any).properties)).toEqual(["path", "question", "start", "end", "model"])
     expect(tools[0]).toMatchObject({ name: WATCH_VIDEO_TOOL, options: { codemode: false, permission: "read" } })
     expect(isWatchVideoTool(WATCH_VIDEO_TOOL, WATCH_VIDEO_DESCRIPTION)).toBe(true)
     expect(isWatchVideoTool(WATCH_VIDEO_TOOL, "Another tool")).toBe(false)

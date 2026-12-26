@@ -370,7 +370,6 @@ Native media is on by default. Without a `nativeMedia` plugin option the provide
     "pdfPages": true,
     "imagePaths": true,
     "videoModels": ["gemini-*"],
-    "strictNative": false,
     "generatedVideo": true,
     "restrictAttachmentTools": false
   },
@@ -418,7 +417,7 @@ OpenCode's original read tool handles the actual path and permissions. If the ho
 
 OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for every `cursor` model and for subagents. It takes a `path` and a `question`, with optional `start`, `end` (seconds) and `model`. It is registered while `videoModels` is not empty and the host offers permission checks; other providers' requests do not list it.
 
-Set `nativeMedia.strictNative` to `true` for original images and video in the selected model's own conversation. This setting takes precedence over `originalImages: false`. Attach a whole MP4 or WebM directly, or ask the configured video model to open the file with `cursor_watch_video`. In strict mode the tool accepts only `path` and `question`, uses `ffprobe` to check the duration and rejects an unreadable, oversized or overlong clip. It cannot convert, cut a range, switch models or start a separate request. A zero `videoInjectSeconds` disables the tool in strict mode. Direct video attachments still work under the attachment limits above. For a direct attachment or a recognized request to watch a local path, the provider withholds shell, delegation and arbitrary execution tools for that turn. Regular file tasks such as renaming a clip keep their tools. Path detection looks at the request text and extension, so attach the original file when the path is ambiguous. A matching receipt confirms the bytes reached the conversation checkpoint. It cannot prove how the service sampled them or whether the answer is correct.
+Attach a whole MP4 or WebM directly to send the original bytes to a model with video input. A text mention of a local filename, including one in a compacted summary or tool result, does not count as an attachment or change tool permissions. A matching receipt confirms the bytes reached the conversation checkpoint. It cannot prove how the service sampled them or whether the answer is correct.
 
 By default a model can also advertise video input in the catalog. An explicit denial wins over any match. If you supply `videoModels`, only your patterns are eligible and an empty list disables video. A model name or an image-input flag alone does not establish native video support.
 

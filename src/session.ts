@@ -346,8 +346,6 @@ export type CursorSession = {
   copyInputImages?: boolean
   /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
   mediaRequest?: { scope: string; bytes: number }
-  /** Turn-local restriction survives host tool continuations and checkpoint resumes. */
-  strictVideoTurn?: import("./strict-video.js").StrictVideoTurn
   /** The original user action owns the clip receipt across checkpoint resumes. */
   videoTurn?: { messageId: string; hashes: readonly string[]; followups?: Set<string> }
   /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */

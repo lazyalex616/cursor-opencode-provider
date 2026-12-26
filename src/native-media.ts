@@ -14,8 +14,6 @@ export type NativeMediaOptions = Readonly<AttachmentCaps> & {
   readonly videoModels?: readonly string[]
   /** Per-plugin published inventory. Never taken directly from plugin settings. */
   readonly videoInputClaims?: ReadonlyMap<string, boolean>
-  /** Keep image bytes and require original video in the current conversation. */
-  readonly strictNative?: boolean
   /** Optional hint to Grok Build for the original video. No resampling is done locally. */
   readonly videoFps?: number
   /**
@@ -75,14 +73,12 @@ export function parseNativeMedia(value: unknown): NativeMediaOptions | undefined
   const flag = (v: unknown, fallback: boolean | undefined): boolean => typeof v === "boolean" ? v : fallback === true
   const pdfModels = list(options.pdfModels, defaults.pdfModels)
   const videoModels = list(options.videoModels, defaults.videoModels)
-  const strictNative = options.strictNative === true
-  const originalImages = strictNative || options.originalImages === true
+  const originalImages = options.originalImages === true
   const generatedVideo = flag(options.generatedVideo, defaults.generatedVideo)
   const imagePaths = flag(options.imagePaths, defaults.imagePaths)
   const caps = attachmentCaps(options)
   if (pdfModels.length || videoModels.length || generatedVideo || imagePaths || originalImages || Object.keys(caps).length) {
     return { ...caps, pdfModels, pdfPages: flag(options.pdfPages, defaults.pdfPages), videoModels, imagePaths, generatedVideo,
-      ...(strictNative ? { strictNative: true } : {}),
       ...(originalImages ? { originalImages: true } : {}),
       // Reject an invalid setting only on a video turn. Plugin setup must still expose the other models.
       ...(options.videoFps !== undefined ? { videoFps: typeof options.videoFps === "number" ? options.videoFps : NaN } : {}),

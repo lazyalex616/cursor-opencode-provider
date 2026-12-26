@@ -386,7 +386,6 @@ import {
 import { isCompactionSession } from "./compaction-marker.js"
 import { resolveSessionWorkspaceRoot } from "./session-directory.js"
 import { ATTACHMENT_OPTION, attachmentLimits, HOST_INLINE_BYTES, MAX_RUN_BYTES, observeRequestLimit, requestBudget } from "./attachment-limits.js"
-import { requestsVideoPath, STRICT_VIDEO_PATH, strictVideoTool, videoFileTarget } from "./strict-video.js"
 import { GENERATION_OPTION, isPdfPart, MEDIA_REJECTION_PREFIX, nativeAccess, nativeSelection, readPdfPart, restoreSelectedVideos, VIDEO_UNVERIFIED_NOTICE, type NativeMediaOptions } from "./native-media.js"
 import {
   DEFAULT_VIDEO_INJECT_SECONDS, INJECTION_GRAPH_FACTOR, isWatchVideoTool, offerVideoInjection, takeStagedVideo,
@@ -2193,15 +2192,6 @@ async function compactionStream(
 }
 
 // An intentionally reduced video catalog still belongs to the main conversation.
-function strictVideoPath(call: LanguageModelV3CallOptions, options: CreateCursorOptions): boolean {
-  if (!options.nativeMedia?.strictNative || call.providerOptions?.cursor?.[GENERATION_OPTION]) return false
-  if (call.providerOptions?.cursor?.[STRICT_VIDEO_PATH] === true) return true
-  // Also protect SDK callers without the OpenCode hook. A tool-free helper
-  // (e.g. title generation) may carry the same prompt, but cannot run a shell.
-  return !!call.tools?.length && call.prompt.slice(userBatchStart(call.prompt)).some(m =>
-    m.role === "user" && !hostTailNote(m) && requestsVideoPath(m))
-}
-
 function hasNativeVideo(call: LanguageModelV3CallOptions, options: CreateCursorOptions): boolean {
   return !!options.nativeMedia && !call.providerOptions?.cursor?.[GENERATION_OPTION]
     && call.prompt.slice(userBatchStart(call.prompt)).some(message =>
@@ -2228,7 +2218,7 @@ async function doStreamImpl(
   }
   const rewriteSessionKey = sessionKeyForCall
   const rewriteTools = extractTools(callOptions)
-  const directVideo = !sessionGenerate && (hasNativeVideo(callOptions, options) || strictVideoPath(callOptions, options))
+  const directVideo = !sessionGenerate && hasNativeVideo(callOptions, options)
   const reducedHelper = admission.sideRun || (
     !directVideo && !sessionGenerate && !!rewriteSessionKey && rewriteTools.length > 0
     && shouldIsolateInSessionHelper(rewriteSessionKey, rewriteTools, extractToolResults(callOptions.prompt))
@@ -2712,7 +2702,6 @@ export async function pumpWithRecovery(input: {
             conversationId: pumpedSession.conversationId,
             checkpoint: Uint8Array.from(checkpoint),
             ...(pumpedSession.videoTurn ? { videoTurn: pumpedSession.videoTurn } : {}),
-            ...(pumpedSession.strictVideoTurn ? { strictVideoTurn: pumpedSession.strictVideoTurn } : {}),
           }
         : { kind: "rebase", ...(input.canRebaseFromHistory?.(pumpedSession) ? { reason: "completed-tool-results" as const } : {}) }
     resumedAttempt = recovery.kind === "resume"
@@ -3029,7 +3018,7 @@ async function resendRefusedGzipRun(session: CursorSession, error: unknown, sign
 
 export type CursorRunRecovery =
   | { kind: "rebase"; reason?: "checkpoint-unusable" | "unfinished-prior-run" | "completed-tool-results" }
-  | { kind: "resume"; conversationId: string; checkpoint: Uint8Array; videoTurn?: CursorSession["videoTurn"]; strictVideoTurn?: CursorSession["strictVideoTurn"] }
+  | { kind: "resume"; conversationId: string; checkpoint: Uint8Array; videoTurn?: CursorSession["videoTurn"] }
 
 const heartbeatWritePendingBySession = new WeakMap<CursorSession, boolean>()
 /** Runs whose first current category breakdown was checked for missing rules. */
@@ -3405,28 +3394,16 @@ async function startSession(
   const resumedVideo = startOptions?.recovery?.kind === "resume" ? startOptions.recovery.videoTurn : undefined
   const nativeVideoTurn = !isCompaction && !!options.nativeMedia && !providerOptions?.[GENERATION_OPTION]
     && (!!resumedVideo || hasNativeVideo(callOptions, options))
-  const resumedStrict = startOptions?.recovery?.kind === "resume" ? startOptions.recovery.strictVideoTurn : undefined
-  const strictVideoTurn = resumedStrict ?? (!isCompaction && !sessionGenerate && options.nativeMedia?.strictNative
-    ? nativeVideoTurn ? "attachment" : strictVideoPath(callOptions, options) ? "path" : undefined : undefined)
-  const available = currentDefinitions(toolState.advertisedTools, incomingTools, toolState.allowTools, callOptions.toolChoice)
-  const currentTools = strictVideoTurn
-    ? available.filter(tool => strictVideoTool(strictVideoTurn, tool.name, tool.description))
-    : nativeVideoTurn ? [] : available
-  const tools = strictVideoTurn || nativeVideoTurn ? currentTools : toolState.advertisedTools
-  const allowTools = strictVideoTurn ? currentTools.length > 0 : !nativeVideoTurn && toolState.allowTools
-  if (strictVideoTurn === "path") {
-    const wire = resolveCursorWireModelId(providerOptions, modelId)
-    if (!nativeAccess(options.nativeMedia, wire).video) rejectMedia("Strict native video: this model has no enabled video input.")
-    if (!resumedStrict && !currentTools.some(tool => tool.name === WATCH_VIDEO_TOOL)) {
-      rejectMedia("Strict native video: the authorized video reader is unavailable. Attach the original MP4 or WebM directly.")
-    }
-  }
+  const currentTools = nativeVideoTurn ? []
+    : currentDefinitions(toolState.advertisedTools, incomingTools, toolState.allowTools, callOptions.toolChoice)
+  const tools = nativeVideoTurn ? [] : toolState.advertisedTools
+  const allowTools = !nativeVideoTurn && toolState.allowTools
   const currentToolNames = new Set(currentTools.map(tool => tool.name))
   let recovery = startOptions?.recovery
   const unfinishedPriorRun = recovery?.kind === "rebase" && recovery.reason === "unfinished-prior-run"
   let resumeRecovery = recovery?.kind === "resume" ? recovery : undefined
   let resuming = !!resumeRecovery
-  const lifecycle = !nativeVideoTurn && !strictVideoTurn && !allowTools && !isCompaction && !sessionGenerate && (!recovery || unfinishedPriorRun || isolateHelper)
+  const lifecycle = !nativeVideoTurn && !allowTools && !isCompaction && !sessionGenerate && (!recovery || unfinishedPriorRun || isolateHelper)
   // Isolated helpers and `session.generate` Runs must not own the parent's
   // openCodeSessionId or change its sticky conversation: registerSession would
   // otherwise supersede a held Run, and turn provenance would pass the host's history.
@@ -3472,7 +3449,7 @@ async function startSession(
   // frozen baseline carries the ordinary guidance.
   // The video instruction travels in this action's user text. A frozen
   // text-only rule would keep discouraging tools on the next ordinary turn.
-  const interactionGuidance = nativeVideoTurn || strictVideoTurn ? undefined : buildOpenCodeInteractionGuidance(isCompaction ? cursorTools : liveAliases.advertisedTools, false, workspaceRoot, {
+  const interactionGuidance = nativeVideoTurn ? undefined : buildOpenCodeInteractionGuidance(isCompaction ? cursorTools : liveAliases.advertisedTools, false, workspaceRoot, {
     knownMcpServers,
     allowTools: allowTools || isCompaction,
     currentToolNames: isCompaction ? undefined : currentToolNames,
@@ -3931,12 +3908,8 @@ async function startSession(
   // seed a new Cursor conversation from OpenCode's authoritative history.
   const cursorMode = getActiveCursorMode(sessionKey)
   const runId = crypto.randomUUID()
-  const videoInstruction = strictVideoTurn
-    ? (strictVideoTurn === "path"
-      ? "Use cursor_watch_video to attach the original local video to this conversation."
-      : "Use the original attached video directly.") +
-      " If unavailable, report that limitation. Do not extract frames, convert, delegate or use another model."
-    : nativeVideoTurn ? "Use the original attached video directly. If it is unavailable, say so. Do not extract frames, run tools or delegate. Leave any follow-up operations for a separate turn." : ""
+  const videoInstruction = nativeVideoTurn
+    ? "Use the original attached video directly. If it is unavailable, say so. Do not extract frames, run tools or delegate. Leave any follow-up operations for a separate turn." : ""
   const reqBytes = buildRunRequest({
     messageId: runId,
     text: videoInstruction ? userText + "\n\n" + videoInstruction : userText,
@@ -4080,7 +4053,6 @@ async function startSession(
     cacheDir,
     resumeCheckpoint: undefined,
     videoTurn: videoHashes ? { messageId: runId, hashes: videoHashes } : resumedVideo,
-    strictVideoTurn,
     ...(mediaAccess.video && allowTools && !isCompaction && !nativeVideoTurn
       ? { videoInput: conversationVideoInput(options.nativeMedia, inputLimits.maxInlineVideoBytes, providerOptions?.videoFps) }
       : {}),
@@ -7906,19 +7878,7 @@ export async function pump(
       // Include final edit notices in the snapshot used on a resumed conversation.
       settleOpenEarlyRows()
       const missingGeneration = missingGenerationNotice(session.nativeMedia)
-      if (!session.hostInterrupted) {
-        const confirmed = videosConfirmed(session)
-        if (session.strictVideoTurn) {
-          const direct = session.strictVideoTurn === "attachment"
-          const source = direct ? "original attachment" : "original file via cursor_watch_video"
-          const delivered = direct ? !!session.videoTurn : !!session.videoInjections?.size &&
-            ![...session.videoInjections.values()].some(video => video.failed)
-          emitEditNotice(!delivered
-            ? "Grok Build: no confirmed original video for this request. Treat the video analysis as unverified."
-            : confirmed ? "Grok Build: native video received (" + source + ", checkpoint matched)."
-            : "Grok Build: sent " + source + ". " + VIDEO_UNVERIFIED_NOTICE)
-        } else if (!confirmed) emitEditNotice(VIDEO_UNVERIFIED_NOTICE)
-      }
+      if (!session.hostInterrupted && !videosConfirmed(session)) emitEditNotice(VIDEO_UNVERIFIED_NOTICE)
       if (missingGeneration && !session.hostInterrupted && !isPlanTurnEnding()) emitEditNotice(missingGeneration)
       trace(`turn_ended raw wire fields: ${debugWalkTurnEnded(payload)}`)
       endFrameTurn(session)
@@ -8194,19 +8154,6 @@ export async function pump(
             ? CREATE_PLAN_NOT_APPROVED_REASON
             : "The host agent is switching. End this turn; the next agent continues the work.",
             session.planReviewDeclined ? "plan execution declined" : "agent handoff")) return
-          disposeExecCall()
-          if (closeIfParallelStepComplete()) return
-          continue
-        }
-        // Check the parsed exec before any local runtime helper, background
-        // wrapper, or host bridge. This also covers streaming/Pi shells and
-        // qualified MCP calls despite an older, frozen request context.
-        if (parsed && session.strictVideoTurn && (!advertisedToolNameSet.has(parsed.toolName)
-          || isShellResultField(parsed.resultField) || shellPolicyFromMetadata(parsed.resultMetadata)
-          || (parsed.toolName === "read" && videoFileTarget(opencodePathArg(parsed.args)))
-          || (parsed.toolName === "grep" && (videoFileTarget(parsed.args.path) || videoFileTarget(parsed.args.include))))) {
-          if (!await rejectExec(parsed, "Strict native video: this tool is unavailable. Use the original video only.",
-            "strict native video")) return
           disposeExecCall()
           if (closeIfParallelStepComplete()) return
           continue
