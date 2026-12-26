@@ -423,6 +423,31 @@ describe("direct video recovery", () => {
     expect(answer.text).toContain("unverified")
   })
 
+  it.each([true, false])("matches an original video across owned notes and steers only (owned=%s)", async owned => {
+    const id = "ses_original_followups"
+    const field = (tag: number, data: Uint8Array | string) =>
+      protobuf.Writer.create().uint32(tag * 8 + 2).bytes(Buffer.from(data)).finish()
+    handler = (run, stream) => {
+      const session = sessionManager.findOpenByOpenCodeSessionId(id)!
+      session.videoTurn!.followups = new Set(["note", "steer"])
+      const cp = [makeCheckpoint(100, 1000, "partial")]
+      for (const messageId of [run.messageId, "note", owned ? "steer" : "another-run"]) {
+        const turn = "turn-" + messageId
+        setConversationBlob(run.conversationId, Buffer.from(turn), field(1, field(1, messageId)))
+        const body = [field(2, messageId)]
+        if (messageId === run.messageId) body.push(field(3, field(23, field(8, webm))))
+        setConversationBlob(run.conversationId, Buffer.from(messageId), Buffer.concat(body))
+        cp.push(field(8, turn))
+      }
+      stream.write(serverFrame({ conversation_checkpoint_update: Buffer.concat(cp) }))
+      stream.write(text("done"))
+      stream.end(ended())
+    }
+    const answer = await runModel(id, [clip], strict)
+    expect(answer.text.includes("original attachment, checkpoint matched")).toBe(owned)
+    expect(answer.text.includes("unverified")).toBe(!owned)
+  })
+
   it.each(["continue", "repeat", "wrong clip", "wrong message", "refuse tool", "strict"])("keeps the original action on resume: %s", async mode => {
     const field = (tag: number, data: Uint8Array | string) =>
       protobuf.Writer.create().uint32(tag * 8 + 2).bytes(Buffer.from(data)).finish()

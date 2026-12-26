@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-26
+
+### Fixed
+
+- A direct video could appear unconfirmed when the host added a note after a tool call or the user added a message during the same response. The receipt now recognizes messages sent by that run and still checks the original bytes and message ID.
+- Strict mode recognizes quoted attachment paths and questions such as “What is in the clip?” even if attachment metadata is missing.
+
 ## [0.16.0] - 2026-12-26
 
 ### Breaking Changes
