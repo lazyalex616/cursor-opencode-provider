@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-26
+
+### Breaking Changes
+
+- The terminal and Desktop entries now open one quota panel. Remove any standalone quota sidebar from the same profile. Use `/quota` to refresh and select a provider card to manage accounts. The default `./rpc` export describes `quota`. The server still answers `cursor.usage` for existing clients.
+
+### Added
+
+- See Grok Build, GitHub Copilot and ChatGPT allowances together. Switch saved logins, sign in through OpenCode or remove a login after confirmation. ChatGPT subscriptions are separate from API keys.
+- Strict native video turns now report the original upload route. With a local path, ask to watch the clip and the model can request the original through `cursor_watch_video`. A model with no video input gets an explicit error. Normal coding turns retain their usual tools.
+- Honor explicit video input signals from the model catalog. A negative signal overrides a wildcard. A hand-written list still controls opt-in when no signal exists.
+
+### Fixed
+
+- Block shell, delegated and alternate file reads that could turn a strict video request into extracted frames. A late quota response for an old login cannot replace the new selection.
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

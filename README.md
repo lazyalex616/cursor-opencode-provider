@@ -34,7 +34,7 @@ This project is an enhanced and fixed version of [oakimov/cursor-opencode-provid
 - Switching models keeps completed tool results, errors and interruptions in history.
 - Each request uses the current tool list and permissions; withdrawn tools stay withdrawn.
 - Edits keep CRLF files intact; on Windows, no console window flashes at the start of a turn.
-- The usage sidebar also works for Enterprise and team members.
+- **One quota panel.** See Grok Build, GitHub Copilot and ChatGPT usage. Select a card to sign in or change the active account.
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -84,7 +84,7 @@ mindmap
 
 <img src="assets/grokbuild/native-media.png" width="720" alt="Illustration: a PDF passes through a local reader and becomes rendered page images; an MP4 goes to the model unchanged; a PNG goes straight to the model, with a dashed line to a permission-checked folder">
 
-By default Gemini receives inline video. The video tool can also call a separate reader or convert a file. To require original media in the selected model’s conversation, set `nativeMedia.strictNative` to `true`. This keeps original images and rejects video that would require conversion, a time range or a second request. It only controls this plugin’s attachment and video tools. See [strict input](docs/opencode-2.md#watching-a-local-video-from-any-model).
+By default Gemini receives inline video. The video tool can also call a separate reader or convert a file. To require original media in the selected model’s conversation, set `nativeMedia.strictNative` to `true`. This keeps original images and rejects video that would require conversion, a time range or a second request. On a recognized video request the provider also restricts tools that could extract frames. The next coding request gets its usual tools. See [strict input](docs/opencode-2.md#watching-a-local-video-from-any-model).
 
 - **PDF pages.** The original PDF is sent first. When the model needs to see scans, figures or layout, it asks for specific pages, and a local reader ported from the Grok Build client renders them as images or extracts their text. Documents over 10 pages need a page selection; at most 20 pages per request. If the reader binary is unavailable on your platform, the original PDF is still sent. The package ships readers for Windows x64 and Linux x64.
 - **Image paths on demand.** Pasted images stay in the conversation. Only when the model asks for an image's file path is it saved, after OpenCode's permission checks; unchanged local files and repeated images are reused instead of copied again.
@@ -135,7 +135,7 @@ can read the session's context without running tools or replacing its checkpoint
 
 The plugin manages your model list automatically. It checks for updates on startup, reload and login changes, then on activity after ten minutes. The [reference](docs/reference.md) covers model variants, retries, image saves, environment variables and the programmatic API. See the [OpenCode 2 guide](docs/opencode-2.md) for host details.
 
-`/cursor-usage` shows or hides the usage display. Set `CURSOR_USAGE_UI=0` to start hidden. The [Desktop composer widget](docs/opencode-2.md#optional-desktop-widget) is optional and loads only when you add its folder. If you already use a separate quota sidebar, leave the widget off to avoid seeing the same allowance twice.
+Open the quota panel in the terminal or Desktop. Select a card to choose an account. Use `/quota` to refresh, `/quota-cursor`, `/quota-copilot` or `/quota-openai` for accounts, and `/quota-language zh` or `en` to change the language. If upgrading from a [separate sidebar or widget](docs/opencode-2.md#usage-limits), remove its plugin entry to avoid duplicate panels.
 
 If `agents.compaction.model` points to another provider, set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` to [use native summaries for Grok Build sessions](docs/opencode-2.md#compaction-with-another-provider).
 

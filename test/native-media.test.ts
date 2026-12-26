@@ -18,6 +18,7 @@ import {
 } from "../src/native-output.js"
 import { modelsToCatalogModelMap } from "../src/opencode2/catalog.js"
 import { leaveFailedMediaInHistory, scopeMediaRequest } from "../src/opencode2/media-commands.js"
+import { watchVideoDescription } from "../src/opencode2/watch-video.js"
 import { selectTurnVideos } from "../src/opencode2/native-video.js"
 import { admitAttachments, includeAttachments } from "../src/opencode2/attachment-input.js"
 import type { PluginContext, SessionContext, SessionPrompt } from "../src/opencode2/types.js"
@@ -241,6 +242,93 @@ const event = (messages: SessionContext["messages"]): SessionContext => ({
     cursor_artifact_save: { description: ARTIFACT_DESCRIPTION, input: {} },
     other: { description: "a second generator", input: {} },
   },
+})
+
+describe("strict video path requests", () => {
+  const strict = parseNativeMedia({ strictNative: true })!
+  const message = (text: string) => ({ role: "user", id: "a", content: [{ type: "text", text }] })
+  const reader = { description: watchVideoDescription(180, true), input: {} }
+  const path = message("视频路径：C:\\Users\\User\\PixPin\\Temp\\demo.mp4")
+  it.each([
+    "视频路径：C:\\Users\\User\\PixPin\\Temp\\demo.mp4",
+    "D:\\local video\\demo.MP4",
+    "帮我看看“C:\\录像\\测试.mp4”讲了什么？",
+    "Watch ./capture.webm",
+    "What two four digit numbers are shown in order in this video? Which direction does the square move, what color is it and what word is spoken? Answer briefly.\nVideo path: C:\\test\\sample.mp4",
+    "这个方块往哪个方向移动？\n视频路径：D:\\录像.mp4",
+    "Which direction does the square move in /work/test.mp4?",
+    "请看看视频内容，讲了什么？\n视频路径：D:\\录像\\改名.mp4",
+    "file:///work/capture.webm",
+    "video path: /work/demo.mp4",
+    "Describe the recording.\n\"/work/demo 1.mp4\"",
+    "看看 demo.mov 中的内容",
+  ])("stops an unsupported video before tool execution: %s", text => {
+    for (const wire of ["gpt-6.3-astra", "claude-opus-5-6", "future-video", undefined]) {
+      expect(() => scopeMediaRequest(event([message(text)]), strict, wire, true)).toThrow("Strict native video")
+    }
+  })
+
+  it.each([
+    "Write a converter that produces movie.mp4",
+    "帮我看看这个文件怎么重命名：D:\\工作\\录像.mp4",
+    "视频路径：D:\\录像.mp4，帮忙移动到下载目录",
+    "视频路径：D:\\录像.mp4\n帮我压缩这个文件",
+    "看一下这个路径是否存在\nC:\\v.mp4",
+    "查看 /tmp/clip.mp4 文件大小和视频格式",
+    "Does this model support video?\nvideo path: /tmp/movie.mp4",
+    "How can I watch /work/draft.mp4 in the browser?",
+    "Please edit the script to rename /tmp/clip.mp4 after encoding",
+    "ffmpeg -i \"C:\\source.mp4\" out.webm",
+    "fix the /tmp/demo.mp4 loader",
+    "Watch https://example.invalid/clip.mp4",
+    "Describe the API\n\x60\x60\x60js\nconst file = '/demo.mp4'\n\x60\x60\x60",
+    "帮我看看这个脚本怎么用 ffmpeg -i test.mp4 out.webm",
+    "看看 /tmp/clip.mp4.ts 的解析函数",
+    "帮我看一下这个文件名匹配正则 \\.mp4$",
+  ])("preserves ordinary tools for non-video work: %s", text => {
+    const current = event([message(text)])
+    scopeMediaRequest(current, strict, pdfModel, true)
+    expect(current.tools.shell).toBeDefined()
+  })
+
+  it("scopes only the active batch and never invents a reader grant", async () => {
+    for (const messages of [[path], [path, { role: "assistant", content: [] }, { role: "tool", content: [] }]]) {
+      const current = event(messages)
+      current.tools.cursor_watch_video = reader
+      current.tools.glob = { description: "glob", input: {} }
+      current.tools.mcp_exec = { description: "shell", input: {} }
+      scopeMediaRequest(current, strict, videoModel, true)
+      expect(Object.keys(current.tools).sort()).toEqual(["cursor_watch_video", "glob", "read"])
+      expect(current.messages).toEqual(messages)
+      expect(current.options).toEqual({ cursorStrictVideoPath: true })
+    }
+    const direct = event([{ role: "user", content: [{ type: "media", media: { mediaType: "video/mp4" } }] }])
+    direct.tools.cursor_watch_video = reader
+    scopeMediaRequest(direct, strict, videoModel, true)
+    expect(Object.keys(direct.tools)).toEqual(["read"])
+    const foreign = { ...event([path]), model: { id: videoModel, providerID: "foreign" } }
+    scopeMediaRequest(foreign, strict, pdfModel, true)
+    expect(foreign.tools.shell).toBeDefined()
+    const disabled = event([path])
+    scopeMediaRequest(disabled, config, pdfModel, true)
+    expect(disabled.tools.shell).toBeDefined()
+    const fake = event([path])
+    fake.tools.cursor_watch_video = { description: "Other tool", input: {} }
+    expect(() => scopeMediaRequest(fake, strict, videoModel, true)).toThrow("reader is unavailable")
+    expect(() => scopeMediaRequest(event([path]), strict, videoModel, true)).toThrow("reader is unavailable")
+    const next = { ...message("Run unit tests"), id: "b" }
+    const later = event([path, { role: "assistant", content: [] }, next])
+    scopeMediaRequest(later, strict, pdfModel, true)
+    expect(later.tools.shell).toBeDefined()
+    const retry = event([path, next])
+    await leaveFailedMediaInHistory(retry, async () => [
+      { type: "user", id: "a" }, { type: "idle", outcome: "failed", error: { message: MEDIA_REJECTION_PREFIX + "Strict native video" } },
+      { type: "user", id: "b" },
+    ], true)
+    scopeMediaRequest(retry, strict, pdfModel, true)
+    expect(retry.messages).toEqual([next])
+    expect(retry.tools.shell).toBeDefined()
+  })
 })
 
 describe("request-local native media", () => {

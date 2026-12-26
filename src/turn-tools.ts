@@ -1,5 +1,6 @@
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { CursorSession } from "./session.js"
+import { strictVideoTool } from "./strict-video.js"
 import { trace, traceToolList } from "./debug.js"
 import { rememberBounded } from "./values.js"
 import { CursorLocalCancellationError } from "./errors.js"
@@ -179,14 +180,16 @@ export async function refreshHeldSessionToolCatalog(
   const knownMcpServers = session.knownMcpServers ?? []
   const webToolAliases = modelToolAliases(advertisedTools, knownMcpServers)
   const cursorTools = webToolAliases.advertisedTools
+  const strict = session.strictVideoTurn
   const current = currentDefinitions(advertisedTools, incomingTools, toolState.allowTools, callOptions.toolChoice)
+    .filter(tool => !strict || strictVideoTool(strict, tool.name, tool.description))
   session.toolCatalog = sessionKey ? snapshotToolCatalog(sessionKey) : structuredClone(advertisedTools)
   session.toolDescriptors = toolsToDescriptors(cursorTools, "opencode", knownMcpServers)
   session.currentTools = current
   session.toolAliases = modelToolAliases(current, knownMcpServers, session.toolCatalog).aliases
   session.hostToolDialect = hostToolDialectFromTools(current, session.hostToolDialect)
   session.subagentCatalog = turnSubagents(current, session.requestContext)
-  session.allowTools = toolState.allowTools
+  session.allowTools = toolState.allowTools && (!strict || current.length > 0)
   session.permittedToolNames = new Set(current.map(tool => tool.name))
   // The live Run already sent RequestContext; do not rewrite it. Grow the
   // conversation overlay so the next user-turn Run reuses those bytes instead

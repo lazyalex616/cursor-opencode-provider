@@ -7,6 +7,8 @@ import { cursorModeRole } from "../protocol/cursor-mode.js"
 import { getActiveCursorMode } from "../protocol/switch-mode.js"
 import { asRecord } from "../values.js"
 import { GENERATION_OPTION, MEDIA_REJECTION_PREFIX, nativeAccess, rejectMedia, userBatchStart, type NativeMediaOptions } from "../native-media.js"
+import { requestsVideoPath, STRICT_VIDEO_PATH, strictVideoTool } from "../strict-video.js"
+import { isWatchVideoTool, WATCH_VIDEO_TOOL } from "../video-injection.js"
 import { hostTailNote } from "../prompt-history.js"
 import { mediaIssue } from "./attachment-input.js"
 import type { PluginContext, SessionContext } from "./types.js"
@@ -74,7 +76,7 @@ function localMediaRejection(item: Record<string, unknown> | undefined): boolean
       (value.includes(MEDIA_REJECTION_PREFIX) || LEGACY_MEDIA_REJECTIONS.some(prefix => value.startsWith(prefix))))
 }
 
-export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"]) {
+export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"], strictNative = false) {
   if (!context || event.agent === "compaction") return
   const cursor = event.model.providerID === CURSOR_PROVIDER_ID
   const tail = event.messages.slice(userBatchStart(event.messages))
@@ -86,6 +88,7 @@ export async function leaveFailedMediaInHistory(event: SessionContext, context: 
     const kind = asRecord(m.metadata)?.[GENERATION_OPTION]
     if (kind === "image" || kind === "video") return true
     if (cursor && asRecord(m.metadata)?.[USER_ATTACHMENTS]) return true
+    if (cursor && strictNative && requestsVideoPath(m)) return true
     return cursor && Array.isArray(m.content) && m.content.some((p: { type: string; media?: { mediaType?: string } }) =>
       p.type === "media" && /^(?:application\/pdf$|image\/|video\/|audio\/)/.test(p.media?.mediaType ?? ""))
   }).map(m => m.id))
@@ -109,7 +112,7 @@ export async function leaveFailedMediaInHistory(event: SessionContext, context: 
 /** Follow the active user batch across tool steps and synthetic host reminders.
  * Only narrow the existing catalog. The provider still has to supply the native tool. */
 export function scopeMediaRequest(event: SessionContext, options: NativeMediaOptions,
-  wireId: string | undefined, commands: boolean): void {
+  wireId: string | undefined, commands: boolean, primary = true): void {
   let end = event.messages.length
   while (end > 0) {
     const last = event.messages[end - 1]
@@ -143,6 +146,19 @@ export function scopeMediaRequest(event: SessionContext, options: NativeMediaOpt
       const issue = mediaIssue(mime, wireId ?? "", options)
       if (issue) rejectMedia(issue)
     }
+  }
+  if (primary && !kind && options.strictNative && (video || batch.some(requestsVideoPath))) {
+    if (!access.video) rejectMedia("Strict native video: this model has no enabled video input. " +
+      "No video was sent. Select a model with video input to analyze the original file.")
+    if (!video) {
+      if (userBatchStart(event.messages) < end &&
+        !isWatchVideoTool(WATCH_VIDEO_TOOL, event.tools?.[WATCH_VIDEO_TOOL]?.description)) {
+        rejectMedia("Strict native video: the authorized video reader is unavailable. Attach the original MP4 or WebM directly.")
+      }
+      event.options = { ...event.options, [STRICT_VIDEO_PATH]: true }
+    }
+    event.tools = Object.fromEntries(Object.entries(event.tools ?? {}).filter(([name, tool]) =>
+      strictVideoTool(video ? "attachment" : "path", name, tool.description)))
   }
   if (!kind && !(options.restrictAttachmentTools && (pdf || video))) return
   if (kind === "video" && !access.generatedVideo) rejectMedia("Native video generation is disabled.")

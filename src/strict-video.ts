@@ -1,0 +1,81 @@
+import { isWatchVideoTool } from "./video-injection.js"
+import { asRecord } from "./values.js"
+
+export const STRICT_VIDEO_PATH = "cursorStrictVideoPath"
+export type StrictVideoTurn = "attachment" | "path"
+
+// Recognize requests, never authorize reads. Only the permission-checked
+// cursor_watch_video tool can turn a path into bytes. A filename in source,
+// shell commands, example URLs or ordinary coding tasks isn't a request.
+const videoSuffix = /\.(?:mp4|webm|m4v|mov|mkv|avi|mpg|mpeg|mts|m2ts|wmv|asf|flv|3gp|ogv|m3u8)/i
+const extension = new RegExp(videoSuffix.source + String.raw`(?![\w./\\])`, "i")
+const fileEnd = new RegExp(videoSuffix.source + String.raw`(?:[. ]*)$`, "i")
+const pathStart = /^(?:[a-z]:[\\/]|\/(?!\/)|\.{1,2}[\\/]|\\\\)/i
+const label = /^(?:视频(?:文件)?(?:路径|地址)?|录屏(?:路径)?|video(?: file)?(?: path)?)\s*[:：]\s*/i
+const viewing = /(?:看(?:看|一下|下|一看)?|观看|分析|解读|描述|识别|理解|总结|讲了什么|发生了什么|说了什么|画面|声音|\b(?:watch|describe|analy[sz]e|summari[sz]e|what happens|what.{0,48}(?:see|hear)|cursor_watch_video)\b)/i
+
+// A user can supply the same path to ask about file management or code.
+// In that case require a request about the content itself.
+const fileTask = /(?:命名|改名|移动|移到|拷贝|复制|删除|转码|压缩|剪辑|裁剪|剪切|拼接|合并|脚本|正则|单元测试|命令行|文件名|上传|下载|校验|元数据|分辨率|码率|帧率|后缀|扩展名|存在|大小|格式|时长|路径(?:对|正确|有效)|支持|如何|怎么用|\b(?:rename|move|copy|remove|delete|convert|compress|transcode|trim|edit|merge|debug|fix|script|regexp?|test|filename|file name|upload|download|checksum|metadata|resolution|bitrate|fps|extension|exists?|size|format|duration|support(?:ed|s)?|how (?:to|do|can))\b)/i
+// Motion inside a clip is different from moving the file. Give explicit
+// questions about the clip priority over generic file-operation keywords.
+const contentTask = /(?:往哪(?:个方向|边)|朝哪(?:个方向|边)|移动方向|视频(?:的?内容|里|中)|画面中|镜头里|看到了什么|听到了什么|讲了什么|发生了什么|说了什么|\b(?:what happens|what.{0,72}(?:see|hear|shown|visible|spoken)|(?:which|what) (?:direction|colou?r)|watch (?:the |this )?(?:video|clip))\b)/i
+
+/** The host also offers native, Pi and MCP reads. Refuse explicit video
+ * targets on these channels, without opening or stat'ing the user's files. */
+export function videoFileTarget(value: unknown): boolean {
+  if (typeof value !== "string") return false
+  const path = value.trim()
+  if (fileEnd.test(path)) return true
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+    try { return fileEnd.test(decodeURIComponent(new URL(path).pathname)) } catch { return false }
+  }
+  return false
+}
+
+export function requestsVideoPath(message: { content?: unknown }): boolean {
+  const content = message.content
+  const text = typeof content === "string" ? content : Array.isArray(content)
+    ? content.map(p => {
+      const part = asRecord(p)
+      return part?.type === "text" && typeof part.text === "string" ? part.text : ""
+    }).join("\n") : ""
+  if (!extension.test(text)) return false
+  let fenced = false
+  let intent = false
+  let contentIntent = false
+  let fileOperation = false
+  let standalone = false
+  let path = false
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (/^(?:\x60{3}|~~~)/.test(line)) { fenced = !fenced; continue }
+    if (!line || fenced) continue
+    const local = line.replace(/\bfile:\/\/(?=\/)/gi, "").replace(/\b[a-z][a-z0-9+.-]{0,24}:\/\/\S+/gi, "")
+    if (/\b(?:ffmpeg|ffprobe)\s+-|\b(?:const|let|var)\s+\w+\s*=/i.test(local)) continue
+    const end = extension.exec(local)
+    if (end) {
+      const file = local.slice(0, end.index)
+      const start = file.replace(label, "").replace(/^[@\x60"'“‘(（]+/, "")
+      const tail = local.slice(end.index + end[0].length)
+      if ((label.test(file) || pathStart.test(start)) && /^[@\x60"'”’)）\s,，。!?！？]*$/.test(tail)) {
+        standalone = path = true
+        continue
+      }
+      path ||= /[\p{L}\p{N}_)\]-]$/u.test(file)
+    }
+    intent ||= viewing.test(local) || contentTask.test(local)
+    contentIntent ||= contentTask.test(local)
+    fileOperation ||= fileTask.test(local)
+  }
+  return path && (fileOperation ? contentIntent : standalone || intent)
+}
+
+const safe = new Set(["read", "glob", "grep", "todowrite", "question"])
+
+/** Intersect with the current host's definitions, never synthesize a grant.
+ * Direct attachments don't need another file upload. A shell, arbitrary MCP
+ * executor, editor, or delegated agent could bypass the native-only route. */
+export function strictVideoTool(turn: StrictVideoTurn, name: string, description?: string): boolean {
+  return safe.has(name) || (turn === "path" && isWatchVideoTool(name, description))
+}

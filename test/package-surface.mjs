@@ -22,26 +22,40 @@ const released = readFileSync(path.join(root, "CHANGELOG.md"), "utf8").match(/^#
 assert.equal(manifest.version, released, "package.json version must match the newest CHANGELOG release heading")
 assert.deepEqual(Object.keys(manifest.exports).sort(), [
   ".", "./plugin/opencode2", "./server", "./errors",
-  "./models", "./pricing", "./auth", "./image-save", "./tui", "./rpc",
+  "./models", "./pricing", "./auth", "./image-save", "./tui", "./rpc", "./gui-experimental",
 ].sort())
 for (const removed of ["./plugin", "./plugin/v2"]) {
   assert.throws(() => import.meta.resolve(`${manifest.name}/${removed.slice(2)}`), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
 }
-assert.throws(() => import.meta.resolve(`${manifest.name}/gui-experimental`), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
+assert.equal(manifest.exports["./gui-experimental"], "./quotas/gui/plugin.toml")
+assert.equal(manifest.exports["./tui"], "./quotas/tui.tsx")
+assert.match(readFileSync(path.join(root, manifest.exports["./gui-experimental"]), "utf8"), /^entry = "init.js"$/m)
+for (const file of ["init", "actions", "accounts", "signin", "style", "snapshot"]) {
+  assert.ok(readFileSync(path.join(root, "quotas/gui", file + ".js")).length)
+}
 assert.equal(existsSync(path.join(root, "dist/gui-experimental.cjs")), false)
 const gui = path.join(root, "dist/gui-experimental")
 assert.deepEqual(readFileSync(path.join(gui, "plugin.toml"), "utf8").match(/^entry = .+$/m)?.[0], 'entry = "init.js"')
 assert.ok(readFileSync(path.join(gui, "init.js")).length)
 const targets = Object.entries(manifest.exports).flatMap(([subpath, target]) =>
   (typeof target === "string" ? [target] : Object.values(target)).map(file => ({ subpath, file })))
-assert.equal(targets.length, 20)
+assert.equal(targets.length, 19)
 assert.deepEqual(targets.filter(({ file }) => !existsSync(path.join(root, file))), [])
 for (const [subpath, target] of Object.entries(manifest.exports)) {
   const specifier = subpath === "." ? manifest.name : `${manifest.name}/${subpath.slice(2)}`
+  if (typeof target === "string") {
+    assert.equal(import.meta.resolve(specifier), pathToFileURL(path.join(root, target)).href)
+    continue
+  }
   assert.equal(import.meta.resolve(specifier), pathToFileURL(path.join(root, target.import)).href)
   assert.equal(target.types, target.import.replace(/\.js$/, ".d.ts"))
 }
-const rpc = await import("opencode-grokbuild-provider/rpc")
+const panel = await import("opencode-grokbuild-provider/rpc")
+assert.equal(panel.default.id, "quota")
+for (const method of ["view", "refresh", "accounts", "select", "edit", "signIn", "remove"]) {
+  assert.ok(panel.default.methods[method], method)
+}
+const rpc = await import("../dist/opencode2/usage-rpc.js")
 assert.equal(rpc.default, rpc.cursorUsageRpc)
 assert.equal(rpc.cursorUsageRpc.id, "cursor.usage")
 assert.ok(rpc.cursorUsageRpc.methods.get)

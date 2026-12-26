@@ -1261,6 +1261,20 @@ describe("deliverContinuationResults", () => {
 })
 
 describe("refreshHeldSessionToolCatalog", () => {
+  it("does not reauthorize execution or staging on a held strict video turn", async () => {
+    const live = fakeSession("video-held")
+    live.strictVideoTurn = "attachment"
+    const call = (names: string[]) => ({
+      prompt: [], tools: names.map(name => ({ type: "function", name, description: name, inputSchema: { type: "object" } })),
+    }) as LanguageModelV3CallOptions
+    await refreshHeldSessionToolCatalog(live, call(["shell", "read", "write", "task", "mcp_exec", "cursor_watch_video"]))
+    expect(live.currentTools?.map(t => t.name)).toEqual(["read"])
+    expect(live.permittedToolNames).toEqual(new Set(["read"]))
+    await refreshHeldSessionToolCatalog(live, call(["shell", "bash"]))
+    expect(live.permittedToolNames?.size).toBe(0)
+    expect(live.allowTools).toBe(false)
+  })
+
   it("keeps the held catalog across session-less continuation shrinks and grows", async () => {
     const live = fakeSession("standalone-grow")
     const schema = { type: "object", properties: {} }

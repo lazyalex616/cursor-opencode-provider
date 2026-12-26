@@ -1259,6 +1259,41 @@ describe("opencode2 setup", () => {
     await cleanup()
   })
 
+  test.each(["automatic", "explicit", "disabled"])("publishes video input consistently for the active inventory: %s",
+    mode => withTempHostCache(async cacheDir => {
+      const future = { ...baseModel, id: "future-video", supportsVideoInput: true }
+      const denied = { ...baseModel, id: "gemini-denied", supportsVideoInput: false }
+      await writeCache(cacheDir, { models: [baseModel, future, denied], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+      const { ctx, inventory, hooks, transforms } = fakeContext()
+      ctx.options.nativeMedia = { strictNative: true,
+        ...(mode === "automatic" ? {} : { videoModels: mode === "explicit" ? [baseModel.id, denied.id] : [] }) }
+      ctx.permission = { assert: async () => {} }
+      const cleanup = await setupPlugin(ctx)
+      try {
+        const tools: Record<string, any> = { shell: { description: "shell", input: {} }, read: { description: "read", input: {} } }
+        transforms.get("tool")!({ add: (tool: any) => { tools[tool.name] = tool } })
+        for (const { id } of [baseModel, future, denied]) {
+          const allowed = mode === "automatic" ? id === future.id : mode === "explicit" && id === baseModel.id
+          expect(inventory.models.get("cursor/" + id)?.capabilities.input.includes("video")).toBe(allowed)
+          const event = { sessionID: "watch-" + id, model: { providerID: "cursor", id }, agent: "build",
+            messages: [{ id: "user", role: "user", content: [{ type: "text", text: "视频路径：D:\\录像\\demo.mp4" }] }],
+            tools: { ...tools }, options: {} }
+          const request = hooks.get("session.context")!(event)
+          if (allowed) {
+            await request
+            expect(event.tools.cursor_watch_video).toBeDefined()
+            expect(event.tools.shell).toBeUndefined()
+            expect(event.tools.read).toBeDefined()
+            expect(event.options).toMatchObject({ cursorStrictVideoPath: true })
+          } else {
+            await expect(request).rejects.toThrow("Strict native video")
+          }
+        }
+      } finally {
+        await cleanup()
+      }
+    }))
+
   test("strict native video hides the watch tool outside the configured model catalog", () => withTempHostCache(async cacheDir => {
     const another = { ...baseModel, id: "future-video", displayName: "Future Video" }
     await writeCache(cacheDir, { models: [baseModel, another], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
@@ -2683,7 +2718,7 @@ describe("opencode2 setup", () => {
     }
     const cleanup = await setupPlugin(served.ctx)
     try {
-      expect(registeredRpc).toEqual(["cursor.usage"])
+      expect(registeredRpc).toEqual(["cursor.usage", "quota"])
       // The turn ends reach the usage service; with no client watching it fetches nothing.
       await new Promise((resolve) => setTimeout(resolve, 20))
     } finally {

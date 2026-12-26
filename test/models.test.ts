@@ -46,6 +46,24 @@ afterEach(async () => {
 })
 
 describe("mapAvailableModelsResponse", () => {
+  it("keeps only unambiguous video input claims through catalog refresh and cache restore", () => {
+    const fixtures = [
+      { supportsVideoInput: true },
+      { supports_video_input: false },
+      { inputModalities: ["TEXT", "VIDEO"] },
+      { input_modalities: ["text", "image"] },
+      { supportsVideoInput: false, inputModalities: ["video"] },
+      { supportsImages: true, supportsVideo: true, outputModalities: ["video"], maxInlineVideoBytes: 1000 },
+      { supportsVideoInput: "true", inputModalities: [1] },
+      { inputModalities: [] },
+    ]
+    const models = mapAvailableModelsResponse({ models: fixtures.map((m, i) => ({ name: "test-" + i, ...m })) })
+    const restored = normalizeModelCache({ models, fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+    for (const list of [models, restored?.models]) {
+      expect(list?.map(model => model.supportsVideoInput)).toEqual([true, false, true, false, false, undefined, undefined, undefined])
+    }
+  })
+
   it("returns empty array for empty models", () => {
     expect(mapAvailableModelsResponse({})).toEqual([])
   })

@@ -204,7 +204,7 @@ cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/index.js" <<EOF
 export { default } from "/absolute/path/to/opencode-grokbuild-provider/dist/plugin-opencode2.js"
 EOF
 cat > "$OPENCODE_CONFIG_DIR/plugins/cursor/tui.js" <<EOF
-export { default } from "/absolute/path/to/opencode-grokbuild-provider/dist/tui/index.js"
+export { default } from "/absolute/path/to/opencode-grokbuild-provider/quotas/tui.tsx"
 EOF
 ```
 
@@ -332,48 +332,22 @@ the [billing diagnostics](cache-log-runbook.md#3-validate-the-totals-sent-to-ope
 
 ## Usage limits
 
-The plugin reads the Cursor account's plan usage the way Cursor IDE's usage view does: `DashboardService/GetCurrentPeriodUsage` and `GetPlanInfo` on `apiBaseURL`, with the connection's own token. Recent spend comes from the same service's `GetFilteredUsageEvents`, summed as CodexBar sums Cursor's usage events.
+OpenCode loads the terminal, Desktop and server entries from one package. With a local checkout, register the package directory to include Desktop. A minimal wrapper that exports only the server and TUI does not include Desktop. Disable the old standalone quota sidebar and remove any separate `dist/gui-experimental` plugin path before upgrading. Desktop may ask to approve the new panel's sign-in and disconnect capability.
 
-When the service reports no plan usage, the plugin requests `GET /api/usage-summary` from the origin of `CURSOR_WEBSITE_URL` (default `https://cursor.com`). It passes the team ID from `DashboardService/GetMe` when available. Otherwise the website chooses the default team. The request sends the access token as Cursor's web session cookie. Only configure a trusted HTTPS site. The summary also allows HTTP on `localhost`, `127.0.0.1` or `[::1]` for local testing. It refuses redirects and URLs with embedded credentials.
+Open the panel and select Grok Build, GitHub Copilot or ChatGPT. Pick a saved login or follow the host's sign-in prompt. Confirm the selected account before removing it. A switch changes the active OpenCode connection on this machine. An in-flight request can still finish on its original login. API keys and ChatGPT subscription allowances are separate. The public package reads OpenCode connections locally and has no account synchronization service.
 
-The member's allowance appears as Total and a shared pool as Team. The summary's billing cycle sets the monthly reset. If the website setting or response is unusable, the view keeps the service data and tries the summary again at the next refresh.
+| Command | Action |
+| --- | --- |
+| `/quota` | Refresh the readings |
+| `/quota-cursor`, `/quota-copilot`, `/quota-openai` | Open the provider's account list |
+| `/quota-names` | Toggle account labels |
+| `/quota-language auto`, `en`, `zh` | Choose the interface language |
 
-The TUI sidebar, its collapsed title and the prompt footer read the same Cursor plan allowance from `cursor.usage`. The default label `剩余 56.88%` means 56.88% remaining. A reported total takes precedence; otherwise the smallest remaining lane wins. The unrounded percentage sets the color: danger below 10%, warning from 10% to below 25%, normal otherwise. Tiny positive values show `<0.01%`. Only explicit unlimited usage without plan lanes shows `∞`. A failed refresh marks the last reading stale. An expired period shows no old percentage.
-
-*Toggle Grok Build usage details* adds cards for Cursor, Third Party and Total (Weekly or Team where applicable), pace, reset, daily share and the seven-day cost grid. Each card shows included spend in USD when both spend and limit are known. Bonus usage can leave a balance after included spend reaches its cap, so the displayed percentage still comes from the service. Missing amounts show `—`; an incomplete event list omits the grid. The sidebar remembers expansion and detail settings.
-
-`/cursor-usage` (also *Hide/Show Grok Build usage* in the terminal palette) switches the display across terminals and the optional Desktop widget. The initial setting is on. Set `CURSOR_USAGE_UI=0` or `false` in the server environment to start hidden. The command saves a choice under `<host cache>/cursor-usage/` until the variable changes. The terminal carries an older hidden preference over once. *Refresh Grok Build usage* refetches unless the data is under 30 s old. Hidden clients can still check the switch; the server skips account and usage lookups and answers `{ snapshot: null, disabled: true }`.
-
-**One fetch for every session.** Sessions, Locations and OpenCode processes share one snapshot per Cursor account under `<host cache>/cursor-usage/` (keyed by the SHA-256 hash of the account subject). The first read after upgrading fetches fresh data because older filenames can collide on case-insensitive filesystems. One process fetches at a time under a lease; every other process picks up the new file. As in Cursor IDE, data is fresh for 30 s, refreshed after 5 min while the TUI watches, and retried 30 min after a failure. A turn on a Cursor model triggers a refresh only while an RPC client has read usage recently.
-
-**Other clients** call the server plugin's RPC with the definition from `./rpc`:
-
-```ts
-// From a module in the built checkout root (the ./rpc export):
-import { cursorUsageRpc } from "./dist/opencode2/usage-rpc.js"
-
-const usage = client.rpc(cursorUsageRpc)
-const state = await usage.get({})            // { snapshot, disabled?, error?, retryAt? }
-await usage.setEnabled({ enabled: true })    // explicit change for all usage clients
-usage.events.on("changed", (event) => event.data)
-```
-
-For the `./tui` entry in a local wrapper, see [Config isolation](#config-isolation).
+Clients using `./rpc` can subscribe to `quota` events or call `view({inspect: true})` to inspect a running server without subscribing or requesting balances. While the panel is open, it refreshes readings independently. Switching one login refreshes its card even when another service is slow. A failed reading can be retried without signing out.
 
 ### Optional Desktop widget
 
-The npm package and `bun run build` include a [Psychoscript plugin directory](https://opencode.ai/docs/build/plugins/gui/) in `dist/gui-experimental`. The main plugin has no GUI export, so installing it alone leaves the Desktop layout unchanged. To opt in, keep the provider enabled and add the absolute path of that directory as a separate entry in `plugins` in `opencode.jsonc`. For example, with a local npm installation:
-
-```jsonc
-{
-  "plugins": [
-    "opencode-grokbuild-provider",
-    "/absolute/path/to/node_modules/opencode-grokbuild-provider/dist/gui-experimental"
-  ]
-}
-```
-
-Point to the directory containing both `plugin.toml` and `init.js`. A TypeScript-only build lacks this optional bundle. Desktop uses the `server-rpc` capability to show the current server's allowance beside the composer in a Grok Build session. Select the indicator to open the cards and spending details. Remove just the directory entry to disable the widget while keeping terminal usage enabled. If an independent sidebar also shows Grok Build usage, enabling both displays the allowance twice. The shared switch controls only this provider's displays.
+The old Grok Build composer widget in `dist/gui-experimental` remains available for installations with a custom server-only wrapper. It uses the separate `cursor.usage` RPC. The bundled multi-account panel uses `quota`; settings for the old widget do not hide or refresh the new panel.
 
 ## Workspace directory
 
@@ -444,7 +418,9 @@ OpenCode's original read tool handles the actual path and permissions. If the ho
 
 OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for every `cursor` model and for subagents. It takes a `path` and a `question`, with optional `start`, `end` (seconds) and `model`. It is registered while `videoModels` is not empty and the host offers permission checks; other providers' requests do not list it.
 
-Set `nativeMedia.strictNative` to `true` for original images and video in the selected model's own conversation. This setting takes precedence over `originalImages: false`. Attach a whole MP4 or WebM directly, or ask the configured video model to open the file with `cursor_watch_video`. In strict mode the tool accepts only `path` and `question`, uses `ffprobe` to check the duration and rejects an unreadable, oversized or overlong clip. It cannot convert, cut a range, switch models or start a separate request. A zero `videoInjectSeconds` disables the tool in strict mode. Direct video attachments still work under the attachment limits above. This setting governs the provider's media paths. It does not restrict independent shell commands or third-party tools.
+Set `nativeMedia.strictNative` to `true` for original images and video in the selected model's own conversation. This setting takes precedence over `originalImages: false`. Attach a whole MP4 or WebM directly, or ask the configured video model to open the file with `cursor_watch_video`. In strict mode the tool accepts only `path` and `question`, uses `ffprobe` to check the duration and rejects an unreadable, oversized or overlong clip. It cannot convert, cut a range, switch models or start a separate request. A zero `videoInjectSeconds` disables the tool in strict mode. Direct video attachments still work under the attachment limits above. For a direct attachment or a recognized request to watch a local path, the provider withholds shell, delegation and arbitrary execution tools for that turn. Regular file tasks such as renaming a clip keep their tools. Path detection looks at the request text and extension, so attach the original file when the path is ambiguous. A matching receipt confirms the bytes reached the conversation checkpoint. It cannot prove how the service sampled them or whether the answer is correct.
+
+By default a model can also advertise video input in the catalog. An explicit denial wins over any match. If you supply `videoModels`, only your patterns are eligible and an empty list disables video. A model name or an image-input flag alone does not establish native video support.
 
 The tool first checks `external_directory` where applicable and `read` for the actual file. With the default settings the clip then takes one of two routes:
 
