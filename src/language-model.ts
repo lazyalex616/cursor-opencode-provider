@@ -5896,6 +5896,7 @@ function videosConfirmed(session: CursorSession): boolean {
   if (session.videoTurn) {
     const { messageId, hashes } = session.videoTurn
     const own = new Set(attached.map(video => video.messageId))
+    for (const id of session.videoTurn.followups ?? []) own.add(id)
     confirmed = videoReceipt(checkpoint, messageId, hashes, resolve, id => own.has(id))
     trace(`native video: checkpoint matched=${confirmed} originals=${hashes.length}`)
   }
@@ -5919,6 +5920,15 @@ function applyVideoInjectionState(session: CursorSession, injectionId: string | 
   }
 }
 
+// Cursor stores both host notes and user steers as later top-level messages.
+// The replay tracker consumes echoes, so keep only our generated IDs with
+// the video receipt across tool steps and resumes. Unknown turns still fail.
+function trackVideoFollowup(session: CursorSession, messageId: string): void {
+  if (!session.videoTurn) return
+  const ids = session.videoTurn.followups ??= new Set()
+  if (ids.size < 1024) ids.add(messageId)
+}
+
 /** Send a host note as Cursor SDK `Run.steer` does, and track it until checkpointed. */
 async function writeHostNotes(session: CursorSession, notes: readonly string[], order = nextHostNoteOrder++): Promise<void> {
   const text = hostNoteText(notes)
@@ -5927,6 +5937,7 @@ async function writeHostNotes(session: CursorSession, notes: readonly string[], 
   const messageId = crypto.randomUUID()
   const sessionKey = session.openCodeSessionId
   if (sessionKey) trackHostNoteInjection(sessionKey, injectionId, [...notes], session, order)
+  trackVideoFollowup(session, messageId)
   trackRunInjection(session.injections ??= [], { kind: "note", injectionId, messageId, text, notes: [...notes] })
   await writeWithBackpressure(session.stream, encodeMessage("AgentClientMessage", {
     conversation_action: {
@@ -6329,6 +6340,7 @@ function injectHostSteer(session: CursorSession, steer: HostSteer): boolean {
     return false
   }
   const messageId = crypto.randomUUID()
+  trackVideoFollowup(session, messageId)
   trackRunInjection(session.injections ??= [], { kind: "steer", injectionId, messageId, text: steer.text })
   // While it waits behind another write, the host may withdraw it, or its Run may end or be replaced.
   writeWithBackpressure(stream, encodeMessage("AgentClientMessage", {

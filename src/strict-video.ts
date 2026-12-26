@@ -11,8 +11,8 @@ const videoSuffix = /\.(?:mp4|webm|m4v|mov|mkv|avi|mpg|mpeg|mts|m2ts|wmv|asf|flv
 const extension = new RegExp(videoSuffix.source + String.raw`(?![\w./\\])`, "i")
 const fileEnd = new RegExp(videoSuffix.source + String.raw`(?:[. ]*)$`, "i")
 const pathStart = /^(?:[a-z]:[\\/]|\/(?!\/)|\.{1,2}[\\/]|\\\\)/i
-const label = /^(?:视频(?:文件)?(?:路径|地址)?|录屏(?:路径)?|video(?: file)?(?: path)?)\s*[:：]\s*/i
-const viewing = /(?:看(?:看|一下|下|一看)?|观看|分析|解读|描述|识别|理解|总结|讲了什么|发生了什么|说了什么|画面|声音|\b(?:watch|describe|analy[sz]e|summari[sz]e|what happens|what.{0,48}(?:see|hear)|cursor_watch_video)\b)/i
+const label = /^(?:视频(?:文件)?(?:路径|地址)?|录屏(?:路径)?|attached file|video(?: file)?(?: path)?)\s*[:：]\s*/i
+const viewing = /(?:看(?:看|一下|下|一看)?|观看|分析|解读|描述|识别|理解|总结|讲了什么|发生了什么|说了什么|画面|声音|\b(?:watch|describe|analy[sz]e|summari[sz]e|what happens|what (?:is in|does) (?:this |the )?(?:video|clip|recording)|what.{0,48}(?:see|hear)|cursor_watch_video)\b)/i
 
 // A user can supply the same path to ask about file management or code.
 // In that case require a request about the content itself.

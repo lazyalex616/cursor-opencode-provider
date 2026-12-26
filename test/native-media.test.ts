@@ -259,6 +259,8 @@ describe("strict video path requests", () => {
     "Watch /tmp/delete/movie.mp4",
     "Analyze /tmp/test.mp4",
     "看一下test.mp4",
+    'What is in the clip?\nAttached file: "C:\\Temp\\demo.mp4"',
+    'What does this video show? demo.mp4',
     "What two four digit numbers are shown in order in this video? Which direction does the square move, what color is it and what word is spoken? Answer briefly.\nVideo path: C:\\test\\sample.mp4",
     "这个方块往哪个方向移动？\n视频路径：D:\\录像.mp4",
     "Which direction does the square move in /work/test.mp4?",

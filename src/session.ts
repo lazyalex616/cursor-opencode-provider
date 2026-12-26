@@ -349,7 +349,7 @@ export type CursorSession = {
   /** Turn-local restriction survives host tool continuations and checkpoint resumes. */
   strictVideoTurn?: import("./strict-video.js").StrictVideoTurn
   /** The original user action owns the clip receipt across checkpoint resumes. */
-  videoTurn?: { messageId: string; hashes: readonly string[] }
+  videoTurn?: { messageId: string; hashes: readonly string[]; followups?: Set<string> }
   /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */
   videoInput?: { limit: number; maxSeconds: number; fps?: number }
   /** Blob graph size including clips attached since the last stored checkpoint. */
