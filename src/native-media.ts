@@ -10,8 +10,10 @@ export type NativeMediaOptions = Readonly<AttachmentCaps> & {
   readonly pdfModels?: readonly string[]
   /** Permit the packaged Grok Build reader for authorized OpenCode PDF reads. */
   readonly pdfPages?: boolean
-  /** Wire model ids, or prefixes ending in `*`, that receive inline video. Gemini only. */
+  /** Wire model ids, or prefixes ending in `*`, that receive inline video. */
   readonly videoModels?: readonly string[]
+  /** Keep image bytes and require original video in the current conversation. */
+  readonly strictNative?: boolean
   /** Optional hint to Grok Build for the original video. No resampling is done locally. */
   readonly videoFps?: number
   /**
@@ -70,15 +72,16 @@ export function parseNativeMedia(value: unknown): NativeMediaOptions | undefined
     ? v.filter((s): s is string => typeof s === "string" && MODEL_PATTERN.test(s)) : [...fallback ?? []]
   const flag = (v: unknown, fallback: boolean | undefined): boolean => typeof v === "boolean" ? v : fallback === true
   const pdfModels = list(options.pdfModels, defaults.pdfModels)
-  // The CLI rejects inline video on other families. This restriction never grants
-  // access on its own: the model must also match an entry of the list.
-  const videoModels = list(options.videoModels, defaults.videoModels).filter(id => id.startsWith("gemini-"))
+  const videoModels = list(options.videoModels, defaults.videoModels)
+  const strictNative = options.strictNative === true
+  const originalImages = strictNative || options.originalImages === true
   const generatedVideo = flag(options.generatedVideo, defaults.generatedVideo)
   const imagePaths = flag(options.imagePaths, defaults.imagePaths)
   const caps = attachmentCaps(options)
-  if (pdfModels.length || videoModels.length || generatedVideo || imagePaths || options.originalImages === true || Object.keys(caps).length) {
+  if (pdfModels.length || videoModels.length || generatedVideo || imagePaths || originalImages || Object.keys(caps).length) {
     return { ...caps, pdfModels, pdfPages: flag(options.pdfPages, defaults.pdfPages), videoModels, imagePaths, generatedVideo,
-      ...(options.originalImages === true ? { originalImages: true } : {}),
+      ...(strictNative ? { strictNative: true } : {}),
+      ...(originalImages ? { originalImages: true } : {}),
       // Reject an invalid setting only on a video turn. Plugin setup must still expose the other models.
       ...(options.videoFps !== undefined ? { videoFps: typeof options.videoFps === "number" ? options.videoFps : NaN } : {}),
       ...(typeof options.videoInjectSeconds === "number" && options.videoInjectSeconds >= 0
@@ -92,7 +95,7 @@ export function nativeAccess(options: NativeMediaOptions | undefined, wireId: st
   return {
     pdf,
     pdfPages: options?.pdfPages === true && pdf,
-    video: modelMatches(options?.videoModels, wireId) && wireId.startsWith("gemini-"),
+    video: modelMatches(options?.videoModels, wireId),
     generatedVideo: options?.generatedVideo === true,
   }
 }

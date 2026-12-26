@@ -243,8 +243,14 @@ const plugin: Plugin2 = {
         event.tools = { ...event.tools }
         delete event.tools[CURSOR_IMAGE_PATH_TOOL]
       }
-      if (event.agent === "compaction") return
       const target = attachmentTarget(event.model.id)
+      if (nativeMedia.strictNative && (!primary || event.agent === "compaction" ||
+        !target || !nativeAccess(nativeMedia, target.wire).video) &&
+        isWatchVideoTool(WATCH_VIDEO_TOOL, event.tools?.[WATCH_VIDEO_TOOL]?.description)) {
+        event.tools = { ...event.tools }
+        delete event.tools[WATCH_VIDEO_TOOL]
+      }
+      if (event.agent === "compaction") return
       scopeMediaRequest(event, nativeMedia, target?.wire, primary && mediaCommands)
       if (event.model.providerID !== CURSOR_PROVIDER_ID || !target) return
       const access = nativeAccess(nativeMedia, target.wire)
@@ -581,7 +587,7 @@ const plugin: Plugin2 = {
         if (nativeMedia?.imagePaths) registerCursorImagePathTool(draft, ctx)
         if (nativeMedia?.pdfModels?.length || nativeMedia?.generatedVideo) registerCursorArtifactSaveTool(draft, ctx)
         if (nativeMedia?.videoModels?.length) {
-          registerWatchVideoTool(draft, ctx, openVideoReader, nativeMedia.videoInjectSeconds)
+          registerWatchVideoTool(draft, ctx, openVideoReader, nativeMedia.videoInjectSeconds, nativeMedia.strictNative)
         }
       }),
     )

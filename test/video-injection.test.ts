@@ -170,7 +170,7 @@ describe("attaching to the running conversation", () => {
       expect(text).toContain(VIDEO_UNVERIFIED_NOTICE)
     } else {
       expect(notes).toContain(`Cursor reported ${state}`)
-      expect(notes).toContain("model set")
+      expect(notes).toContain("You have not seen it")
       expect(text).not.toContain(VIDEO_UNVERIFIED_NOTICE)
     }
   })

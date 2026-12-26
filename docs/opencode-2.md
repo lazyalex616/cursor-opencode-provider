@@ -396,6 +396,7 @@ Native media is on by default. Without a `nativeMedia` plugin option the provide
     "pdfPages": true,
     "imagePaths": true,
     "videoModels": ["gemini-*"],
+    "strictNative": false,
     "generatedVideo": true,
     "restrictAttachmentTools": false
   },
@@ -405,7 +406,7 @@ Native media is on by default. Without a `nativeMedia` plugin option the provide
 
 To change one setting, pass an object with just that field in the plugin entry's `options`; the other fields keep their defaults. For example `{ "nativeMedia": { "imagePaths": false } }` keeps PDF, video and generation on and removes `cursor_image_path`. Turn everything off with `{ "nativeMedia": false }`, which also removes the media tools and both commands. `{ "mediaCommands": false }` removes only `/cursor-imagine` and `/cursor-imagine-video`.
 
-Model lists hold upstream wire IDs. An entry may end in `*` to match every ID with that prefix, so `gemini-*` also covers Gemini versions released later; an entry without `*` must match exactly. Video input stays limited to `gemini-` IDs even if another entry matches. An empty list (`"pdfModels": []`) turns that input off.
+Model lists hold upstream wire IDs. An entry may end in `*` to match every ID with that prefix, so `gemini-*` also covers Gemini versions released later; an entry without `*` must match exactly. The default video list includes only Gemini. You can explicitly list a verified wire ID from any family. This advertises video input in OpenCode, but the service can still refuse it. An empty list (`"pdfModels": []`) turns that input off.
 
 The settings apply only to the `cursor` provider; other providers' requests keep their tools and attachments. Fast and context-tier choices resolve to their upstream ID before matching. The provider publishes only models it discovers and never changes the selected model. Account-specific results still need a live check.
 
@@ -441,22 +442,24 @@ OpenCode's original read tool handles the actual path and permissions. If the ho
 
 ### Watching a local video from any model
 
-Only Gemini accepts video, and OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for every `cursor` model and for subagents. It takes a `path` and a `question`, with optional `start`, `end` (seconds) and `model`. It is registered while `videoModels` is not empty and the host offers permission checks; other providers' requests do not list it.
+OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for every `cursor` model and for subagents. It takes a `path` and a `question`, with optional `start`, `end` (seconds) and `model`. It is registered while `videoModels` is not empty and the host offers permission checks; other providers' requests do not list it.
 
-The tool first checks `external_directory` where applicable and `read` for the actual file. The clip then takes one of two routes:
+Set `nativeMedia.strictNative` to `true` for original images and video in the selected model's own conversation. This setting takes precedence over `originalImages: false`. Attach a whole MP4 or WebM directly, or ask the configured video model to open the file with `cursor_watch_video`. In strict mode the tool accepts only `path` and `question`, uses `ffprobe` to check the duration and rejects an unreadable, oversized or overlong clip. It cannot convert, cut a range, switch models or start a separate request. A zero `videoInjectSeconds` disables the tool in strict mode. Direct video attachments still work under the attachment limits above. This setting governs the provider's media paths. It does not restrict independent shell commands or third-party tools.
+
+The tool first checks `external_directory` where applicable and `read` for the actual file. With the default settings the clip then takes one of two routes:
 
 - **Into the current conversation**, when the calling model receives video itself, no `model` is set and the range is at most `nativeMedia.videoInjectSeconds` (default 180; 0 disables this route). The provider sends the clip as the attachment of a mid-turn message (`inject_context_action` with `selected_videos`) before the tool result, and the model answers from it. Follow-up questions need no second upload. The clip counts as context on every later turn: about 200 tokens per second on Gemini 4 Neon, measured with clips of 100 and 176 seconds.
   - Cursor keeps a clip twice in the conversation state, as raw bytes and as base64, and its CLI does not transfer a state above 100 MiB. The provider attaches clips only while the state stays under 80 MiB, which leaves room for about 33 MiB of video per conversation. Beyond that the tool uses a separate Run.
   - Compaction, a rebuilt history or a change to a model without video drops the clip. The tool result names the path and range, so the model can call again. In a history rebuilt after a dropped connection or a restart, that result states that the clip is gone. A Run resumed from a checkpoint without the clip gets the same warning as a note.
-  - If the write fails, or Cursor rejects, cancels or defers the clip, the model is told that it has not seen the video and can request a separate Run by setting `model`. If the returned checkpoint does not confirm the clip, the answer ends with an "unverified" notice.
+  - If the write fails, or Cursor rejects, cancels or defers the clip, the model is told that it has not seen the video. With strict mode off it can request a separate Run by setting `model`. If the returned checkpoint does not confirm the clip, the answer ends with an "unverified" notice.
 - **A separate Run** in every other case, with the clip as `SelectedContext.selected_videos`. The default reader is Gemini 4 Neon, else the first listed model with native video. The Run has no host session: it does not see or change the caller's conversation, runs no tools, and its bytes are released when it ends.
 
 For both routes:
 
 - Picture and sound are uploaded to Cursor. Do not use the tool for material that must stay on the computer.
 - `videoFps` applies.
-- An MP4 or WebM within the inline limit travels unchanged. Any other container, a larger file or a range is re-encoded to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
-- A MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
+- An MP4 or WebM within the inline limit travels unchanged. With strict mode off, any other container, a larger file or a range is re-encoded to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
+- With strict mode off, a MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
 - A separate Run's result names the reader, the bytes sent and the range offset. `verified: false` means the returned checkpoint did not confirm the clip. An answer without a normal finish starts with an `INCOMPLETE` notice and has `complete: false`. Cursor's end-of-turn message has no known stop reason, so an answer the server itself shortened but ended normally cannot be detected.
 - Each call uses quota on the signed-in account. OpenCode does not add a separate Run to the session's displayed cost; the tool metadata has its token counts.
 

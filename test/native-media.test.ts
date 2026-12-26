@@ -38,7 +38,7 @@ const pdf = Buffer.from("%PDF-1.4\n%%EOF\n")
 const mp4 = vector("mp4Shape")
 const videoModel = "gemini-3.1-pro"
 const pdfModel = "gpt-6.3-astra"
-const config = parseNativeMedia({ pdfModels: [pdfModel, videoModel], videoModels: [videoModel, pdfModel],
+const config = parseNativeMedia({ pdfModels: [pdfModel, videoModel], videoModels: [videoModel],
   generatedVideo: true, restrictAttachmentTools: true })!
 const access = nativeAccess(config, videoModel)
 const video = { type: "file", filename: "a.mp4", data: mp4, mediaType: "video/mp4" } as const
@@ -88,8 +88,10 @@ describe("native media defaults", () => {
     expect(modelMatches(undefined, "gemini-5-pro")).toBe(false)
     // Only a trailing star after a non-empty prefix is a pattern; others are dropped.
     expect(parseNativeMedia({ pdfModels: ["*", "g*mini", "gpt-*-astra", "gemini-*"] })?.pdfModels).toEqual(["gemini-*"])
-    // The Gemini guard holds for patterns too.
-    expect(parseNativeMedia({ videoModels: ["gpt-*", "gemini-*"] })?.videoModels).toEqual(["gemini-*"])
+    const explicit = parseNativeMedia({ videoModels: ["*", "a*b", "future-*", "gemini-*"] })
+    expect(explicit?.videoModels).toEqual(["future-*", "gemini-*"])
+    expect(nativeAccess(explicit, "future-1").video).toBe(true)
+    expect(nativeAccess(parseNativeMedia(true), "future-1").video).toBe(false)
     expect(nativeAccess({ videoModels: ["gemini-*"], pdfModels: [] }, "gpt-6.3-astra").video).toBe(false)
   })
 })
@@ -431,17 +433,38 @@ describe("request-local native media", () => {
       await expect(includeAttachments(host, turn(), config, videoModel, limits)).rejects.toThrow("changed")
     }))
 
+  it("queues original bytes in strict mode and rechecks a future model grant on delivery", async () => {
+    const wire = "future-video"
+    const options = parseNativeMedia({ strictNative: true, originalImages: false, videoModels: [wire] })!
+    expect(options.originalImages).toBe(true)
+    const limits = attachmentLimits(options)
+    const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: wire } }) } } as unknown as PluginContext
+    const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
+      prompt: { text: "inspect", files: [{ uri: "data:video/mp4;base64," + mp4.toString("base64") }] } }
+    await admitAttachments(host, prompt, options, () => ({ wire, limits }))
+    expect(prompt.delivery).toBe("queue")
+    expect(prompt.prompt.files).toEqual([])
+    const turn = event([{ role: "user", id: "m", metadata: prompt.metadata, content: [] }])
+    turn.model.id = wire
+    await expect(includeAttachments(host, turn, { ...options, videoModels: [] }, wire, limits)).rejects.toThrow()
+    expect(turn.messages[0]?.content).toEqual([])
+    await includeAttachments(host, turn, options, wire, limits)
+    selectTurnVideos(turn, wire, limits, true)
+    const lowered = restoreSelectedVideos({ prompt: turn.messages, providerOptions: { cursor: JSON.parse(JSON.stringify(turn.options)) } }, wire, options)
+    expect(Buffer.from(nativeSelection(lowered.prompt, nativeAccess(options, wire)).videos[0]!.data)).toEqual(mp4)
+  })
+
   it("leaves the path of a convertible clip to cursor_watch_video on a model with video input", async () => {
     const host = { permission: { assert: async () => { throw new Error("the tool asks, not the prompt hook") } },
       location: { directory: path.resolve(".") },
       session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: videoModel } }) } } as unknown as PluginContext
     const limits = attachmentLimits(config)
-    const admit = async (file: string, desktop: boolean) => {
+    const admit = async (file: string, desktop: boolean, options = config) => {
       const line = "Attached file: `" + file + "`"
       const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
         prompt: { text: desktop ? "look\n" + line : "look", files: [{ uri: pathToFileURL(file).href }] },
         metadata: desktop ? { attachments: [{ path: file, name: path.basename(file) }] } : {} }
-      await admitAttachments(host, prompt, config, () => ({ wire: videoModel, limits }))
+      await admitAttachments(host, prompt, options, () => ({ wire: videoModel, limits }))
       return { prompt, line }
     }
     for (const desktop of [true, false]) {
@@ -449,6 +472,8 @@ describe("request-local native media", () => {
       expect(prompt.prompt).toEqual({ text: "look\n" + line, files: [] })
       expect(prompt.delivery).toBe("steer")
       expect(prompt.metadata?.[USER_ATTACHMENTS]).toBeUndefined()
+      const blocked = await admit(path.resolve("clip.MOV"), desktop, { ...config, strictNative: true })
+      expect(blocked.prompt.metadata?.[USER_ATTACHMENTS]).toMatchObject({ rejection: expect.stringContaining("MP4 and WebM") })
       const playlist = await admit(path.resolve("list.m3u8"), desktop)
       expect(playlist.prompt.metadata?.[USER_ATTACHMENTS]).toMatchObject({ rejection: expect.stringContaining("MP4 and WebM") })
     }
@@ -757,8 +782,10 @@ describe("request-local native media", () => {
     }
   })
 
-  it("requires model selection, ignores non-Gemini video grants and adds no models", () => {
-    expect(parseNativeMedia({ pdfModels: [], videoModels: [pdfModel], generatedVideo: false, imagePaths: false })).toBeUndefined()
+  it("respects explicit video grants without adding models or broadening defaults", () => {
+    const configured = parseNativeMedia({ pdfModels: [], videoModels: ["future-video"], generatedVideo: false, imagePaths: false })
+    expect(nativeAccess(configured, "future-video").video).toBe(true)
+    expect(nativeAccess(configured, videoModel).video).toBe(false)
     const models = [pdfModel, videoModel].map(id => ({ id, displayName: id, supportsAgent: true, variants: [] }))
     const plain = Object.values(modelsToCatalogModelMap(models))
     const enabled = Object.values(modelsToCatalogModelMap(models, config))

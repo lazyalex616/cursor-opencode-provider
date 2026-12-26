@@ -28,6 +28,8 @@ export const INJECTION_GRAPH_LIMIT_BYTES = 80 * 1024 * 1024
 export const INJECTION_GRAPH_FACTOR = 2.4
 
 export type VideoOffer = {
+  /** The OpenCode session that issued the call, when available. */
+  sessionID?: string
   /** Inline video limit of the calling model; the clip is prepared for it. */
   limit: number
   /** What this conversation can still take. */
@@ -66,8 +68,9 @@ export function stageVideo(toolCallId: string, clip: StagedVideo): boolean {
   return true
 }
 
-export function takeStagedVideo(toolCallId: string): (StagedVideo & { fps?: number }) | undefined {
+export function takeStagedVideo(toolCallId: string, sessionID?: string): (StagedVideo & { fps?: number }) | undefined {
   const call = calls.get(toolCallId)
+  if (call?.sessionID && call.sessionID !== sessionID) return undefined
   calls.delete(toolCallId)
   return call?.clip && { ...call.clip, ...(call.fps === undefined ? {} : { fps: call.fps }) }
 }
@@ -78,8 +81,7 @@ export function videoInjectionBudget(graphBytes: number): number {
 }
 
 const ATTACHED = " is attached to this conversation, right after this result.]"
-const UNSEEN = "you cannot see it: do not describe it from memory. Call cursor_watch_video again with the same path and range, " +
-  "or set model for a separate request."
+const UNSEEN = "you cannot see it: do not describe it from memory. Call cursor_watch_video again if the current tool permits it."
 
 /** Result text of a staged clip. `clip` names the file, size and range. */
 export function videoAttachedText(clip: string, instructions: string): string {
@@ -103,6 +105,5 @@ export function videoResultInHistory(text: string): string {
 /** Said when a staged clip did not reach the model, so the result text is not taken as proof. */
 export function videoNotAttachedNote(file: string, reason: string): string {
   return `The video ${JSON.stringify(file)} from cursor_watch_video did NOT reach this conversation (${reason}). ` +
-    "You have not seen it: say so, and do not describe it. To watch it, call cursor_watch_video again with " +
-    "model set (for example gemini-4-neon), which uses a separate request."
+    "You have not seen it: say so, and do not describe it. Retry only if cursor_watch_video permits it."
 }

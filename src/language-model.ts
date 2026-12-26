@@ -5479,7 +5479,7 @@ async function deliverContinuationResultsNow(
           const error = directPlanReason ?? echoRead?.error ?? (echoRead?.images ? undefined : r.error) ?? shellResult?.error
           const images = error ? [] : echoRead?.images ?? execResultImages(pending.resultField, r.images)
           // Written before the result, so the model's next step sees both.
-          const clip = takeStagedVideo(r.toolCallId)
+          const clip = takeStagedVideo(r.toolCallId, session.openCodeSessionId)
           if (clip && !error) {
             const notice = await attachStagedVideo(session, clip)
             if (notice) resultNotices.push(notice)
@@ -5742,7 +5742,7 @@ function offerConversationVideo(session: CursorSession, toolCallId: string): voi
   const input = session.videoInput
   if (!input || input.maxSeconds <= 0) return
   const maxBytes = Math.min(input.limit, videoInjectionBudget(conversationGraphBytes(session)))
-  offerVideoInjection(toolCallId, { ...input, maxBytes })
+  offerVideoInjection(toolCallId, { ...input, maxBytes, sessionID: session.openCodeSessionId })
 }
 
 /**
@@ -8974,7 +8974,7 @@ export async function decodeTrailingToolImages(
     }
     if (session.nativeMedia && pending.resultField === "read_result" && pending.toolName === "read"
       && readMediaKind(result.output) === "video") {
-      decoded.push({ ...result, error: "A host file read cannot deliver inline video. Use cursor_watch_video if it is available, or attach the original file on an enabled Gemini model." })
+      decoded.push({ ...result, error: "A host file read cannot deliver inline video. Use cursor_watch_video if it is available, or attach the original file on a model configured for video input." })
       continue
     }
     const pdfEnabled = session.nativeMedia?.pdf
