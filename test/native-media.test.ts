@@ -254,6 +254,11 @@ describe("strict video path requests", () => {
     "D:\\local video\\demo.MP4",
     "帮我看看“C:\\录像\\测试.mp4”讲了什么？",
     "Watch ./capture.webm",
+    "帮我看看 D:\\test\\demo.mp4",
+    "分析 D:\\下载\\demo.mp4",
+    "Watch /tmp/delete/movie.mp4",
+    "Analyze /tmp/test.mp4",
+    "看一下test.mp4",
     "What two four digit numbers are shown in order in this video? Which direction does the square move, what color is it and what word is spoken? Answer briefly.\nVideo path: C:\\test\\sample.mp4",
     "这个方块往哪个方向移动？\n视频路径：D:\\录像.mp4",
     "Which direction does the square move in /work/test.mp4?",
@@ -270,6 +275,8 @@ describe("strict video path requests", () => {
 
   it.each([
     "Write a converter that produces movie.mp4",
+    "Rename /tmp/watch/movie.mp4",
+    "查看 D:\\下载\\test.mp4 的大小",
     "帮我看看这个文件怎么重命名：D:\\工作\\录像.mp4",
     "视频路径：D:\\录像.mp4，帮忙移动到下载目录",
     "视频路径：D:\\录像.mp4\n帮我压缩这个文件",

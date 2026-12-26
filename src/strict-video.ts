@@ -54,6 +54,7 @@ export function requestsVideoPath(message: { content?: unknown }): boolean {
     const local = line.replace(/\bfile:\/\/(?=\/)/gi, "").replace(/\b[a-z][a-z0-9+.-]{0,24}:\/\/\S+/gi, "")
     if (/\b(?:ffmpeg|ffprobe)\s+-|\b(?:const|let|var)\s+\w+\s*=/i.test(local)) continue
     const end = extension.exec(local)
+    let prose = local
     if (end) {
       const file = local.slice(0, end.index)
       const start = file.replace(label, "").replace(/^[@\x60"'“‘(（]+/, "")
@@ -63,10 +64,16 @@ export function requestsVideoPath(message: { content?: unknown }): boolean {
         continue
       }
       path ||= /[\p{L}\p{N}_)\]-]$/u.test(file)
+      // Commands inside a filename or directory are not user instructions.
+      // Keep both sides so "rename <path>" and "<path> 文件大小" still work.
+      const root = /[a-z]:[\\/]|\.{1,2}[\\/]|[\\/]/i.exec(file)
+      const name = file.search(/[\w.-]+$/)
+      const boundary = root?.index ?? (name < 0 ? file.length : name)
+      prose = file.slice(0, boundary) + " " + tail
     }
-    intent ||= viewing.test(local) || contentTask.test(local)
-    contentIntent ||= contentTask.test(local)
-    fileOperation ||= fileTask.test(local)
+    intent ||= viewing.test(prose) || contentTask.test(prose)
+    contentIntent ||= contentTask.test(prose)
+    fileOperation ||= fileTask.test(prose)
   }
   return path && (fileOperation ? contentIntent : standalone || intent)
 }
