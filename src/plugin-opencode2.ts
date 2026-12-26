@@ -46,6 +46,7 @@ import {
 } from "./shell-timeout.js"
 import { applyCursorProviderInventory, CURSOR_INTEGRATION_ID, shortVariantAliases } from "./opencode2/catalog.js"
 import { attachmentLimits } from "./attachment-limits.js"
+import { asRecord } from "./values.js"
 import { GENERATION_OPTION, nativeAccess, parseNativeMedia } from "./native-media.js"
 import { selectTurnVideos } from "./opencode2/native-video.js"
 import { admitAttachments, includeAttachments, registerAttachedPdfRead } from "./opencode2/attachment-input.js"
@@ -219,15 +220,23 @@ function oncePerContext(install: (ctx: PluginContext, rollback: Rollback) => Pro
   }
 }
 
-const plugin: Plugin2 = {
-  id: "cursor.provider",
-
-  setup: oncePerContext(async (ctx: PluginContext, rollback: Rollback): Promise<Cleanup> => {
+/** One server owns both the provider and quota hooks. A managed install can
+ * inject a local account store without exposing a module path in user options. */
+export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
+  const setup = oncePerContext(async (ctx: PluginContext, rollback: Rollback): Promise<Cleanup> => {
     const cacheDir = opencodeGlobalCacheDir()
     const workspaceRoot = ctx.location?.directory || process.cwd()
     const mediaOptions = parseNativeMedia(ctx.options?.nativeMedia)
     const mediaCommands = ctx.options?.mediaCommands !== false
-    const nativeMedia = mediaOptions && { ...mediaOptions, pdfPages: mediaOptions.pdfPages && pdfReaderInstalled() }
+    // An explicit list (including []) replaces the discovery defaults. A
+    // server denial always wins, including over a wildcard or manual opt-in.
+    const automaticVideo = !Array.isArray(asRecord(ctx.options?.nativeMedia)?.videoModels)
+    const videoClaims = (catalog: ModelInfo[]) => new Map(catalog.flatMap(model =>
+      model.supportsVideoInput === undefined || (model.supportsVideoInput && !automaticVideo)
+        ? [] : [[model.id, model.supportsVideoInput] as const]))
+    const nativeMedia = mediaOptions && {
+      ...mediaOptions, pdfPages: mediaOptions.pdfPages && pdfReaderInstalled(), videoInputClaims: videoClaims([]),
+    }
     let wireModels: ReadonlyMap<string, string> = new Map()
     const attachmentTarget = (id: string) => {
       const wire = wireModels.get(id)
@@ -251,7 +260,7 @@ const plugin: Plugin2 = {
         delete event.tools[WATCH_VIDEO_TOOL]
       }
       if (event.agent === "compaction") return
-      scopeMediaRequest(event, nativeMedia, target?.wire, primary && mediaCommands)
+      scopeMediaRequest(event, nativeMedia, target?.wire, primary && mediaCommands, primary)
       if (event.model.providerID !== CURSOR_PROVIDER_ID || !target) return
       const access = nativeAccess(nativeMedia, target.wire)
       if (access.pdfPages && event.tools?.read) {
@@ -446,7 +455,8 @@ const plugin: Plugin2 = {
         if (disposed) return
         const candidate = candidateInventory?.current() ? candidateInventory : undefined
         const wires = applyCursorProviderInventory(editor, candidate?.models ?? models,
-          candidate ? candidate.connection : sourceConnection, nativeMedia)
+          candidate ? candidate.connection : sourceConnection, candidate && nativeMedia
+            ? { ...nativeMedia, videoInputClaims: videoClaims(candidate.models) } : nativeMedia)
         // The host can still discard the transform. Keep attachment admission
         // on the last published inventory until reload has succeeded.
         if (candidate) candidate.wires = wires
@@ -471,6 +481,8 @@ const plugin: Plugin2 = {
         await ctx.provider.reload()
         if (!current()) return false
         models = next
+        // The hooks and the already-created SDK hold this location's object.
+        if (nativeMedia) nativeMedia.videoInputClaims = videoClaims(next)
         wireModels = candidate.wires ?? new Map()
         sourceConnection = connection
         inventoryPublished = true
@@ -782,7 +794,7 @@ const plugin: Plugin2 = {
         // Count turns as activity even when the event stream is unavailable.
         refreshModelsOnContext?.()
         if (event.model && Array.isArray(event.messages)) {
-          await leaveFailedMediaInHistory(event, ctx.session.context)
+          await leaveFailedMediaInHistory(event, ctx.session.context, nativeMedia?.strictNative)
           if (event.model.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
             const target = nativeMedia && attachmentTarget(event.model.id)
             await includeAttachments(ctx, event, nativeMedia, target?.wire, target?.limits)
@@ -1009,6 +1021,20 @@ const plugin: Plugin2 = {
     })
     if (usage) registrations.push(usage)
 
+    // Keep cursor.usage available to existing clients. The combined panel
+    // registers quota once per Location, sharing the provider's lifetime.
+    if (ctx.rpc) {
+      try {
+        const panel = sidebar ?? (await import("../quotas/server.js")).default
+        const dispose = await panel.setup(ctx)
+        if (dispose) registrations.push({ dispose: async () => { await dispose() } })
+      } catch (error) {
+        // A conflicting standalone panel must not disable model discovery.
+        trace(`opencode2 quota registration failed: ${errorMessage(error)}`)
+        console.warn("Grok Build could not register the quota panel. Check for a separate quota-sidebar installation.")
+      }
+    }
+
     const onCredentialSwitch = () => {
       loadedCatalog = undefined
       resetRefreshBackoff()
@@ -1061,8 +1087,11 @@ const plugin: Plugin2 = {
         await registration.dispose().catch(() => {})
       }
     }
-  }),
+  })
+  return { id: "cursor.provider", setup }
 }
+
+const plugin = createGrokBuildPlugin()
 
 /** Host events that end a session turn (opencode `packages/core/src/plugin/warming.ts`). */
 const EXECUTION_ENDED = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"])

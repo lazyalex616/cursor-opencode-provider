@@ -37,6 +37,8 @@ export type ModelInfo = AttachmentCaps & {
   family?: string
   supportsThinking?: boolean
   supportsAgent?: boolean
+  /** Only an explicit input capability. Image support, output tools and byte limits are insufficient. */
+  supportsVideoInput?: boolean
   maxContext?: number
   /** Context window when max-mode is on (proto field 16). */
   maxContextForMaxMode?: number
@@ -234,6 +236,19 @@ function normalizeVariant(value: unknown, fallbackName: string): ModelVariant | 
   }
 }
 
+// Discovery and cached catalogs share the same conservative parser. Do not
+// infer input from supportsVideo, which could also describe generation.
+function videoInputCapability(model: Record<string, unknown>): Pick<ModelInfo, "supportsVideoInput"> {
+  const claims = [model.supportsVideoInput, model.supports_video_input]
+  for (const list of [model.inputModalities, model.input_modalities]) {
+    if (!Array.isArray(list) || !list.length || !list.every(item => typeof item === "string")) continue
+    if (list.some(item => /^video$/i.test(item))) claims.push(true)
+    else if (list.every(item => /^(?:text|image|audio|pdf|document|file)$/i.test(item))) claims.push(false)
+  }
+  if (claims.includes(false)) return { supportsVideoInput: false }
+  return claims.includes(true) ? { supportsVideoInput: true } : {}
+}
+
 function normalizeModelInfo(value: unknown): ModelInfo | null {
   if (!isPlainRecord(value) || !isNonEmptyString(value.id)) return null
   const rawVariants = value.variants ?? []
@@ -270,6 +285,7 @@ function normalizeModelInfo(value: unknown): ModelInfo | null {
   return {
     id: value.id,
     ...attachmentCaps(value),
+    ...videoInputCapability(value),
     ...(displayName === undefined ? {} : { displayName }),
     ...(family === undefined ? {} : { family }),
     ...(supportsThinking === undefined ? {} : { supportsThinking }),
@@ -597,6 +613,7 @@ export function mapAvailableModelsResponse(
     models.push({
       id: name,
       ...attachmentCaps(e),
+      ...videoInputCapability(e),
       displayName: (e.clientDisplayName ?? e.client_display_name ?? name) as string,
       supportsThinking: apiBoolean(e, ["supportsThinking", "supports_thinking"]),
       supportsAgent: apiBoolean(e, ["supportsAgent", "supports_agent"]),

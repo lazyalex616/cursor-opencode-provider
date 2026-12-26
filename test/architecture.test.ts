@@ -135,10 +135,15 @@ describe("provider / compatibility-layer architecture", () => {
     expect(pkg.scripts?.typecheck).toContain("tsconfig.test.json")
   })
 
-  test("the optional Desktop folder is not a package entry and only uses host modules", () => {
-    expect(JSON.parse(source(PACKAGE_FILES[0]!)).exports["./gui-experimental"]).toBeUndefined()
+  test("the unified Desktop and terminal entries use only host UI modules", () => {
+    const entries = JSON.parse(source(PACKAGE_FILES[0]!)).exports
+    expect(entries["./gui-experimental"]).toBe("./quotas/gui/plugin.toml")
+    expect(entries["./tui"]).toBe("./quotas/tui.tsx")
+    expect(entries["./rpc"]).toBe("./quotas/rpc.js")
     expect(existsSync(path.join(ROOT, "dist/gui-experimental.cjs"))).toBe(false)
     const external = (name: string) => staticImports(source(path.join(ROOT, name)), /^[^.]/, true)
+    expect(external("quotas/tui.tsx").sort()).toEqual(["@opencode/plugin/tui", "solid-js"])
+    expect(external("quotas/rpc.js")).toEqual([])
     expect(external("src/gui/index.ts").sort()).toEqual(["@opencode/plugin", "@opencode/ui"])
     if (DIST_FILES.length) {
       const bundle = source(path.join(ROOT, "dist/gui-experimental/init.js"))

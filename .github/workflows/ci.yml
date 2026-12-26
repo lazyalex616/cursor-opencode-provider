@@ -163,6 +163,9 @@ jobs:
       - name: Architecture checks on dist
         run: bun test test/architecture.test.ts
 
+      - name: Quota, account and terminal checks
+        run: bun run test:quota
+
       - name: Node HTTP/2 cleanup
         run: bun run test:node-http2
 

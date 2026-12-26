@@ -200,6 +200,7 @@ test("compaction contracts flag independent import failures even when ordinary r
     }
     delete env.CURSOR_API_KEY
     delete env.OPENCODE_AUTH_CONTENT
+    fs.cpSync(path.join(root, "quotas"), path.join(directory, "quotas"), { recursive: true })
     for (const file of ["tsconfig.json", "package.json"]) fs.copyFileSync(path.join(root, file), path.join(directory, file))
     const build = spawnSync(process.execPath, ["run", "build"], { cwd: directory, encoding: "utf8", timeout: 45_000, env })
     expect(build.status, build.stdout + build.stderr).toBe(0)

@@ -1,11 +1,13 @@
 {
   "name": "opencode-grokbuild-provider",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Use Grok Build (formerly Cursor) subscription models in OpenCode 2",
   "type": "module",
   "license": "MIT",
   "author": "oakimov",
-  "contributors": ["lazyalex616"],
+  "contributors": [
+    "lazyalex616"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lazyalex616/cursor-opencode-provider.git"
@@ -55,14 +57,9 @@
       "types": "./dist/image-save.d.ts",
       "import": "./dist/image-save.js"
     },
-    "./tui": {
-      "types": "./dist/tui/index.d.ts",
-      "import": "./dist/tui/index.js"
-    },
-    "./rpc": {
-      "types": "./dist/opencode2/usage-rpc.d.ts",
-      "import": "./dist/opencode2/usage-rpc.js"
-    }
+    "./tui": "./quotas/tui.tsx",
+    "./rpc": "./quotas/rpc.js",
+    "./gui-experimental": "./quotas/gui/plugin.toml"
   },
   "files": [
     "dist",
@@ -72,7 +69,15 @@
     "README.md",
     "CHANGELOG.md",
     "00_Native-PDF/LICENSE",
-    "00_Native-PDF/THIRD_PARTY.md"
+    "00_Native-PDF/THIRD_PARTY.md",
+    "quotas/LICENSE",
+    "quotas/*.mjs",
+    "quotas/server.js",
+    "quotas/server.d.ts",
+    "quotas/rpc.js",
+    "quotas/tui.tsx",
+    "quotas/gui/",
+    "quotas/lib/"
   ],
   "scripts": {
     "build": "tsc && bun run build:gui",
@@ -81,6 +86,7 @@
     "test:pdf": "node scripts/build-pdf.mjs --test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.scripts.json",
     "test": "bun test",
+    "test:quota": "node --test quotas/checks/accounts.mjs quotas/checks/providers.mjs quotas/checks/server.mjs quotas/checks/ui.mjs quotas/checks/chatgpt.mjs && bun test ./quotas/checks/terminal.bun.ts",
     "test:coverage": "bun test --coverage --coverage-reporter=lcov && bun scripts/strip-copied-coverage.ts",
     "test:node-http2": "bun run build && node test/node-http2-cleanup.mjs && node test/node-http2-drain.mjs && node test/node-http2-session-memory.mjs && node test/node-http2-resend.mjs",
     "test:watch": "bun test --watch",

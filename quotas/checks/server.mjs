@@ -1,0 +1,404 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setImmediate as immediate, setTimeout as wait } from "node:timers/promises";
+import { on, EventEmitter } from "node:events";
+import plugin from "../server.js";
+import { createQuotaPlugin } from "../service.mjs";
+import { mergeReadings } from "../readings.mjs";
+import { nextReadAt } from "../live.mjs";
+
+const tick = () => wait(0);
+const account = "fixture-account";
+const copilot = access => ({ type: "oauth", access });
+const token = ["a", Buffer.from('{"sub":"example"}').toString("base64url"), "b"].join(".");
+const limits = { account_id: account, rate_limit: { primary_window: { used_percent: 30 } } };
+const premium = n => Response.json({ quota_snapshots: { premium_interactions: { percent_remaining: n } } });
+
+async function host(t, identities = []) {
+  const events = new EventEmitter();
+  const updates = [];
+  const hooks = {};
+  const requests = [];
+  const logins = {
+    "github-copilot": copilot("fixture-a"),
+    cursor: { type: "oauth", access: token },
+    openai: { type: "oauth", access: "fixture-ai", metadata: { accountID: account } },
+  };
+  const replies = {
+    "api.github.com": () => premium(60),
+    "cursor.com": () => Response.json({ individualUsage: { overall: { enabled: true, remaining: 33, limit: 100 } } }),
+    "chatgpt.com": () => Response.json(limits),
+  };
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const domain = new URL(url).hostname;
+    requests.push(domain);
+    return replies[domain]();
+  };
+  t.after(() => { globalThis.fetch = fetch; });
+  let rpc;
+  const dispose = await plugin.setup({
+    integration: { connection: {
+      async active(id) { return logins[id] && { id, type: "credential", method: "oauth", experimental: identities.includes(id) ? { identity: "external" } : undefined }; },
+      async resolve(connection) { return logins[connection.id]; },
+    } },
+    rpc: { async register(definition, methods) {
+      assert.deepEqual(Object.keys(definition.methods), ["view", "refresh", "accounts", "select", "edit", "signIn", "remove"]);
+      rpc = methods;
+      return { events: { async emit(_, value) { updates.push(value); } }, async dispose() {} };
+    } },
+    session: { async hook(name, fn) { hooks[name] = fn; return { async dispose() { delete hooks[name]; } }; } },
+    event: { async *subscribe({ signal }) {
+      for await (const [event] of on(events, "update", { signal })) yield event;
+    } },
+  });
+  t.after(dispose);
+  const switchTo = async integrationID => {
+    events.emit("update", { type: "credential.switched", data: { integrationID } });
+    await tick();
+  };
+  await rpc.view();
+  await tick();
+  return { logins, replies, requests, rpc, hooks, switchTo, updates, events, last: () => updates.at(-1) };
+}
+
+test("a slow Copilot response cannot overwrite a newer account or blank other providers", async t => {
+  const { rpc, logins, replies, requests, switchTo, last, updates } = await host(t);
+  assert.deepEqual(last().providers.map(p => p.status), ["ready", "ready", "ready"]);
+  const pending = Promise.withResolvers();
+  replies["api.github.com"] = () => pending.promise;
+  await rpc.refresh();
+  await tick();
+  const other = last().providers.slice(1);
+  requests.length = 0;
+  logins["github-copilot"] = copilot("fixture-b");
+  replies["api.github.com"] = () => premium(12);
+  await switchTo("github-copilot");
+  await switchTo("github-copilot");
+  assert.deepEqual(last().providers.slice(1), other);
+  assert.equal(last().providers[0].meters[0].percent, null);
+  assert.doesNotMatch(JSON.stringify(last()), /60\.00%/);
+  await wait(425);
+  pending.resolve(premium(99));
+  await tick();
+  assert.deepEqual(requests, ["api.github.com"]);
+  assert.equal(last().providers[0].meters[0].percent, 12);
+  assert.deepEqual(last().providers.slice(1), other);
+  assert.doesNotMatch(JSON.stringify(updates), /fixture|accountKey|credential/);
+});
+
+test("a fast source refreshes quietly, expires on the original deadline and cannot stall its peers", async t => {
+  const now = 1800000000000;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const calls = [], pushes = [];
+  const waitForEnd = Promise.withResolvers();
+  let rpc;
+  const stub = createQuotaPlugin({
+    id: "test.deadline", pollMs: {cursor: 15000},
+    logins: async () => ({}), makeAccounts: () => ({ dispose() {} }), display: value => value,
+    readers: () => ({ async readActive(logins, deliver, keys) {
+      calls.push(keys);
+      if (calls.length > 2) await waitForEnd.promise;
+      for (const k of keys) deliver(k, { percent: 50, percentText: k === "cursor" ? "$10.00" : "50%",
+        tone: "normal", ...(k === "cursor" ? { freshUntil:now + 30000, validUntil:now + 45000, expiryError:"Expired" } : {}) });
+    } }),
+  });
+  const dispose = await stub.setup({ rpc: { async register(_, handlers) {
+    rpc = handlers;
+    return {events: {async emit(name, data) { pushes.push(data); }}, async dispose() {}};
+  } }, event: { async *subscribe() {} }, session: { async hook() { return {async dispose() {}}; } } });
+  t.after(dispose);
+  await rpc.view(); await immediate();
+  const start = pushes.length;
+  t.mock.timers.tick(15000); await immediate();
+  assert.equal(pushes.at(-1).providers[1].stale, "");
+  t.mock.timers.tick(15000); await immediate();
+  assert.ok(pushes.at(-1).providers[1].stale);
+  assert.match(pushes.at(-1).summary.map(p => p.text).join(""), /~\$10\.00/);
+  t.mock.timers.tick(15000); await immediate();
+  assert.deepEqual(calls, [["copilot","cursor","openai"],["cursor"],["cursor"]]);
+  assert.ok(pushes.slice(start).every(v => !v.refreshing));
+  assert.deepEqual(pushes.at(-1).providers.map(p => p.status), ["ready", "error", "ready"]);
+  assert.doesNotMatch(JSON.stringify(pushes.at(-1)), /\$10\.00/);
+  // A client heartbeat during the outstanding read must not queue another
+  // pass or turn a background check into a visible manual refresh.
+  await rpc.view();
+  waitForEnd.resolve(); await immediate();
+  assert.equal(calls.length, 3);
+  assert.ok(pushes.slice(start).every(v => !v.refreshing));
+  assert.doesNotMatch(JSON.stringify(await rpc.view()), /\$10\.00/);
+  // The next passive view may find the read finished just before the next
+  // timer tick. Reconnect immediately without changing the global indicator.
+  await immediate();
+  assert.deepEqual(calls.slice(3), [["cursor"]]);
+  assert.ok(pushes.slice(start).every(v => !v.refreshing));
+  assert.equal((await rpc.refresh()).refreshing, true);
+  await immediate();
+  assert.deepEqual(calls.at(-1), ["copilot", "cursor", "openai"]);
+  assert.equal(pushes.at(-1).refreshing, false);
+});
+
+for (const replace of [false, true]) test(`one fast poller survives a ${replace ? "changed" : "matching"} service revision`, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1800000000000 });
+  const calls = [], pushes = [], old = Promise.withResolvers();
+  const id = `test.reload.${replace}`;
+  async function start(rev) {
+    let rpc;
+    const plugin = createQuotaPlugin({
+      id, revision: () => rev, linger: 15000, pollMs: {cursor:2000},
+      makeAccounts: () => ({ dispose() {} }), logins: async () => ({}), display: r => r,
+      readers: () => ({ async readActive(_, send, keys) {
+        if (keys.includes("cursor")) calls.push(rev);
+        if (replace && rev === 1 && calls.length === 1) await old.promise;
+        for (const k of keys) send(k, {percent: 50, percentText: `${rev}0%`});
+      } }),
+    });
+    const detach = await plugin.setup({rpc:{async register(_, handlers){
+      rpc = handlers;
+      return {events:{async emit(_, view){ pushes.push(view); }}, async dispose() {}};
+    }}, event:{async *subscribe(){}}, session:{async hook(){return {async dispose(){}};}}});
+    const {boot} = await rpc.view(); await immediate();
+    return {boot,detach};
+  }
+  const first = await start(1);
+  first.detach();
+  const second = await start(replace ? 2 : 1);
+  t.after(() => { second.detach(); t.mock.timers.tick(15001); });
+  assert.equal(first.boot === second.boot, !replace);
+  const before = pushes.length;
+  old.resolve(); await immediate();
+  calls.length = 0;
+  for (let i = 0; i < 8; i++) { t.mock.timers.tick(2000); await immediate(); }
+  assert.deepEqual(calls, Array(8).fill(replace ? 2 : 1));
+  assert.ok(pushes.slice(before).every(v => v.boot === second.boot));
+});
+
+test("the public adapter exposes local sign-in and rejects unknown connections", async t => {
+  const {rpc} = await host(t);
+  assert.equal((await rpc.view()).accountSignIn, true);
+  assert.equal((await rpc.signIn({provider:"cursor",stage:"begin",id:"unknown"})).ok, false);
+  assert.equal((await rpc.remove({provider:"cursor",stage:"prepare",id:"example",scope:"local"})).ok,false);
+});
+
+test('removal requires the separate confirmation stage and never shares the normal selection path',async t=>{
+  let rpc;const received=[];
+  const plugin=createQuotaPlugin({id:'test.removal',logins:async()=>({}),display:v=>v,
+    makeAccounts:()=>({dispose(){},select:assert.fail,snapshot:()=>({rows:[]}),
+      async remove(provider,input){received.push([provider,input]);return {ok:true}}})});
+  t.after(await plugin.setup({rpc:{async register(_,methods){rpc=methods;return {events:{async emit(){}},async dispose(){}}}},
+    session:{async hook(){return {async dispose(){}}}},event:{async *subscribe(){}}}));
+  for(const data of [{stage:'confirm',ticket:'draft'},{stage:'confirm',ticket:'draft',confirmed:'yes'},
+    {stage:'confirm',ticket:'draft',confirmed:true,id:'x'},{stage:'prepare',id:'x',scope:'all'}]){
+    assert.equal((await rpc.remove({provider:'cursor',...data})).ok,false);
+  }
+  assert.equal(received.length,0);
+  const yes=await rpc.remove({provider:'cursor',stage:'confirm',ticket:'draft',confirmed:true,extra:'ignored'});
+  assert.deepEqual(received,[['cursor',{stage:'confirm',ticket:'draft',confirmed:true}]]);
+  assert.deepEqual(yes.list,{rows:[]});
+});
+
+test("optional sign-in receives only the allowed fields, independent of account lists", async t => {
+  let rpc;
+  const calls = [];
+  let reads = 0;
+  const plugin = createQuotaPlugin({
+    id:"test.signIn", primary:"zh", logins:async()=>({}), display:r=>r,
+    runtime:()=>({build:"fixture"}),
+    makeAccounts:()=>({dispose(){},async signIn(provider, request){calls.push([provider, request]); return {ok:true};}}),
+    readers:()=>({async readActive(_, send, keys){reads++;for(const key of keys) send(key,{disconnected:true});}}),
+  });
+  t.after(await plugin.setup({rpc:{async register(_,handlers){rpc=handlers;return {events:{async emit(){}},async dispose(){}};}},
+    session:{async hook(){return {async dispose(){}};}},event:{async *subscribe(){}}}));
+  const inspection = await rpc.view({inspect:true}); await immediate();
+  assert.deepEqual(inspection,{boot:inspection.boot,accountSignIn:true,build:"fixture"});
+  assert.equal(reads,0);
+  assert.equal((await rpc.view()).accountSignIn,true);
+  await immediate(); assert.equal(reads,1);
+  for(const input of [{provider:"openai-api",stage:"begin"},{provider:"cursor",stage:"begin",id:""},
+      {provider:"cursor",stage:"other"},{provider:"cursor",stage:"complete"},{provider:"copilot",stage:"cancel",id:"row",ticket:"ticket"},
+      {provider:'cursor',stage:'check'},{provider:'cursor',stage:'check',ticket:'t',id:'row'},
+      {provider:'copilot',stage:'check',ticket:'t'}]) {
+    assert.equal((await rpc.signIn(input)).ok,false);
+  }
+  assert.equal(calls.length,0);
+  for (const request of [{stage:"begin"},{stage:"begin",id:"row"},{stage:"complete",ticket:"ticket"},{stage:"cancel",ticket:"ticket"}]) {
+    assert.equal((await rpc.signIn({provider:"copilot", ...request, extra:"ignore"})).ok,true);
+    assert.deepEqual(calls.at(-1),["copilot",request]);
+  }
+  for (const request of [{stage:'begin',id:'row'}]) {
+    assert.ok((await rpc.signIn({provider:'cursor',...request,key:'ignored',selectedAt:1,proof:'ignored'})).ok);
+    assert.deepEqual(calls.at(-1),['cursor',request]);
+  }
+});
+
+test('account change checks refresh open lists without forcing a quota poll',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:1800000000000});
+  const pushed=[];let rpc,metadata=1,seen=1,checks=0,reads=0,opened=false;
+  const stub=createQuotaPlugin({id:'test.accountChanges',logins:async()=>({}),display:value=>value,
+    readers:()=>({async readActive(_logins,send,keys){reads++;for(const key of keys)send(key,{disconnected:true});}}),
+    makeAccounts:({emit})=>({dispose(){},open:async()=>{opened=true;return {boot:'synthetic',provider:'cursor',version:1,rows:[]}},
+      checkChanges(){checks++;if(opened&&seen!==metadata){seen=metadata;emit({provider:'cursor',version:metadata,rows:metadata===2?[{id:'row',available:false}]:metadata===3?[{id:'row',available:true}]:[]});}}})});
+  t.after(await stub.setup({rpc:{async register(_,handlers){rpc=handlers;return {events:{async emit(name,data){if(name==='accounts')pushed.push(data)}},async dispose(){}}}},
+    event:{async *subscribe(){}},session:{async hook(){return {async dispose(){}}}}}));
+  await rpc.view();await immediate();await rpc.accounts({provider:'cursor'});assert.equal(reads,1);
+  for(metadata=2;metadata<=4;metadata++){t.mock.timers.tick(15000);await immediate();}
+  assert.equal(checks,3);assert.equal(reads,1);assert.deepEqual(pushed.map(p=>p.rows[0]?.available),[false,true,undefined]);
+});
+
+test('managed providers support optional display fields and default to shared removal',async t=>{
+  const edits=[],removals=[];let rpc;
+  const plugin=createQuotaPlugin({id:'test.accountDefaultScope',display:v=>v,logins:async()=>({}),
+    makeAccounts:()=>({dispose(){},snapshot:()=>({rows:[]}),
+      async edit(...input){edits.push(input);return {ok:true,shared:true}},
+      async remove(...input){removals.push(input);return {ok:true,shared:true}}})});
+  t.after(await plugin.setup({rpc:{async register(_,handlers){rpc=handlers;return {events:{async emit(){}},async dispose(){}}}},
+    event:{async *subscribe(){}},session:{async hook(){return {async dispose(){}}}}}));
+  for(const provider of ['copilot','cursor','openai']){
+    assert.ok((await rpc.edit({provider,id:'row',action:'gmid',value:'bot-id'})).ok);
+    assert.deepEqual(edits.at(-1),[provider,'row','gmid','bot-id']);
+    assert.ok((await rpc.remove({provider,id:'row',stage:'prepare'})).ok);
+    assert.deepEqual(removals.at(-1),[provider,{stage:'prepare',id:'row',scope:'shared'}]);
+    assert.equal((await rpc.remove({provider,id:'row',stage:'prepare',scope:'local'})).ok,false);
+  }
+});
+
+test("live model hints must belong to the current login", async t => {
+  const { hooks, last, switchTo, requests } = await host(t);
+  const header = access => hooks["http.response"]({
+    request: { headers: new Headers({ authorization: "Bearer " + access }) },
+    response: { headers: new Headers({ "x-quota-snapshot-premium_interactions": "ent=100&rem=42&totRem=42" }) },
+  });
+  header("unrelated");
+  assert.equal(last().providers[0].meters[0].percent, 60);
+  header("fixture-a");
+  assert.equal(last().providers[0].meters[0].percent, 42);
+  const socket = { sessionID: "example", kind: "chat" };
+  hooks["experimental.ws.handshake"]({ ...socket, headers: { authorization: "Bearer fixture-ai" } });
+  const push = used_percent => hooks["experimental.ws.receive"]({ ...socket,
+    frame: JSON.stringify({ type: "codex.rate_limits", rate_limits: { primary: { used_percent } } }) });
+  push(82);
+  assert.equal(last().providers[2].meters[0].percent, 18);
+  assert.equal(requests.length, 3);
+  await switchTo("openai");
+  await wait(425);
+  push(99);
+  assert.equal(last().providers[2].meters[0].percent, 70);
+});
+
+test("a lost connection hides only the signed-out provider", async t => {
+  const { logins, last, switchTo } = await host(t);
+  delete logins.cursor;
+  await switchTo("cursor");
+  await wait(425);
+  assert.deepEqual(last().providers.map(c => c.key), ["copilot", "openai"]);
+});
+
+test("a stale number never crosses a provider account, denial or reset", () => {
+  const old = { cursor: { accountKey: "one", percent: 5, resetMs: 1234 } };
+  const failure = { accountKey: "one", error: "offline" };
+  const merge = (fields, now = 1200) => mergeReadings(old, { cursor: { ...failure, ...fields } }, now).cursor;
+  assert.equal(merge({}).stale, true);
+  assert.equal(merge({ accountKey: "two" }).percent, undefined);
+  assert.equal(merge({ blocked: true }).percent, undefined);
+  assert.equal(merge({}, 1234).percent, undefined);
+});
+
+test("Cursor turn polling has a minimum gap and a bounded delay", () => {
+  assert.equal(nextReadAt({ now: 100_000, lastRead: 99_000 }), 159_000);
+  assert.equal(nextReadAt({ now: 200_000, first: 90_000 }), 210_000);
+});
+
+test("shared logins are skipped and names never come from a request", async t => {
+  const { requests, last, rpc } = await host(t, ["github-copilot", "openai"]);
+  assert.deepEqual(requests, ["cursor.com"]);
+  assert.deepEqual(last().providers.map(card => card.key), ["cursor"]);
+  assert.equal((await rpc.select({ provider: "cursor", id: "native-id" })).ok, false);
+  assert.deepEqual((await rpc.accounts({ provider: "openai" })).rows, []);
+  assert.equal((await rpc.accounts({ provider: "openai-api" })).ok, false);
+  assert.equal((await rpc.edit({ provider: "copilot", action: "select", id: "123" })).ok, false);
+});
+
+async function stamped(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_800_000_000_000 });
+  const settle = async () => { for (let i = 0; i < 5; i++) await immediate(); };
+  const access=(subject,iat)=>'fixture.'+Buffer.from(JSON.stringify({sub:subject,iat})).toString('base64url')+'.signed';
+  const login = { id: "row", label: "Old", value: { access:access('issuer|user',1), metadata: { userID: "user", teamID: 1 } } };
+  const state = { login, reads: [], updates: [] };
+  let stamp = 1;
+  const stop = await createQuotaPlugin({
+    id: "stamp-fixture", stamp: () => stamp,
+    logins: async () => ({ cursor: structuredClone(login) }),
+    readers: () => ({ async readActive(_logins, onCard, keys) {
+      state.reads.push(...keys);
+      for (const key of keys) onCard(key, key === "cursor" ? { percent: 60, percentText: "60.00%" } : { disconnected: true });
+    } }),
+    display: (reading, active) => ({ ...reading, displayName: active?.label }),
+    makeAccounts: () => ({
+      edit: async (_provider, _id, _action, name) => name ? { ok: true, name } : { ok: false },
+      snapshot: provider => ({ provider, rows: [{ id: "used", active: true }, { id: "spare", active: false }] }),
+      dispose() {},
+    }),
+  }).setup({
+    rpc: { async register(_, methods) {
+      state.rpc = methods;
+      return { events: { async emit(_name, value) { state.updates.push(value); } }, async dispose() {} };
+    } },
+    session: { async hook() { return { async dispose() {} }; } },
+    event: { async *subscribe() {} },
+  });
+  t.after(stop);
+  await state.rpc.view();
+  await settle();
+  return Object.assign(state, { settle, access, async changed(edit) {
+    state.updates.length = state.reads.length = 0;
+    edit(login);
+    stamp++;
+    for (const ms of [15_000, 500, 350]) { t.mock.timers.tick(ms); await settle(); }
+    return { cleared: state.updates.some(u => u.providers[0]?.loading), last: state.updates.at(-1).providers[0] };
+  } });
+}
+
+test("same-subject labels, renewals and optional metadata reread in place; only another full subject clears the card", async t => {
+  const m = await stamped(t);
+  for (const edit of [login => { login.label = "New"; }, login => { login.value.access = m.access('issuer|user',2); },
+    login=>{login.value.metadata.teamID=2;},login=>{login.value.metadata.userID='optional-display-id';},login=>{login.id='renewed-row';}]) {
+    const { cleared, last } = await m.changed(edit);
+    assert.equal(cleared, false);
+    assert.deepEqual([last.name, last.meters[0].percentText], ["New", "60.00%"]);
+    assert.deepEqual(m.reads, ["cursor"]);
+  }
+  assert.equal((await m.changed(login => { login.value.access=m.access('another-issuer|user',1); })).cleared, true);
+  assert.deepEqual(m.reads, ["cursor"]);
+});
+
+test("an edit answers with the saved list and re-reads quota only for the account in use", async t => {
+  const m = await stamped(t);
+  const edit = (id, name) => m.rpc.edit({ provider: "cursor", id, action: "rename", name });
+  m.reads.length = 0;
+  assert.equal((await edit("spare", "New")).list.rows.length, 2);
+  await m.settle();
+  assert.deepEqual(m.reads, []);
+  assert.deepEqual(await edit("used"), { ok: false });
+  await edit("used", "New");
+  await m.settle();
+  assert.deepEqual(m.reads, ["cursor"]);
+});
+
+test("rotation retires live reply bindings without starting a refresh loop", async t => {
+  const { hooks, requests, events, last } = await host(t);
+  const emit = async credentialID => {
+    events.emit("update", { type: "credential.updated", data: { integrationID: "github-copilot", credentialID } });
+    await tick();
+  };
+  const reply = n => hooks["http.response"]({
+    request: { headers: new Headers({ authorization: "Bearer fixture-a" }) },
+    response: { headers: new Headers({ "x-quota-snapshot-premium_interactions": "ent=100&rem=" + n + "&totRem=" + n }) },
+  });
+  await emit("unrelated");
+  reply(38);
+  assert.equal(last().providers[0].meters[0].percent, 38);
+  await emit("github-copilot");
+  reply(10);
+  assert.equal(last().providers[0].meters[0].percent, 38);
+  assert.equal(requests.length, 3);
+});

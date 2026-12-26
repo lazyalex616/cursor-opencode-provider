@@ -12,6 +12,7 @@ test("the trusted Run check detects cache-root and file-generation mutants", () 
     const env = { ...process.env, NODE_COMPILE_CACHE: path.join(directory, "node-cache"), XDG_CACHE_HOME: path.join(directory, "cache") }
     // Build this trusted source separately: CI runs tests before building dist.
     fs.cpSync(path.join(root, "src"), path.join(directory, "src"), { recursive: true })
+    fs.cpSync(path.join(root, "quotas"), path.join(directory, "quotas"), { recursive: true })
     for (const file of ["tsconfig.json", "package.json"]) fs.copyFileSync(path.join(root, file), path.join(directory, file))
     fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), process.platform === "win32" ? "junction" : "dir")
     const built = spawnSync(process.execPath, ["run", "build"], { cwd: directory, encoding: "utf8", timeout: 60_000, env })

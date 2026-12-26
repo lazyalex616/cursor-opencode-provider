@@ -1,0 +1,17 @@
+id = "quota-sidebar"
+name = "Quota Sidebar"
+version = "0.16.0"
+contract = "1.22"
+entry = "init.js"
+description = "Usage and account selection for Copilot, Grok Build and ChatGPT"
+# Includes server-rpc. The desktop uses OpenCode's native sign-in and disconnect endpoints.
+capabilities = ["server-write"]
+
+[[stores]]
+name = "open"
+
+[[stores]]
+name = "show-names"
+
+[[stores]]
+name = "language"

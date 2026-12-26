@@ -12,6 +12,8 @@ export type NativeMediaOptions = Readonly<AttachmentCaps> & {
   readonly pdfPages?: boolean
   /** Wire model ids, or prefixes ending in `*`, that receive inline video. */
   readonly videoModels?: readonly string[]
+  /** Per-plugin published inventory. Never taken directly from plugin settings. */
+  readonly videoInputClaims?: ReadonlyMap<string, boolean>
   /** Keep image bytes and require original video in the current conversation. */
   readonly strictNative?: boolean
   /** Optional hint to Grok Build for the original video. No resampling is done locally. */
@@ -95,7 +97,7 @@ export function nativeAccess(options: NativeMediaOptions | undefined, wireId: st
   return {
     pdf,
     pdfPages: options?.pdfPages === true && pdf,
-    video: modelMatches(options?.videoModels, wireId),
+    video: options?.videoInputClaims?.get(wireId) ?? modelMatches(options?.videoModels, wireId),
     generatedVideo: options?.generatedVideo === true,
   }
 }

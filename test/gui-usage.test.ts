@@ -979,7 +979,7 @@ describe("Cursor usage OpenCode Desktop (Psychoscript) plugin", () => {
       version: string
       exports: Record<string, unknown>
     }
-    expect(pkg.exports["./gui-experimental"]).toBeUndefined()
+    expect(pkg.exports["./gui-experimental"]).toBe("./quotas/gui/plugin.toml")
 
     const manifestPath = path.join(root, "dist/gui-experimental/plugin.toml")
     const initPath = path.join(root, "dist/gui-experimental/init.js")
