@@ -72,9 +72,12 @@ const removeRunTmp = () => fs.rmSync(runTmp, { recursive: true, force: true })
 process.on("exit", removeRunTmp)
 
 /** Files under the leftover entries, so a CI failure shows what wrote them. */
-function leftoverFiles(): string[] {
+function leftoverFiles(left: string[]): string[] {
   try {
-    return (fs.readdirSync(runTmp, { recursive: true }) as string[]).sort().slice(0, 40)
+    // Keep unrelated Bun transpiler cache files out of the diagnostic.
+    return (fs.readdirSync(runTmp, { recursive: true }) as string[])
+      .filter(file => left.includes(file.split(path.sep)[0]!) && !file.startsWith(path.join(HOST_CACHE_HOME, "bun") + path.sep))
+      .sort().slice(0, 40)
   } catch {
     return []
   }
@@ -123,7 +126,7 @@ afterAll(async () => {
     if (entry === HOST_DATA_HOME) return fs.readdirSync(hostDataHome).length > 0
     return true
   })
-  const files = leftoverFiles()
+  const files = left.length ? leftoverFiles(left) : []
   removeRunTmp()
   const failures = network ? [`After the last test ended, code ${network}.`] : []
   if (left.length > 0) {

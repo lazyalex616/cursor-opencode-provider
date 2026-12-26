@@ -9,7 +9,9 @@ import { selectedPython } from "./selected-python.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
 // under ordinary machine load, unevenly across cases.
-setDefaultTimeout(30_000)
+// On a shared Darwin VM a single synchronous fixture has taken 70 s.
+// Keep a finite outer bound without changing any command or application deadlines.
+setDefaultTimeout(process.platform === "darwin" ? 120_000 : 30_000)
 
 const root = path.resolve(import.meta.dir, "..")
 const SYSTEM_PATH = systemPath()
@@ -1139,17 +1141,17 @@ describe("isolated check", () => {
   // Needs its own sandbox profile, which cannot be applied inside another.
   it.skipIf(posixOnly || process.env.CURSOR_ISOLATE_SANDBOX === "1")("runs a native runtime binary without exposing its install directory", () => {
     const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "review-native-runtime-"))
-    const src = path.join(directory, "src")
-    const bin = path.join(directory, "bin")
-    const homeInstall = path.join(directory, "private-install")
-    fs.mkdirSync(src)
-    fs.mkdirSync(bin)
-    fs.mkdirSync(homeInstall)
-    const native = path.join(homeInstall, "runtime")
-    fs.copyFileSync(process.execPath, native)
-    fs.chmodSync(native, 0o755)
-    fs.symlinkSync(native, path.join(bin, "opencode"))
     try {
+      const src = path.join(directory, "src")
+      const bin = path.join(directory, "bin")
+      const homeInstall = path.join(directory, "private-install")
+      fs.mkdirSync(src)
+      fs.mkdirSync(bin)
+      fs.mkdirSync(homeInstall)
+      const native = path.join(homeInstall, "runtime")
+      fs.copyFileSync(process.execPath, native)
+      fs.chmodSync(native, 0o755)
+      fs.symlinkSync(native, path.join(bin, "opencode"))
       const ran = bash(["scripts/isolate-run.sh", "--src", src, "--tool", "opencode", "--", "/bin/sh", "-c", 'printf "where=%s\\n" "$(command -v opencode)"; opencode --version; if ls "$1" >/dev/null 2>&1; then echo LEAK; else echo hidden; fi', "sh", homeInstall], {
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? SYSTEM_PATH}` },
       })

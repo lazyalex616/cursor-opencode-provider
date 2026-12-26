@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test"
+import { afterEach, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
@@ -10,7 +10,9 @@ import { posixOnly } from "./platform.js"
 
 // Each case spawns Python, Bash or Git several times; Bun's 5 s default fails
 // under ordinary machine load, unevenly across cases.
-setDefaultTimeout(30_000)
+// On a shared Darwin VM a single synchronous fixture has taken 70 s.
+// Keep a finite outer bound without changing any command or application deadlines.
+setDefaultTimeout(process.platform === "darwin" ? 120_000 : 30_000)
 
 const root = path.resolve(import.meta.dir, "..")
 const SYSTEM_PATH = systemPath()
@@ -676,8 +678,9 @@ function postBodies(state: string): string {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""
 }
 
-function freshReview(prefix: string): { directory: string; payload: string; approval: string; bin: string; state: string } {
+function freshReview(prefix: string, allocated?: Set<string>): { directory: string; payload: string; approval: string; bin: string; state: string } {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  allocated?.add(directory)
   const payload = path.join(directory, "payload.json")
   const approval = path.join(directory, "approval.json")
   const bin = path.join(directory, "bin")
@@ -2646,8 +2649,15 @@ function structuredResult(overrides: Record<string, unknown> = {}) {
 }
 
 describe.skipIf(posixOnly)("review summary updates", () => {
+  // Setup launches several processes before the caller can enter its finally.
+  // Keep ownership here too if an assertion or a test deadline interrupts setup.
+  const allocated = new Set<string>()
+  afterEach(() => {
+    for (const dir of allocated) fs.rmSync(dir, { recursive: true, force: true })
+    allocated.clear()
+  })
   function fixture() {
-    const f = freshReview("review-update-")
+    const f = freshReview("review-update-", allocated)
     const env = { PATH: `${f.bin}:${SYSTEM_PATH}`, GH_STATE: f.state }
     const original = {
       id: 7, state: "COMMENTED", user: { id: 77, login: "reviewer[bot]" },
