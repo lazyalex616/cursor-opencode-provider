@@ -33,13 +33,27 @@ export function videoFileTarget(value: unknown): boolean {
   return false
 }
 
+// OpenCode projects the summary and serialized tool output into a synthetic
+// user turn. Keep that history in the prompt, but never infer a fresh video
+// request from it. New text can follow the checkpoint in the very same part.
+function currentRequest(text: string): string {
+  if (!text.startsWith("<conversation-checkpoint>")) return text
+  const close = "\n</conversation-checkpoint>"
+  const end = text.indexOf(close)
+  if (end === -1) return text
+  const history = text.slice(0, end)
+  if (!/^<conversation-checkpoint>\r?\n/.test(history) || !/\n<summary>\r?\n/.test(history)
+    || !/\n<\/summary>(?:\r?\n|\r?$)/.test(history)) return text
+  return text.slice(end + close.length)
+}
+
 export function requestsVideoPath(message: { content?: unknown }): boolean {
   const content = message.content
-  const text = typeof content === "string" ? content : Array.isArray(content)
+  const text = currentRequest(typeof content === "string" ? content : Array.isArray(content)
     ? content.map(p => {
       const part = asRecord(p)
       return part?.type === "text" && typeof part.text === "string" ? part.text : ""
-    }).join("\n") : ""
+    }).join("\n") : "")
   if (!extension.test(text)) return false
   let fenced = false
   let intent = false

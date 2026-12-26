@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Strict native video no longer blocks a text reply after compaction when an earlier tool result or summary mentions a video file.
+
 ## [0.16.1] - 2026-12-26
 
 ### Fixed

@@ -350,6 +350,10 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   by role, text and tool call ids: hashing the whole message never matched in the
   compaction hook, which lowers a failed tool's output differently from a model
   request, so every compaction after a repeated steer failed (#232).
+- **A checkpoint is history even when it has the user role.** Its serialized
+  tool results can contain media paths unrelated to the next turn. Ignore the
+  checkpoint only for path detection, preserving later text, actual media and
+  prompt history (`test/native-media.test.ts`, `test/session-generate.test.ts`).
 - **Filter matched messages, not the whole range.** One attachment neighbor
   defeated dedup or lost media. Preserve unmatched message order, every part and
   exact image bytes (`test/early-steer.test.ts`).

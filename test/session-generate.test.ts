@@ -401,6 +401,23 @@ describe("direct video recovery", () => {
     expect(answer.parts.filter(p => p.type === "tool-call").map(p => p.toolName)).toEqual(["read"])
   })
 
+  it("keeps normal SDK tools after compaction with historical video paths", async () => {
+    const id = "ses_video_compaction"
+    const history = userMsg("<conversation-checkpoint>\n<summary>\nReview issues\n</summary>\n" +
+      "<recent-context>\n[User]: 看看还有哪些问题\n[Tool]: clip.mp4 2.19MB\n</recent-context>\n</conversation-checkpoint>")
+    const opus = { ...strict, modelId: "claude-opus-5-6-1m" }
+    let permitted: string[] = []
+    handler = (_run, stream) => {
+      permitted = [...(sessionManager.findOpenByOpenCodeSessionId(id)?.permittedToolNames ?? [])]
+      stream.write(text("Resumed"))
+      stream.end(ended())
+    }
+    const answer = await runModel(id, [history, userMsg("Continue")], opus)
+    expect(answer.text).toContain("Resumed")
+    expect(permitted).toContain("shell")
+    await expect(runModel(id, [history, userMsg("Watch /tmp/fresh.mp4")], opus)).rejects.toThrow("Strict native video")
+  })
+
   it("uses only the selected model for a path and reports missing delivery", async () => {
     const id = "ses_video_path"
     const prompt = [userMsg("视频路径：C:\\Temp\\demo.mp4")]

@@ -300,6 +300,33 @@ describe("strict video path requests", () => {
     expect(current.tools.shell).toBeDefined()
   })
 
+  const checkpoint = "<conversation-checkpoint>\nThe following is a summary and serialized record of earlier conversation.\n\n" +
+    "<summary>\nReview the video pipeline.\n</summary>\n\n<recent-context>\n[User]: 看看还有什么问题\n" +
+    "[Tool]: clip.mp4 2.19MB\n</recent-context>\n</conversation-checkpoint>"
+
+  it("does not turn compacted tool output into a video request on resume or Continue", () => {
+    for (const text of [checkpoint, checkpoint.replaceAll("\n", "\r\n"),
+      "<conversation-checkpoint>\n<summary>\nWatch /tmp/example.mp4\n</summary>\n</conversation-checkpoint>"]) {
+      for (const tail of [[], [message("Continue")], [message("Continue"), message("Continue")]]) {
+        const current = event([message(text), ...tail])
+        scopeMediaRequest(current, strict, "claude-opus-5-6-1m", true)
+        expect(current.tools.shell).toBeDefined()
+        expect(current.messages[0]).toEqual(message(text))
+      }
+    }
+  })
+
+  it("still enforces real media after compacted history, including the same text or another part", () => {
+    const combined = { ...message(checkpoint), content: [...message(checkpoint).content, ...path.content] }
+    for (const messages of [[message(checkpoint), path], [combined],
+      [message(checkpoint + "\nWatch /tmp/new.mp4")], [message("<conversation-checkpoint>\nWatch /tmp/new.mp4")]]) {
+      expect(() => scopeMediaRequest(event(messages), strict, "claude-opus-5-6", true)).toThrow("Strict native video")
+    }
+    const attached = { ...message(checkpoint), content: [...message(checkpoint).content,
+      { type: "media", media: { mediaType: "video/mp4" } }] }
+    expect(() => scopeMediaRequest(event([attached]), strict, "claude-opus-5-6", true)).toThrow("video")
+  })
+
   it("keeps a rejected video out after the next request runs a tool", async () => {
     const next = { ...message("read check.txt"), id: "b" }
     const steps = [{ role: "assistant", content: [] }, { role: "tool", content: [] }]
