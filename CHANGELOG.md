@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-26
+
+### Added
+
+- Set `nativeMedia.strictNative: true` to keep original images and send whole MP4/WebM clips only in the selected model’s conversation. The video tool declines requests that require conversion, a time range or a separate reader. Strict mode defaults to off. Explicit `videoModels` entries may name verified models from any family. The default remains `gemini-*`.
+- Expanded usage cards show included spend and limit together when the service reports both. A missing amount stays unknown, and bonus usage keeps its reported percentage.
+
+### Fixed
+
+- A title or summary retry can no longer take the main conversation’s place or spend its retries. A late tool result stays with its helper. A queued reply is read before declaring a timeout after sleep ([upstream #350](https://github.com/oakimov/cursor-opencode-provider/pull/350) by @nkoynov and [#351](https://github.com/oakimov/cursor-opencode-provider/pull/351) by @oakimov).
+- Background launches now identify the agent as the requester. A new Run, a revoked permission or a conflicting receipt cannot expose another child’s answer. Status queries depend on the service sending them ([upstream #354](https://github.com/oakimov/cursor-opencode-provider/pull/354)).
+- Resolve combined MCP names against the advertised catalog and refuse ambiguous matches. A revoked tool cannot silently turn into another tool ([upstream #348](https://github.com/oakimov/cursor-opencode-provider/pull/348) by @nkoynov).
+- Plugin exclusions survive changes to the tool list. Disabled plugins and configuration selectors stay out of the model context ([upstream #343](https://github.com/oakimov/cursor-opencode-provider/pull/343) by @oakimov).
+
 ## [0.14.6] - 2026-12-25
 
 ### Fixed
