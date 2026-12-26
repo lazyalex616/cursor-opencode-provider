@@ -1265,8 +1265,7 @@ describe("opencode2 setup", () => {
       const denied = { ...baseModel, id: "gemini-denied", supportsVideoInput: false }
       await writeCache(cacheDir, { models: [baseModel, future, denied], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
       const { ctx, inventory, hooks, transforms } = fakeContext()
-      ctx.options.nativeMedia = { strictNative: true,
-        ...(mode === "automatic" ? {} : { videoModels: mode === "explicit" ? [baseModel.id, denied.id] : [] }) }
+      ctx.options.nativeMedia = mode === "automatic" ? {} : { videoModels: mode === "explicit" ? [baseModel.id, denied.id] : [] }
       ctx.permission = { assert: async () => {} }
       const cleanup = await setupPlugin(ctx)
       try {
@@ -1278,42 +1277,14 @@ describe("opencode2 setup", () => {
           const event = { sessionID: "watch-" + id, model: { providerID: "cursor", id }, agent: "build",
             messages: [{ id: "user", role: "user", content: [{ type: "text", text: "视频路径：D:\\录像\\demo.mp4" }] }],
             tools: { ...tools }, options: {} }
-          const request = hooks.get("session.context")!(event)
-          if (allowed) {
-            await request
-            expect(event.tools.cursor_watch_video).toBeDefined()
-            expect(event.tools.shell).toBeUndefined()
-            expect(event.tools.read).toBeDefined()
-            expect(event.options).toMatchObject({ cursorStrictVideoPath: true })
-          } else {
-            await expect(request).rejects.toThrow("Strict native video")
-          }
+          await hooks.get("session.context")!(event)
+          expect(event.tools.shell).toBeDefined()
+          expect(event.tools.read).toBeDefined()
         }
       } finally {
         await cleanup()
       }
     }))
-
-  test("strict native video hides the watch tool outside the configured model catalog", () => withTempHostCache(async cacheDir => {
-    const another = { ...baseModel, id: "future-video", displayName: "Future Video" }
-    await writeCache(cacheDir, { models: [baseModel, another], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
-    const { ctx, hooks, transforms } = fakeContext()
-    ctx.options.nativeMedia = { strictNative: true, videoModels: [another.id] }
-    ctx.permission = { assert: async () => {} }
-    const cleanup = await setupPlugin(ctx)
-    try {
-      const tools: Record<string, any> = {}
-      transforms.get("tool")!({ add: (tool: any) => { tools[tool.name] = tool } })
-      expect(tools.cursor_watch_video).toBeDefined()
-      for (const id of [baseModel.id, "missing", another.id]) {
-        const event = { sessionID: "watch", model: { providerID: "cursor", id }, agent: "build", messages: [], tools, options: {} }
-        await hooks.get("session.context")!(event)
-        expect(!!event.tools.cursor_watch_video).toBe(id === another.id)
-      }
-    } finally {
-      await cleanup()
-    }
-  }))
 
   test("default native media leaves other providers' requests and attachments alone", async () => {
     const { ctx, hooks, transforms } = fakeContext()

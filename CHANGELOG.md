@@ -2,9 +2,13 @@
 
 ## [Unreleased]
 
-### Fixed
+### Removed
 
-- Strict native video no longer blocks a text reply after compaction when an earlier tool result or summary mentions a video file.
+- Removed `nativeMedia.strictNative` and the text scanner that mistook filenames in compacted tool output for new video requests. Existing settings are ignored. Set `originalImages` explicitly to keep original image bytes.
+
+### Changed
+
+- Unsupported MP4 and WebM attachments now identify the format and model and explain how to continue. Short inline clips stay queued with their original bytes.
 
 ## [0.16.1] - 2026-12-26
 

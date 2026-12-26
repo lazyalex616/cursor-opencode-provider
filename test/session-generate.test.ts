@@ -19,7 +19,6 @@ import {
   settleRunSavesForTests,
 } from "../src/language-model.js"
 import { peekLostRequest, rememberLostRequest, resetLostRequestsForTests } from "../src/lost-request.js"
-import { watchVideoDescription } from "../src/opencode2/watch-video.js"
 import type { NativeMediaOptions } from "../src/native-media.js"
 import { getConversationBlob, resetConversationBlobsForTests, setConversationBlob } from "../src/protocol/blob-store.js"
 import { getCheckpoint, resetCheckpointsForTests } from "../src/protocol/checkpoint.js"
@@ -34,7 +33,6 @@ import {
 } from "../src/protocol/conversation-persistence.js"
 import { resetSnapshotGenerationsForTests } from "../src/protocol/conversation-state.js"
 import { decodeFramePayload } from "../src/protocol/framing.js"
-import { encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
 import { CURSOR_IMAGE_SAVE_TOOL } from "../src/protocol/generate-image.js"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import {
@@ -334,78 +332,11 @@ describe("direct video recovery", () => {
   const text = (text: string) => serverFrame({ interaction_update: { text_delta: { text } } })
   const ended = () => serverFrame({ interaction_update: { turn_ended: { input_tokens: 100, output_tokens: 12 } } })
 
-  const strict = {
-    ...options, nativeMedia: { ...options.nativeMedia, strictNative: true, videoFps: 2 },
-    tools: [...STANDARD_TOOLS, { type: "function", name: "cursor_watch_video",
-      description: watchVideoDescription(180, true), inputSchema: { type: "object" } } satisfies LanguageModelV3FunctionTool],
-  }
-
-  it.each(["shell_args", "shell_stream_args", "background_shell_spawn_args", "pi_bash_args", "mcp_args", "subagent_args"])(
-    "rejects %s on the wire even with a cached shell and a permitted read", async variant => {
-      const id = "ses_video_strict"
-      const grants: string[][] = []
-      handler = async (run, stream, waitClient) => {
-        grants.push([...(sessionManager.findOpenByOpenCodeSessionId(id)?.permittedToolNames ?? [])])
-        if (run.index === 2) {
-          const args = variant === "mcp_args" ? { provider_identifier: "opencode", tool_name: "shell", tool_call_id: "bad" }
-            : variant === "subagent_args" ? { prompt: "extract the frames", tool_call_id: "bad" }
-            : { command: "echo fixture", tool_call_id: "bad" }
-          stream.write(serverFrame({ exec_server_message: { id: 1, [variant]: args } }))
-          await waitClient()
-        }
-        if (run.index === 3) {
-          stream.write(serverFrame({ exec_server_message: { id: 2, shell_args: { command: "echo next", tool_call_id: "next" } } }))
-          return
-        }
-        stream.write(text("done"))
-        stream.end(ended())
-      }
-      const seed = [userMsg("Normal work")]
-      const first = await runModel(id, seed, strict)
-      const request = [...seed, assistantMsg(first.text), clip]
-      const answer = await runModel(id, request, strict)
-      expect(grants[0]).toContain("shell")
-      expect(grants[1]).toEqual(["read"])
-      expect(runs[1]?.videos).toBe(1)
-      expect(answer.parts.some(p => p.type === "tool-call")).toBe(false)
-      expect(JSON.stringify(runs[1]?.clientMessages)).toContain("Strict native video")
-      expect(answer.text).toContain("sent original attachment")
-      expect(answer.text).toContain("unverified")
-      const next = await runModel(id, [...request, assistantMsg(answer.text), userMsg("Use the shell")], strict)
-      expect(next.parts.some(p => p.type === "tool-call" && p.toolName === "shell")).toBe(true)
-    })
-
-  it.each(["read_args", "pi_read_args", "mcp_args", "grep_args"])(
-    "rejects direct video reads over %s before the host touches the file", async variant => {
-      handler = async (run, stream, waitClient) => {
-        const path = "D:\\example folder\\original.MP4"
-        const struct = readAllFields(encodeJsonAsValue({ filePath: "file:///work/movie%2Ewebm?x=1" })).find(p => p.fn === 5)!.bytes!
-        const args = variant === "mcp_args" ? { name: "opencode-read", tool_call_id: "bad", args: readAllFields(struct).map(p => p.bytes!) }
-          : { path, pattern: "payload", tool_call_id: "bad" }
-        stream.write(serverFrame({ exec_server_message: { id: 1, [variant]: args } }))
-        await waitClient()
-        stream.write(text("done"))
-        stream.end(ended())
-      }
-      const tools = [...strict.tools, { type: "function", name: "grep", inputSchema: { type: "object" } } satisfies LanguageModelV3FunctionTool]
-      const answer = await runModel("ses_video_read_blocked", [clip], { ...strict, tools })
-      expect(answer.parts.some(p => p.type === "tool-call")).toBe(false)
-      expect(JSON.stringify(runs[0]?.clientMessages)).toContain("Strict native video")
-    })
-
-  it("allows normal read tools on a direct video request", async () => {
-    handler = (_run, stream) => {
-      stream.write(serverFrame({ exec_server_message: { id: 1, read_args: { path: import.meta.path, tool_call_id: "read" } } }))
-    }
-    const answer = await runModel("ses_video_read", [clip], strict)
-    expect(answer.parts.filter(p => p.type === "tool-call").map(p => p.toolName)).toEqual(["read"])
-  })
-
   it("keeps normal SDK tools after compaction with historical video paths", async () => {
     const id = "ses_video_compaction"
     const history = userMsg("<conversation-checkpoint>\n<summary>\nReview issues\n</summary>\n" +
       "<recent-context>\n[User]: 看看还有哪些问题\n[Tool]: clip.mp4 2.19MB\n</recent-context>\n</conversation-checkpoint>")
-    const opus = { ...strict, modelId: "claude-opus-5-6-1m" }
+    const opus = { ...options, modelId: "claude-opus-5-6-1m" }
     let permitted: string[] = []
     handler = (_run, stream) => {
       permitted = [...(sessionManager.findOpenByOpenCodeSessionId(id)?.permittedToolNames ?? [])]
@@ -415,29 +346,13 @@ describe("direct video recovery", () => {
     const answer = await runModel(id, [history, userMsg("Continue")], opus)
     expect(answer.text).toContain("Resumed")
     expect(permitted).toContain("shell")
-    await expect(runModel(id, [history, userMsg("Watch /tmp/fresh.mp4")], opus)).rejects.toThrow("Strict native video")
-  })
-
-  it("uses only the selected model for a path and reports missing delivery", async () => {
-    const id = "ses_video_path"
-    const prompt = [userMsg("视频路径：C:\\Temp\\demo.mp4")]
-    for (const modelId of ["claude-opus-5-6", "gpt-6.3-astra"]) {
-      await expect(runModel(id, prompt, { ...strict, modelId })).rejects.toThrow("Strict native video")
-    }
-    await expect(runModel(id, prompt, { ...strict, tools: STANDARD_TOOLS })).rejects.toThrow("reader is unavailable")
-    expect(runs.length).toBe(0)
-    let permitted: string[] = []
-    handler = (_run, stream) => {
-      permitted = [...(sessionManager.findOpenByOpenCodeSessionId(id)?.permittedToolNames ?? [])]
-      stream.write(text("No tool was called."))
-      stream.end(ended())
-    }
-    const answer = await runModel(id, prompt, strict)
-    expect(permitted.sort()).toEqual(["cursor_watch_video", "read"])
-    expect(runs[0]?.videos).toBe(0)
-    expect(runs[0]?.userText).toContain("cursor_watch_video")
-    expect(answer.text).toContain("no confirmed original video")
-    expect(answer.text).toContain("unverified")
+    permitted = []
+    const next = await runModel(id, [history, userMsg("Continue"), assistantMsg(answer.text), userMsg("Watch /tmp/fresh.mp4")], opus)
+    expect(next.text).toContain("Resumed")
+    expect(permitted).toContain("shell")
+    expect(runs.map(run => run.videos)).toEqual([0, 0])
+    expect(runs[1]?.userText).toContain("Watch /tmp/fresh.mp4")
+    expect(next.text).not.toContain("unverified")
   })
 
   it.each([true, false])("matches an original video across owned notes and steers only (owned=%s)", async owned => {
@@ -460,12 +375,12 @@ describe("direct video recovery", () => {
       stream.write(text("done"))
       stream.end(ended())
     }
-    const answer = await runModel(id, [clip], strict)
-    expect(answer.text.includes("original attachment, checkpoint matched")).toBe(owned)
+    const answer = await runModel(id, [clip], options)
+    expect(runs[0]?.videos).toBe(1)
     expect(answer.text.includes("unverified")).toBe(!owned)
   })
 
-  it.each(["continue", "repeat", "wrong clip", "wrong message", "refuse tool", "strict"])("keeps the original action on resume: %s", async mode => {
+  it.each(["continue", "repeat", "wrong clip", "wrong message", "refuse tool"])("keeps the original action on resume: %s", async mode => {
     const field = (tag: number, data: Uint8Array | string) =>
       protobuf.Writer.create().uint32(tag * 8 + 2).bytes(Buffer.from(data)).finish()
     const cp = Buffer.concat([makeCheckpoint(100, 1000, "partial"), field(8, "turn")])
@@ -498,11 +413,10 @@ describe("direct video recovery", () => {
       stream.write(text(last))
       stream.end(ended())
     }
-    const answer = await runModel(id, [clip], mode === "strict" ? strict : options)
+    const answer = await runModel(id, [clip], options)
     expect(runs.map(run => run.videos)).toEqual([1, 0])
     expect(runs[1]?.checkpoint).toEqual(cp)
-    expect(tools).toEqual([mode === "strict", mode === "strict"])
-    expect(answer.text.includes("native video received (original attachment, checkpoint matched)")).toBe(mode === "strict")
+    expect(tools).toEqual([false, false])
     expect(answer.parts.some(p => p.type === "tool-call")).toBe(false)
     expect(answer.text.includes("unverified")).toBe(mode.startsWith("wrong"))
     expect(answer.text).toContain(first + last)

@@ -18,7 +18,6 @@ import {
 } from "../src/native-output.js"
 import { modelsToCatalogModelMap } from "../src/opencode2/catalog.js"
 import { leaveFailedMediaInHistory, scopeMediaRequest } from "../src/opencode2/media-commands.js"
-import { watchVideoDescription } from "../src/opencode2/watch-video.js"
 import { selectTurnVideos } from "../src/opencode2/native-video.js"
 import { admitAttachments, includeAttachments } from "../src/opencode2/attachment-input.js"
 import type { PluginContext, SessionContext, SessionPrompt } from "../src/opencode2/types.js"
@@ -244,140 +243,45 @@ const event = (messages: SessionContext["messages"]): SessionContext => ({
   },
 })
 
-describe("strict video path requests", () => {
-  const strict = parseNativeMedia({ strictNative: true })!
+describe("text and actual video attachments", () => {
   const message = (text: string) => ({ role: "user", id: "a", content: [{ type: "text", text }] })
-  const reader = { description: watchVideoDescription(180, true), input: {} }
-  const path = message("视频路径：C:\\Users\\User\\PixPin\\Temp\\demo.mp4")
-  it.each([
-    "视频路径：C:\\Users\\User\\PixPin\\Temp\\demo.mp4",
-    "D:\\local video\\demo.MP4",
-    "帮我看看“C:\\录像\\测试.mp4”讲了什么？",
-    "Watch ./capture.webm",
-    "帮我看看 D:\\test\\demo.mp4",
-    "分析 D:\\下载\\demo.mp4",
-    "Watch /tmp/delete/movie.mp4",
-    "Analyze /tmp/test.mp4",
-    "看一下test.mp4",
-    'What is in the clip?\nAttached file: "C:\\Temp\\demo.mp4"',
-    'What does this video show? demo.mp4',
-    "What two four digit numbers are shown in order in this video? Which direction does the square move, what color is it and what word is spoken? Answer briefly.\nVideo path: C:\\test\\sample.mp4",
-    "这个方块往哪个方向移动？\n视频路径：D:\\录像.mp4",
-    "Which direction does the square move in /work/test.mp4?",
-    "请看看视频内容，讲了什么？\n视频路径：D:\\录像\\改名.mp4",
-    "file:///work/capture.webm",
-    "video path: /work/demo.mp4",
-    "Describe the recording.\n\"/work/demo 1.mp4\"",
-    "看看 demo.mov 中的内容",
-  ])("stops an unsupported video before tool execution: %s", text => {
-    for (const wire of ["gpt-6.3-astra", "claude-opus-5-6", "future-video", undefined]) {
-      expect(() => scopeMediaRequest(event([message(text)]), strict, wire, true)).toThrow("Strict native video")
-    }
-  })
-
-  it.each([
-    "Write a converter that produces movie.mp4",
-    "Rename /tmp/watch/movie.mp4",
-    "查看 D:\\下载\\test.mp4 的大小",
-    "帮我看看这个文件怎么重命名：D:\\工作\\录像.mp4",
-    "视频路径：D:\\录像.mp4，帮忙移动到下载目录",
-    "视频路径：D:\\录像.mp4\n帮我压缩这个文件",
-    "看一下这个路径是否存在\nC:\\v.mp4",
-    "查看 /tmp/clip.mp4 文件大小和视频格式",
-    "Does this model support video?\nvideo path: /tmp/movie.mp4",
-    "How can I watch /work/draft.mp4 in the browser?",
-    "Please edit the script to rename /tmp/clip.mp4 after encoding",
-    "ffmpeg -i \"C:\\source.mp4\" out.webm",
-    "fix the /tmp/demo.mp4 loader",
-    "Watch https://example.invalid/clip.mp4",
-    "Describe the API\n\x60\x60\x60js\nconst file = '/demo.mp4'\n\x60\x60\x60",
-    "帮我看看这个脚本怎么用 ffmpeg -i test.mp4 out.webm",
-    "看看 /tmp/clip.mp4.ts 的解析函数",
-    "帮我看一下这个文件名匹配正则 \\.mp4$",
-  ])("preserves ordinary tools for non-video work: %s", text => {
-    const current = event([message(text)])
-    scopeMediaRequest(current, strict, pdfModel, true)
-    expect(current.tools.shell).toBeDefined()
-  })
-
+  const model = "claude-opus-5-6-1m"
   const checkpoint = "<conversation-checkpoint>\nThe following is a summary and serialized record of earlier conversation.\n\n" +
-    "<summary>\nReview the video pipeline.\n</summary>\n\n<recent-context>\n[User]: 看看还有什么问题\n" +
-    "[Tool]: clip.mp4 2.19MB\n</recent-context>\n</conversation-checkpoint>"
+    "<summary>\nReview the video pipeline.\n</summary>\n\n<recent-context>\n[Tool result]: clip.mp4 2.19MB\n" +
+    "[Assistant]: 视频里的字幕可以导出。\n</recent-context>\n</conversation-checkpoint>"
 
-  it("does not turn compacted tool output into a video request on resume or Continue", () => {
-    for (const text of [checkpoint, checkpoint.replaceAll("\n", "\r\n"),
-      "<conversation-checkpoint>\n<summary>\nWatch /tmp/example.mp4\n</summary>\n</conversation-checkpoint>"]) {
+  it("keeps tools and history when a compaction combines video filenames and unrelated prose", () => {
+    for (const text of [checkpoint, "Watch /tmp/movie.webm", "视频路径：D:\\work\\test.mp4", "看看 demo.mp4 讲了什么？"]) {
       for (const tail of [[], [message("Continue")], [message("Continue"), message("Continue")]]) {
         const current = event([message(text), ...tail])
-        scopeMediaRequest(current, strict, "claude-opus-5-6-1m", true)
+        current.model.id = model
+        scopeMediaRequest(current, config, model, true)
         expect(current.tools.shell).toBeDefined()
-        expect(current.messages[0]).toEqual(message(text))
+        expect(current.messages).toEqual([message(text), ...tail])
       }
     }
   })
 
-  it("still enforces real media after compacted history, including the same text or another part", () => {
-    const combined = { ...message(checkpoint), content: [...message(checkpoint).content, ...path.content] }
-    for (const messages of [[message(checkpoint), path], [combined],
-      [message(checkpoint + "\nWatch /tmp/new.mp4")], [message("<conversation-checkpoint>\nWatch /tmp/new.mp4")]]) {
-      expect(() => scopeMediaRequest(event(messages), strict, "claude-opus-5-6", true)).toThrow("Strict native video")
-    }
+  it("explains an unsupported video only when a media part is present", () => {
     const attached = { ...message(checkpoint), content: [...message(checkpoint).content,
       { type: "media", media: { mediaType: "video/mp4" } }] }
-    expect(() => scopeMediaRequest(event([attached]), strict, "claude-opus-5-6", true)).toThrow("video")
+    expect(() => scopeMediaRequest(event([attached]), config, model, true))
+      .toThrow(/MP4 was not sent.*claude-opus-5-6-1m.*Remove the attachment/)
   })
 
-  it("keeps a rejected video out after the next request runs a tool", async () => {
+  it("leaves a rejected attachment behind after the next request runs a tool", async () => {
+    const clip = { ...message("inspect"), content: [{ type: "media", media: { mediaType: "video/mp4" } }] }
     const next = { ...message("read check.txt"), id: "b" }
     const steps = [{ role: "assistant", content: [] }, { role: "tool", content: [] }]
-    const current = event([path, next, ...steps])
+    const current = event([clip, next, ...steps])
     await leaveFailedMediaInHistory(current, async () => [
       { type: "user", id: "a" },
-      { type: "idle", outcome: "failed", error: { message: "Grok Build attachment rejected: Strict native video" } },
+      { type: "idle", outcome: "failed", error: { message: MEDIA_REJECTION_PREFIX + "Video unavailable" } },
       { type: "user", id: "b" },
-    ], true)
+    ])
     expect(current.messages).toEqual([next, ...steps])
-    scopeMediaRequest(current, strict, "gpt-6.3-astra", true)
+    scopeMediaRequest(current, config, "gpt-6.3-astra", true)
     expect(current.tools.shell).toBeDefined()
-  })
-
-  it("scopes only the active batch and never invents a reader grant", async () => {
-    for (const messages of [[path], [path, { role: "assistant", content: [] }, { role: "tool", content: [] }]]) {
-      const current = event(messages)
-      current.tools.cursor_watch_video = reader
-      current.tools.glob = { description: "glob", input: {} }
-      current.tools.mcp_exec = { description: "shell", input: {} }
-      scopeMediaRequest(current, strict, videoModel, true)
-      expect(Object.keys(current.tools).sort()).toEqual(["cursor_watch_video", "glob", "read"])
-      expect(current.messages).toEqual(messages)
-      expect(current.options).toEqual({ cursorStrictVideoPath: true })
-    }
-    const direct = event([{ role: "user", content: [{ type: "media", media: { mediaType: "video/mp4" } }] }])
-    direct.tools.cursor_watch_video = reader
-    scopeMediaRequest(direct, strict, videoModel, true)
-    expect(Object.keys(direct.tools)).toEqual(["read"])
-    const foreign = { ...event([path]), model: { id: videoModel, providerID: "foreign" } }
-    scopeMediaRequest(foreign, strict, pdfModel, true)
-    expect(foreign.tools.shell).toBeDefined()
-    const disabled = event([path])
-    scopeMediaRequest(disabled, config, pdfModel, true)
-    expect(disabled.tools.shell).toBeDefined()
-    const fake = event([path])
-    fake.tools.cursor_watch_video = { description: "Other tool", input: {} }
-    expect(() => scopeMediaRequest(fake, strict, videoModel, true)).toThrow("reader is unavailable")
-    expect(() => scopeMediaRequest(event([path]), strict, videoModel, true)).toThrow("reader is unavailable")
-    const next = { ...message("Run unit tests"), id: "b" }
-    const later = event([path, { role: "assistant", content: [] }, next])
-    scopeMediaRequest(later, strict, pdfModel, true)
-    expect(later.tools.shell).toBeDefined()
-    const retry = event([path, next])
-    await leaveFailedMediaInHistory(retry, async () => [
-      { type: "user", id: "a" }, { type: "idle", outcome: "failed", error: { message: MEDIA_REJECTION_PREFIX + "Strict native video" } },
-      { type: "user", id: "b" },
-    ], true)
-    scopeMediaRequest(retry, strict, pdfModel, true)
-    expect(retry.messages).toEqual([next])
-    expect(retry.tools.shell).toBeDefined()
   })
 })
 
@@ -571,10 +475,9 @@ describe("request-local native media", () => {
       await expect(includeAttachments(host, turn(), config, videoModel, limits)).rejects.toThrow("changed")
     }))
 
-  it("queues original bytes in strict mode and rechecks a future model grant on delivery", async () => {
+  it("queues original video bytes and rechecks a future model grant on delivery", async () => {
     const wire = "future-video"
-    const options = parseNativeMedia({ strictNative: true, originalImages: false, videoModels: [wire] })!
-    expect(options.originalImages).toBe(true)
+    const options = parseNativeMedia({ videoModels: [wire] })!
     const limits = attachmentLimits(options)
     const host = { session: { get: async () => ({ id: "s", model: { providerID: "cursor", id: wire } }) } } as unknown as PluginContext
     const prompt: SessionPrompt = { sessionID: "s", messageID: "m", delivery: "steer",
@@ -610,8 +513,6 @@ describe("request-local native media", () => {
       expect(prompt.prompt).toEqual({ text: "look\n" + line, files: [] })
       expect(prompt.delivery).toBe("steer")
       expect(prompt.metadata?.[USER_ATTACHMENTS]).toBeUndefined()
-      const blocked = await admit(path.resolve("clip.MOV"), desktop, { ...config, strictNative: true })
-      expect(blocked.prompt.metadata?.[USER_ATTACHMENTS]).toMatchObject({ rejection: expect.stringContaining("MP4 and WebM") })
       const playlist = await admit(path.resolve("list.m3u8"), desktop)
       expect(playlist.prompt.metadata?.[USER_ATTACHMENTS]).toMatchObject({ rejection: expect.stringContaining("MP4 and WebM") })
     }
