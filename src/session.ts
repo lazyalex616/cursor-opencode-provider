@@ -1089,7 +1089,11 @@ export class SessionManager {
     session.billing.estimatedOutputTokens = 0
     session.billing.estimatedReasoningTokens = 0
     delete session.billing.ledgerEpoch
-    if (runId !== undefined) session.runId = runId
+    // A resend keeps its Run id. A new Run must earn its own child receipts.
+    if (runId !== undefined && runId !== session.runId) {
+      session.childTaskIds = undefined
+      session.runId = runId
+    }
     session.frames = next.frames()[Symbol.asyncIterator]()
     discardUnreadFrames(session)
     session.parallelStep = undefined

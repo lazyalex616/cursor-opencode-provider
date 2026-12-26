@@ -740,7 +740,9 @@ describe("SessionManager", () => {
       frames: () => ({ [Symbol.asyncIterator]: () => nextFrames }),
       onTerminal() { return () => {} },
     }
+    s.childTaskIds = new Set(["ses_previous"])
     mgr.replaceStream(s, next, "replacement-run")
+    expect(s.childTaskIds?.has("ses_previous")).toBeFalsy()
 
     expect(oldDestroyed).toBe(true)
     expect(unsubscribed).toBe(true)

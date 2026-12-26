@@ -3354,18 +3354,9 @@ async function startSession(
     (!!resumedVideo || prompt.slice(userBatchStart(prompt)).some(message =>
       message.role === "user" && message.content.some(part => part.type === "file" && part.mediaType.startsWith("video/"))))
   const tools = nativeVideoTurn ? [] : toolState.advertisedTools
-  const webToolAliases = modelToolAliases(tools)
-  const cursorTools = webToolAliases.advertisedTools
-  for (const [alias, candidates] of webToolAliases.ambiguous) {
-    trace(`web tool alias skipped: alias=${alias} ambiguous=[${candidates.join(",")}]`)
-  }
-  for (const [alias, original] of webToolAliases.aliases) {
-    trace(`web tool alias: ${alias} -> ${original}`)
-  }
   const allowTools = !nativeVideoTurn && toolState.allowTools
   const currentTools = currentDefinitions(tools, incomingTools, allowTools, callOptions.toolChoice)
   const currentToolNames = new Set(currentTools.map(tool => tool.name))
-  const liveAliases = modelToolAliases(currentTools)
   let recovery = startOptions?.recovery
   const unfinishedPriorRun = recovery?.kind === "rebase" && recovery.reason === "unfinished-prior-run"
   let resumeRecovery = recovery?.kind === "resume" ? recovery : undefined
@@ -3402,6 +3393,15 @@ async function startSession(
   // and warm turns must not pay for a second disk read.
   const mergedConfig = await loadMergedConfig(workspaceRoot)
   const knownMcpServers = Object.keys(mergedConfig.mcp ?? {})
+  const webToolAliases = modelToolAliases(tools, knownMcpServers)
+  const cursorTools = webToolAliases.advertisedTools
+  for (const [alias, candidates] of webToolAliases.ambiguous) {
+    trace(`web tool alias skipped: alias=${alias} ambiguous=[${candidates.join(",")}]`)
+  }
+  for (const [alias, original] of webToolAliases.aliases) {
+    trace(`web tool alias: ${alias} -> ${original}`)
+  }
+  const liveAliases = modelToolAliases(currentTools, knownMcpServers, tools)
   // An import turn starts the conversation the next turns continue, so its
   // frozen baseline carries the ordinary guidance.
   // The video instruction travels in this action's user text. A frozen
@@ -8070,7 +8070,7 @@ export async function pump(
       const control = await answerControl(session, esm, esmId, access.descriptors, (error, operation) => {
         rethrowTransportWriteFailure(error)
         return failRunProtocol(`Cursor ${operation} reply failed`, RUN_REPLY_FAILED)
-      }, !isPlanTurnEnding() && (advertisedToolNameSet.has("subagent") || advertisedToolNameSet.has("task")))
+      }, !isPlanTurnEnding() && advertisedToolNameSet.has("subagent"))
       if (!control) {
         replaySafety.markBarrier("non-control-exec", esmId)
         const displayCallId = execDisplayId

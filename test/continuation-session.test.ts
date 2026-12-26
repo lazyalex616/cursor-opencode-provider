@@ -1015,14 +1015,20 @@ describe("deliverContinuationResults", () => {
     expect(captureChildLaunch("parent", "cursor_owner_13", receipt)).toBe(false)
     expect(captureChildLaunch("parent", "cursor_owner_12", { ...receipt, metadata: { sessionID: "ses_fake" } })).toBe(false)
     expect(captureChildLaunch("parent", "cursor_owner_12", receipt)).toBe(true)
+    expect(captureChildLaunch("parent", "cursor_owner_12", {
+      metadata: { sessionID: "ses_other", status: "running" },
+    })).toBe(false)
     expect(live.childTaskIds).toBeUndefined()
     await deliverContinuationResults(live, [{
       toolCallId: "cursor_owner_12", sessionId: live.sessionId, execId: 12, toolName: "subagent",
       output: 'The subagent is working in the background (sessionID: ses_owned). You will receive a <background-result kind="subagent"> message when it goes idle.',
     }])
     expect([...(live.childTaskIds ?? [])]).toEqual(["ses_owned"])
+    live.runId = "same-run"
+    sessionManager.replaceStream(live, fakeSession("resent").stream, "same-run")
+    expect(live.childTaskIds?.has("ses_owned")).toBe(true)
     const frame = decodeMessageSparse<any>("AgentClientMessage", writes[0]!)
-    expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 2 })
+    expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 1 })
   })
 
   it("never treats printed task ids as permission to inspect a child", async () => {
