@@ -212,3 +212,53 @@ jobs:
           name: unit
           disable_search: true
           fail_ci_if_error: true
+
+  # An automation can finish successfully even when its test commands failed.
+  # Read the bot's PR result without checking out or running any PR code.
+  mac-result:
+    name: Verify Grok Cloud Mac result
+    if: github.event_name == 'pull_request' && github.repository == 'lazyalex616/cursor-opencode-provider' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 36
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check the latest Mac report for this PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: python
+        run: |
+          import json, os, re, subprocess, time
+
+          def report(comments, sha):
+              # Ignore user copies, other automations and earlier revisions.
+              for comment in sorted(comments, key=lambda c: (c["updated_at"], c["id"]), reverse=True):
+                  if comment["user"]["id"] != 206951365 or comment["user"]["login"] != "cursor[bot]":
+                      continue
+                  lines = comment["body"].splitlines()
+                  if len(lines) < 2 or lines[1] != "Commit: " + sha:
+                      continue
+                  if not re.fullmatch(r"<!-- CURSOR_AUTOMATION_ID: 2b860f1c-c3cb-4bf1-bf07-6b12ebb2ed20 \| RUN_ID: bc-[a-f0-9-]+ -->", lines[0]):
+                      continue
+                  print("Mac report:", comment["html_url"], flush=True)
+                  if (len(lines) < 6 or not lines[2].startswith("System: Darwin ")
+                          or lines[3] != "Checks: 8 passed, 0 failed"
+                          or not re.fullmatch(r"Tests: [1-9]\d* passed, \d+ skipped, 0 failed; harness: [1-9]\d* passed, 0 skipped, 0 failed", lines[4])
+                          or lines[5] != "Failed tests: none"):
+                      raise SystemExit("Mac CI failed or reported incomplete results. Check the linked report.")
+                  return lines[4]
+
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{os.environ['PR_NUMBER']}/comments?per_page=100"
+          for attempt in range(66):
+              if attempt:
+                  time.sleep(30)
+              pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint], timeout=45))
+              result = report([c for page in pages for c in page], os.environ["HEAD_SHA"])
+              if result:
+                  print(result)
+                  break
+          else:
+              raise SystemExit("No verified Grok Cloud Mac result for this PR head.")

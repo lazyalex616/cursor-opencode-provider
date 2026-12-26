@@ -55,7 +55,7 @@ export function mediaIssue(mime: string, wire: string, options: NativeMediaOptio
   if (mime === "application/pdf" && !access.pdf) return "Native PDF input is unavailable on the selected Grok Build model."
   if (mime.startsWith("video/")) {
     if (!supported.has(mime)) return "Only inline MP4 and WebM are supported."
-    if (!access.video) return "This Grok Build model cannot receive native inline video. Select an enabled Gemini model explicitly."
+    if (!access.video) return "This Grok Build model cannot receive native inline video. Select a model configured for video input."
   }
 }
 
@@ -116,6 +116,7 @@ async function authorize(ctx: Reader, sessionID: string, agent: string | undefin
 }
 
 function intakeThreshold(mime: string, options: NativeMediaOptions) {
+  if (options.strictNative && mime.startsWith("video/")) return 0
   if (!mime.startsWith("image/")) return HOST_INLINE_BYTES
   return options.originalImages ? 0 : options.maxAttachmentBytes ? 288 * 1024 : HOST_INLINE_BYTES
 }
@@ -159,7 +160,7 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     }
     // Leave the path in the message: the model opens it with cursor_watch_video,
     // which checks permissions, converts the clip and attaches it to this conversation.
-    if (ctx.permission?.assert && CONVERTIBLE.test(path.extname(file).toLowerCase()) && nativeAccess(options, wire).video) {
+    if (!options.strictNative && ctx.permission?.assert && CONVERTIBLE.test(path.extname(file).toLowerCase()) && nativeAccess(options, wire).video) {
       const line = "Attached file: `" + file + "`"
       if (!event.prompt.text.split(/\r?\n/).includes(line)) event.prompt.text += (event.prompt.text ? "\n" : "") + line
       return true
@@ -169,15 +170,15 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
     // The default prompt hook validates explicit references and handles
     // desktop video. Larger local-file reads require an explicit size policy.
     if (!fromDesktop && capturedPaths.has(file)) return true
-    if (!options.maxAttachmentBytes && !(options.originalImages && mime.startsWith("image/"))
-      && (!fromDesktop || !mime.startsWith("video/"))) return false
+    const originalVideo = (fromDesktop || options.strictNative) && mime.startsWith("video/")
+    if (!options.maxAttachmentBytes && !(options.originalImages && mime.startsWith("image/")) && !originalVideo) return false
     const directory = await authorize(ctx, event.sessionID, session.agent, file)
     const info = await stamp(file, directory).catch(() => undefined)
     if (!info) {
       rejection = "Cannot access the selected attachment. Select a regular local file directly."
       return true
     }
-    if (info.size <= intakeThreshold(mime, options) && !(fromDesktop && mime.startsWith("video/"))) return false
+    if (info.size <= intakeThreshold(mime, options) && !originalVideo) return false
     if (reserve(info.size, mime)) {
       if (fromDesktop) capturedPaths.add(file)
       sources.push({ path: file, name: path.basename(file), mime, ...info, before })

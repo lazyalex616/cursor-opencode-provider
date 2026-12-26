@@ -23,6 +23,8 @@ export function captureChildLaunch(parent: string, callID: string, value: unknow
     if (pending.state !== "pending" || pending.bridged || pending.toolName !== "subagent"
       || (pending.resultField !== "subagent_result" && pending.resultField !== "mcp_result")
       || (pending.hostCallId ?? `cursor_${session.sessionId}_${exec}`) !== callID) continue
+    // A duplicate completion cannot redirect a pending call to a different child.
+    if (pending.resultMetadata?.hostChildID !== undefined) return pending.resultMetadata.hostChildID === id
     pending.resultMetadata = { ...pending.resultMetadata, hostChildID: id }
     return true
   }
@@ -54,7 +56,12 @@ export function childTaskReader(host: Pick<SessionDomain, "get" | "context">): N
         text = ""
         calls = 0
       }
-      if (message?.type !== "assistant" || !Array.isArray(message.content)) continue
+      if (message?.type !== "assistant") continue
+      // A malformed final assistant record cannot confirm an earlier answer.
+      if (!Array.isArray(message.content)) {
+        text = ""
+        continue
+      }
       const parts = message.content.map(record)
       calls += parts.filter(item => item?.type === "tool").length
       text = message.finish === "stop" ? parts.flatMap(part =>

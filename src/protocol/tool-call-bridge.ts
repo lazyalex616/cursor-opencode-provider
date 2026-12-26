@@ -3,7 +3,7 @@ import {
   OPENCODE_1_TOOL_DIALECT,
   mapCursorArgsToOpencode,
   mapCursorSubagentTypeToOpenCode,
-  mcpRealToolName,
+  mcpCallToolName, type McpToolLookup,
 } from "./tools.js"
 import { decodeStructEntriesToJson, readAllFieldsStrict, submessageBytes } from "./struct.js"
 import { mapSwitchModeTarget } from "./switch-mode.js"
@@ -319,7 +319,7 @@ export function parseDisplayToolCall(
   callId: string,
   toolCall: Record<string, unknown> | undefined,
   priorMirroredTodos?: ReadonlyArray<Record<string, unknown>>,
-  lookup?: (server: string, name: string) => string | undefined,
+  lookup?: McpToolLookup,
 ): DisplayToolCall | undefined {
   if (!toolCall || !callId) return undefined
   const variant = findToolVariant(toolCall)
@@ -330,7 +330,8 @@ export function parseDisplayToolCall(
   const args = unwrapArgs(payload)
 
   if (variant === "mcp_tool_call") {
-    const name = mcpRealToolName(args, "opencode", lookup)
+    const name = mcpCallToolName(args, lookup)
+    if (!name) return
     let mcpArgs = asRecord(args.args) ?? {}
     if (Array.isArray(args.args)) {
       mcpArgs = decodeStructEntriesToJson(args.args as Uint8Array[])

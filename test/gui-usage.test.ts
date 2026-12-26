@@ -63,7 +63,7 @@ const baseState: UsageState = {
     fetchedAt: NOW,
     period: "monthly",
     lanes: [
-      { id: "total", label: "Total", usedPercent: 25 },
+      { id: "total", label: "Total", usedPercent: 25, spentUsd: 5, limitUsd: 20 },
       { id: "cursor", label: "Cursor", usedPercent: 50 },
     ],
     plan: { name: "Pro" },
@@ -1012,6 +1012,7 @@ describe("Cursor usage OpenCode Desktop (Psychoscript) plugin", () => {
       ;(module.exports.__setup as (ctx: unknown) => void)(h.ctx)
       await settle()
       const texts = allTexts(h.pill().renderMenu!(h.view, h.pillProps)!)
+      expect(texts).toContain("Included: $5.00 of $20.00 used")
       expect(texts).toContain("$1,234.50")
       expect(texts).toContain("1.5M")
       expect(texts).toContain("Extra usage (team): $0.00 / $34,300.00")

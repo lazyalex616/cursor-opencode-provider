@@ -195,12 +195,14 @@ describe("held Run discovery and execution", () => {
   useTempHostCache()
   afterEach(() => { sessionManager.dispose(); resetTurnStateForTests() })
 
-  it.each(["complete", "busy", "unknown", "foreign", "failed", "resumed", "denied", "interrupted"])(
+  it.each(["complete", "busy", "unknown", "foreign", "failed", "resumed", "denied", "interrupted",
+    "task-only", "revoked", "reparented", "malformed"])(
     "answers native SubagentAwait #37 only for a verified child (%s)", async mode => {
       const writes: Uint8Array[] = []
       // CLI SubagentAwaitArgs field 1 (string), field 2 (uint32, immediate poll).
       const live = fakeSession([rawExecPayload(57, 37, Uint8Array.of(10, 3, 115, 101, 115, 16, 0)), turnEndedPayload()], writes)
       live.openCodeSessionId = "parent"
+      if (mode !== "task-only") live.currentTools = [{ name: "subagent" }]
       if (mode !== "unknown") live.childTaskIds = new Set(["ses"])
       live.allowTools = mode !== "denied"
       let reads = 0
@@ -210,17 +212,19 @@ describe("held Run discovery and execution", () => {
           gets++
           expect(sessionID).toBe("ses")
           if (mode === "interrupted") throw new Error("private host error")
-          return { id: sessionID, parentID: mode === "foreign" ? "other" : "parent", location: { directory: "." },
+          return { id: sessionID, parentID: mode === "foreign" || (mode === "reparented" && gets > 1) ? "other" : "parent", location: { directory: "." },
             outcome: mode === "failed" ? "failed" : "succeeded",
             time: { busy: mode === "busy" || (mode === "resumed" && gets > 1) ? 3 : 1, idle: 2 } }
         },
         async context() {
           reads++
+          if (mode === "revoked") live.permittedToolNames = new Set()
           return [
             { type: "user" },
             { type: "assistant", content: [{ type: "tool", output: "private tool result" }] },
             { type: "assistant", finish: "stop", content: [{ type: "reasoning", text: "private thought" },
               { type: "text", text: "ready" }] },
+            ...(mode === "malformed" ? [{ type: "assistant", finish: "stop" }] : []),
           ]
         },
       })
@@ -228,12 +232,12 @@ describe("held Run discovery and execution", () => {
       const frames = writes.map(bytes => decodeMessage<any>("AgentClientMessage", bytes))
       const reply = frames.find(f => f.exec_client_message?.id === 57)?.exec_client_message?.subagent_await_result
       expect(JSON.stringify(frames)).not.toContain("private")
-      expect(reads).toBe(mode === "complete" || mode === "resumed" ? 1 : 0)
+      expect(reads).toBe(["complete", "resumed", "revoked", "reparented", "malformed"].includes(mode) ? 1 : 0)
       if (mode === "complete") expect(reply.complete).toMatchObject({ agent_id: "ses", final_message: "ready", tool_call_count: 1 })
-      else if (mode === "unknown" || mode === "foreign") expect(reply.not_found.agent_id).toBe("ses")
+      else if (["unknown", "foreign", "revoked", "reparented"].includes(mode)) expect(reply.not_found.agent_id).toBe("ses")
       else if (mode === "busy" || mode === "resumed") expect(reply.still_running.agent_id).toBe("ses")
       else expect(reply.error.error).toContain("Do not launch")
-      if (mode === "unknown" || mode === "denied") expect(gets).toBe(0)
+      if (["unknown", "denied", "task-only"].includes(mode)) expect(gets).toBe(0)
       expect(frames.some(f => f.exec_client_control_message?.stream_close?.id === 57)).toBe(true)
     })
   const tool = (name: string, description = name, required: string[] = []): LanguageModelV3FunctionTool => ({
@@ -242,12 +246,13 @@ describe("held Run discovery and execution", () => {
   })
   const initial = ["execute", "native_echo", "demo_search", "read"].map(name => tool(name))
   async function discover(key: boolean, current: ReturnType<typeof tool>[], options: {
-    disabled?: boolean; call?: [string, string]; first?: ReturnType<typeof tool>[]; servers?: string[]
+    disabled?: boolean; nameOnly?: string; provider?: string; call?: [string, string]; first?: ReturnType<typeof tool>[]; servers?: string[]
   } = {}) {
     const writes: Uint8Array[] = []
     const parts: any[] = []
     const exec = (id: number, fields: object) => encodeMessage("AgentServerMessage", { exec_server_message: { id, ...fields } })
     const live = fakeSession([exec(1, { mcp_state_exec_args: {} }),
+      ...(options.nameOnly ? [exec(2, { mcp_args: { name: options.nameOnly, provider_identifier: options.provider } })] : []),
       ...(options.call ? [exec(2, { mcp_args: { provider_identifier: options.call[0], tool_name: options.call[1] } })] : []),
       turnEndedPayload()], writes, [])
     live.knownMcpServers = options.servers ?? ["demo", "demo_long"]
@@ -306,6 +311,42 @@ describe("held Run discovery and execution", () => {
     const result = await discover(true, [tool("demo_long_search")], { call: ["demo", "long_search"] })
     expect(result.names).toEqual(["demo_long/search"])
     expect(result.calls).toEqual([])
+  })
+
+  it("does not guess where a combined MCP name splits, even after one permission is revoked", async () => {
+    const servers = ["team", "team-docs"]
+    const first = [tool("team_docs-list"), tool("team-docs_list")]
+    const request = { servers, nameOnly: "team-docs-list", first }
+    for (const tools of [first, first.slice(0, 1)]) {
+      const ambiguous = await discover(true, tools, request)
+      expect(ambiguous.calls).toEqual([])
+      expect(JSON.stringify(ambiguous.responses[1])).toContain("ambiguous")
+    }
+    expect((await discover(true, first, { ...request, provider: "team-docs" })).calls).toEqual(["team-docs_list"])
+    expect((await discover(true, first, { ...request, provider: "other" })).calls).toEqual([])
+    const live = fakeSession([], [], [])
+    live.knownMcpServers = servers
+    await refreshHeldSessionToolCatalog(live, { prompt: [], tools: first })
+    const access = turnAccess(live)
+    const display = (provider?: string) => parseDisplayToolCall("c", {
+      mcp_tool_call: { args: { name: request.nameOnly, provider_identifier: provider } },
+    }, undefined, access.lookup)
+    expect(display()).toBeUndefined()
+    expect(display("team-docs")?.preferredToolName).toBe("team-docs_list")
+  })
+
+  it("keeps the server's own custom_websearch when its web_search would collide", async () => {
+    const result = await discover(false, [tool("demo_web_search"), tool("demo_custom_websearch")], {
+      call: ["demo", "web_search"],
+    })
+    expect([...result.names].sort()).toEqual(["demo/custom_websearch", "demo/web_search"])
+    expect(result.calls).toEqual(["demo_web_search"])
+    const revoked = await discover(true, [tool("demo_web_search")], {
+      first: [tool("demo_web_search"), tool("demo_custom_websearch")],
+      call: ["demo", "custom_websearch"],
+    })
+    expect(revoked.calls).toEqual([])
+    expect(revoked.names).toEqual(["demo/web_search"])
   })
 
   it("does not shorten a bare tool name that repeats its server prefix", async () => {

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { MAX_INLINE_VIDEO_BYTES } from "../attachment-limits.js"
-import { isMp4, nativeAccess, VIDEO_UNVERIFIED_NOTICE, type NativeMediaOptions } from "../native-media.js"
+import { isMp4, readVideoPart, nativeAccess, VIDEO_UNVERIFIED_NOTICE, type NativeMediaOptions } from "../native-media.js"
 import { CURSOR_PROVIDER_ID } from "../shared.js"
 import { runFile } from "../subprocess.js"
 import {
@@ -16,15 +16,19 @@ import type { PluginContext, ToolDraft, ToolExecutionContext } from "./types.js"
 
 export { isWatchVideoTool, WATCH_VIDEO_TOOL }
 
-export function watchVideoDescription(injectSeconds: number): string {
-  const separate = "a Gemini model receives the clip natively in a separate one-off request and only its text answer returns. " +
+export function watchVideoDescription(injectSeconds: number, strictNative = false): string {
+  if (strictNative) return WATCH_VIDEO_INTRO +
+    "The picture and sound are uploaded to Cursor. Do not use this for material that must stay on this computer. " +
+    `Only complete, original MP4 or WebM files up to ${injectSeconds} seconds may be attached to this conversation. ` +
+    "If the video cannot be attached, report that limitation. Do not extract frames or delegate."
+  const separate = "a configured video model receives the clip natively in a separate one-off request and only its text answer returns. " +
     "That request has no access to this conversation, so put all needed context in the question. "
   return WATCH_VIDEO_INTRO +
     "The picture and sound are uploaded to Cursor on every route: do not use it for material that must stay on this computer. " +
     "Use this for any video path (mp4, mov, webm, mkv, avi...) instead of `read`, which cannot open video, and instead of extracting frames. " +
     "It works on every Grok Build model. " +
     (injectSeconds > 0
-      ? `If you can see video yourself (a Gemini model), a range of at most ${injectSeconds} seconds is attached to this conversation ` +
+      ? `If you can see video yourself, a range of at most ${injectSeconds} seconds is attached to this conversation ` +
         `and you answer from it. For longer ranges, other models, or calls that set model, ${separate}`
       : `For each call, ${separate}`) +
     "Each call uses Grok Build quota. For a long recording, pass start and end and call it once per range."
@@ -122,16 +126,19 @@ async function convert(file: string, range: { start: number; end?: number }, lim
   }
 }
 
-async function loadClip(file: string, range: { start?: number; end?: number }, limit: number, signal: AbortSignal): Promise<Clip> {
-  const before = await fileStamp(file)
+async function loadClip(file: string, range: { start?: number; end?: number }, limit: number, signal: AbortSignal,
+  before: Awaited<ReturnType<typeof fileStamp>>, strictNative = false): Promise<Clip> {
   const ext = path.extname(file).toLowerCase()
   let clip: Clip | undefined
   if (range.start === undefined && range.end === undefined && before.size <= limit && (ext === ".mp4" || ext === ".webm")) {
     const data = await readFile(file, { signal })
-    if (ext === ".webm" || isMp4(data)) {
-      clip = { data, mediaType: ext === ".webm" ? "video/webm" : "video/mp4", converted: false, start: 0 }
+    const mediaType = ext === ".webm" ? "video/webm" : "video/mp4"
+    if (strictNative) readVideoPart({ mediaType, data }, limit)
+    if (strictNative || ext === ".webm" || isMp4(data)) {
+      clip = { data, mediaType, converted: false, start: 0 }
     }
   }
+  if (!clip && strictNative) throw new Error(`Strict native video requires an original MP4 or WebM of at most ${limit} bytes.`)
   clip ??= await convert(file, { start: range.start ?? 0, end: range.end }, limit, signal)
   if ((await fileStamp(file)).stamp !== before.stamp) throw new Error("The video changed while it was being read. Try again.")
   return clip
@@ -162,7 +169,7 @@ function attachedText(file: string, clip: Clip, end: number | undefined): string
 }
 
 export async function watchVideo(input: unknown, host: Pick<PluginContext, "permission" | "location" | "session">,
-  context: ToolExecutionContext, openReader: OpenVideoReader) {
+  context: ToolExecutionContext, openReader: OpenVideoReader, strictNative = false) {
   const args = (input ?? {}) as Record<string, unknown>
   const { signal, sessionID } = context
   const question = typeof args.question === "string" ? args.question.trim() : ""
@@ -170,6 +177,15 @@ export async function watchVideo(input: unknown, host: Pick<PluginContext, "perm
   const start = seconds(args.start, "start")
   const end = seconds(args.end, "end")
   if (end !== undefined && end <= (start ?? 0)) throw new Error("end must be after start.")
+  const requested = typeof args.model === "string" && args.model ? args.model : undefined
+  const offer = requested ? undefined : videoOffer(context.id)
+  if (offer?.sessionID && offer.sessionID !== sessionID) throw new Error("Video request belongs to another session.")
+  if (strictNative) {
+    if (start !== undefined || end !== undefined || args.model !== undefined || !/\.(mp4|webm)$/i.test(args.path)) {
+      throw new Error("Strict native video accepts only a whole MP4 or WebM without start, end or model.")
+    }
+    if (!offer?.sessionID) throw new Error("Strict native video requires a current conversation with video input.")
+  }
   const directory = (await host.session.get({ sessionID })).location.directory
   const file = path.resolve(directory, args.path)
   if (!localPath(file) || !EXTENSIONS.test(path.extname(file).toLowerCase())) throw new Error("Select a local video file.")
@@ -185,17 +201,17 @@ export async function watchVideo(input: unknown, host: Pick<PluginContext, "perm
   await assertToolPermission(host, context, { action: "read", resources: [resource], save: [resource], metadata })
   signal.throwIfAborted()
 
-  const requested = typeof args.model === "string" && args.model ? args.model : undefined
-  // Offered only to a calling model that receives video itself; `model` asks for a separate request.
-  const offer = requested ? undefined : videoOffer(context.id)
+  // Probe only a regular, authorized local file. Recheck the same identity after reading.
+  const before = await fileStamp(file)
   let clip: Clip | undefined
   let separateBecause = ""
   if (offer) {
     const length = await rangeSeconds(file, start ?? 0, end, offer.maxSeconds, signal)
     if (length !== undefined && length <= offer.maxSeconds) {
-      clip = await loadClip(file, { start, end }, offer.limit, signal)
+      clip = await loadClip(file, { start, end }, offer.limit, signal, before, strictNative)
       signal.throwIfAborted()
       const filename = clip.converted ? `${path.parse(file).name}.mp4` : path.basename(file)
+      if (videoOffer(context.id) !== offer) throw new Error("Video request expired while reading the file.")
       if (stageVideo(context.id, { data: clip.data, mimeType: clip.mediaType, filename, path: file })) {
         return {
           output: { attached: true, path: file, bytes: clip.data.length, converted: clip.converted, start: clip.start },
@@ -209,13 +225,14 @@ export async function watchVideo(input: unknown, host: Pick<PluginContext, "perm
     }
   }
 
+  if (strictNative) throw new Error(`Strict native video could not attach the original clip: ${separateBecause}.`)
   const reader = await openReader(requested, sessionID)
-  if (!clip || clip.data.length > reader.limit) clip = await loadClip(file, { start, end }, reader.limit, signal)
-  signal.throwIfAborted()
   let answer = ""
   let tokens: { input?: number; output?: number } = {}
   let finish: string | undefined
   try {
+    if (!clip || clip.data.length > reader.limit) clip = await loadClip(file, { start, end }, reader.limit, signal, before)
+    signal.throwIfAborted()
     // No session id: this Run never touches the caller's conversation or checkpoint.
     const { stream } = await reader.language.doStream({
       ...reader.call,
@@ -262,23 +279,26 @@ export async function watchVideo(input: unknown, host: Pick<PluginContext, "perm
 }
 
 export function registerWatchVideoTool(draft: ToolDraft, ctx: PluginContext, openReader: OpenVideoReader,
-  injectSeconds = DEFAULT_VIDEO_INJECT_SECONDS): void {
+  injectSeconds = DEFAULT_VIDEO_INJECT_SECONDS, strictNative = false): void {
+  if (strictNative && !injectSeconds) return
   if (!ctx.permission?.assert || !ctx.model || hostHasTool(draft, WATCH_VIDEO_TOOL)) return
   draft.add({
     name: WATCH_VIDEO_TOOL,
-    description: watchVideoDescription(injectSeconds),
+    description: watchVideoDescription(injectSeconds, strictNative),
     input: {
       type: "object", additionalProperties: false, required: ["path", "question"],
       properties: {
         path: { type: "string", description: "Local video file, absolute or relative to the session directory" },
         question: { type: "string", description: "What to find out, with all context the viewer needs" },
-        start: { type: "number", minimum: 0, description: "Optional range start in seconds" },
-        end: { type: "number", minimum: 0, description: "Optional range end in seconds" },
-        model: {
-          type: "string",
-          description: "Optional Gemini model id. It always uses a separate request: set it when the user names a model, " +
-            "or when an attached video did not reach you. Default reader: Gemini 4 Neon",
-        },
+        ...(!strictNative && {
+          start: { type: "number", minimum: 0, description: "Optional range start in seconds" },
+          end: { type: "number", minimum: 0, description: "Optional range end in seconds" },
+          model: {
+            type: "string",
+            description: "Optional video model id. It always uses a separate request: set it when the user names a model, " +
+              "or when an attached video did not reach you. Preferred reader: Gemini 4 Neon",
+          },
+        }),
       },
     },
     output: {
@@ -292,6 +312,6 @@ export function registerWatchVideoTool(draft: ToolDraft, ctx: PluginContext, ope
       },
     },
     options: { ...OPENCODE2_DIRECT_TOOL_OPTIONS, permission: "read" },
-    execute: (input: unknown, context: ToolExecutionContext) => watchVideo(input, ctx, context, openReader),
+    execute: (input: unknown, context: ToolExecutionContext) => watchVideo(input, ctx, context, openReader, strictNative),
   })
 }

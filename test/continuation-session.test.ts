@@ -1015,14 +1015,20 @@ describe("deliverContinuationResults", () => {
     expect(captureChildLaunch("parent", "cursor_owner_13", receipt)).toBe(false)
     expect(captureChildLaunch("parent", "cursor_owner_12", { ...receipt, metadata: { sessionID: "ses_fake" } })).toBe(false)
     expect(captureChildLaunch("parent", "cursor_owner_12", receipt)).toBe(true)
+    expect(captureChildLaunch("parent", "cursor_owner_12", {
+      metadata: { sessionID: "ses_other", status: "running" },
+    })).toBe(false)
     expect(live.childTaskIds).toBeUndefined()
     await deliverContinuationResults(live, [{
       toolCallId: "cursor_owner_12", sessionId: live.sessionId, execId: 12, toolName: "subagent",
       output: 'The subagent is working in the background (sessionID: ses_owned). You will receive a <background-result kind="subagent"> message when it goes idle.',
     }])
     expect([...(live.childTaskIds ?? [])]).toEqual(["ses_owned"])
+    live.runId = "same-run"
+    sessionManager.replaceStream(live, fakeSession("resent").stream, "same-run")
+    expect(live.childTaskIds?.has("ses_owned")).toBe(true)
     const frame = decodeMessageSparse<any>("AgentClientMessage", writes[0]!)
-    expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 2 })
+    expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 1 })
   })
 
   it("never treats printed task ids as permission to inspect a child", async () => {
@@ -1337,5 +1343,46 @@ describe("refreshHeldSessionToolCatalog", () => {
       mergedConfig: { mcp: {} },
     })
     expect(next.reused).toBe(true)
+  }))
+
+  it("keeps a local plugin the config opts out of out of the overlay it grows", () => withTempHostCache(async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-held-plugins-"))
+    const prevXdgConfig = process.env.XDG_CONFIG_HOME
+    process.env.XDG_CONFIG_HOME = path.join(workspace, "xdg")
+    try {
+      fs.mkdirSync(path.join(workspace, ".opencode", "plugins"), { recursive: true })
+      fs.writeFileSync(path.join(workspace, ".opencode", "plugins", "zeta.js"), "export {}")
+      const mergedConfig = { mcp: {}, plugins: ["-zeta"] }
+      const live = fakeSession("plugin-optout-grow")
+      live.openCodeSessionId = "ses_plugin_optout_grow"
+      live.configuredPlugins = { plugins: mergedConfig.plugins }
+      const schema = { type: "object", properties: {} }
+      const call = (names: string[]) => ({
+        prompt: [],
+        tools: names.map((name) => ({ type: "function", name, description: name, inputSchema: schema })),
+      }) as LanguageModelV3CallOptions
+      live.requestContext = { env: { workspace_paths: [workspace] } }
+      await refreshHeldSessionToolCatalog(live, call(["read"]))
+      const first = await getOrBuildRequestContext(live.conversationId, {
+        workspaceRoot: workspace,
+        tools: live.toolCatalog,
+        conversationId: live.conversationId,
+        mergedConfig,
+      })
+      expect(first.context.hooks_additional_context).toBeUndefined()
+      await refreshHeldSessionToolCatalog(live, call(["read", "github_get_me"]))
+      const next = await getOrBuildRequestContext(live.conversationId, {
+        workspaceRoot: workspace,
+        tools: live.toolCatalog,
+        conversationId: live.conversationId,
+        mergedConfig,
+      })
+      expect(next.context.hooks_additional_context).toBeUndefined()
+      expect(next.reused).toBe(true)
+    } finally {
+      if (prevXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = prevXdgConfig
+      fs.rmSync(workspace, { recursive: true, force: true })
+    }
   }))
 })

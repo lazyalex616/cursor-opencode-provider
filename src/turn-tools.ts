@@ -34,9 +34,9 @@ export function snapshotToolCatalog(key: string | undefined): OpencodeToolDef[] 
 export function forgetToolCatalog(key: string): void { catalogs.delete(key) }
 export function resetToolCatalogsForTests(): void { catalogs.clear() }
 
-export function modelToolAliases(tools: OpencodeToolDef[]) {
+export function modelToolAliases(tools: OpencodeToolDef[], servers?: readonly string[], epoch?: readonly OpencodeToolDef[]) {
   return buildCustomWebToolAliases(tools.filter(tool => !isCursorImageSaveTool(tool.name, tool.description)
-    && !isArtifactSaver(tool.name, tool.description)))
+    && !isArtifactSaver(tool.name, tool.description)), servers, epoch)
 }
 
 /** The epoch contributes order only. Even an identically named replacement
@@ -60,7 +60,7 @@ export function currentDefinitions(epoch: OpencodeToolDef[], incoming: OpencodeT
 export function turnAccess(session: CursorSession) {
   const allowed = (name: string) => session.allowTools && (session.permittedToolNames?.has(name) ?? true)
   const current = session.currentTools?.filter(tool => allowed(tool.name))
-  const live = current && modelToolAliases(current)
+  const live = current && modelToolAliases(current, session.knownMcpServers, session.toolCatalog)
   const aliases = live?.aliases ?? session.toolAliases
   const all = live ? toolsToDescriptors(live.advertisedTools, "opencode", session.knownMcpServers) : session.toolDescriptors
   const routes = new Map<string, string>()
@@ -97,6 +97,24 @@ export function turnAccess(session: CursorSession) {
     // Keep a revoked identity for display and subsequent rejection only.
     if (server !== "opencode" && epoch.has(full) && !hostNames.has(full)) return full
     return legacy.get(key)
+  }
+  // Include the held catalog so revoking one of two colliding names cannot
+  // silently route an older combined call to its remaining namesake.
+  lookup.combined = (name: string, provider?: string): string | null | undefined => {
+    const matches = new Map<string, string>()
+    let known = false
+    for (const catalog of [session.toolDescriptors, descriptors]) {
+      for (const descriptor of catalog) {
+        if (descriptor.name !== name || typeof descriptor.tool_name !== "string") continue
+        known = true
+        const server = String(descriptor.provider_identifier ?? "opencode")
+        if (!provider || provider === server) matches.set(server, descriptor.tool_name)
+      }
+    }
+    if (!known) return undefined
+    if (matches.size !== 1) return null
+    const [server, bare] = matches.entries().next().value!
+    return lookup(server, bare) ?? null
   }
   function refusal(name: string): string | undefined {
     if (hostNames.has(name)) return
@@ -158,14 +176,14 @@ export async function refreshHeldSessionToolCatalog(
   // A standalone caller has no host session key for the process catalog cache.
   // Its held Run still owns an epoch: keep its prefix and append new names.
   const advertisedTools = sessionKey ? toolState.advertisedTools : mergeCatalog(session.toolCatalog ?? [], incomingTools)
-  const webToolAliases = modelToolAliases(advertisedTools)
-  const cursorTools = webToolAliases.advertisedTools
   const knownMcpServers = session.knownMcpServers ?? []
+  const webToolAliases = modelToolAliases(advertisedTools, knownMcpServers)
+  const cursorTools = webToolAliases.advertisedTools
   const current = currentDefinitions(advertisedTools, incomingTools, toolState.allowTools, callOptions.toolChoice)
   session.toolCatalog = sessionKey ? snapshotToolCatalog(sessionKey) : structuredClone(advertisedTools)
   session.toolDescriptors = toolsToDescriptors(cursorTools, "opencode", knownMcpServers)
   session.currentTools = current
-  session.toolAliases = modelToolAliases(current).aliases
+  session.toolAliases = modelToolAliases(current, knownMcpServers, session.toolCatalog).aliases
   session.hostToolDialect = hostToolDialectFromTools(current, session.hostToolDialect)
   session.subagentCatalog = turnSubagents(current, session.requestContext)
   session.allowTools = toolState.allowTools
@@ -182,6 +200,7 @@ export async function refreshHeldSessionToolCatalog(
     && getFrozenRequestContext(conversationId)
   ) {
     const mergedConfig = {
+      ...session.configuredPlugins,
       mcp: Object.fromEntries((session.knownMcpServers ?? []).map((id) => [id, {}])),
     } as OpencodeJson
     await getOrBuildRequestContext(conversationId, {

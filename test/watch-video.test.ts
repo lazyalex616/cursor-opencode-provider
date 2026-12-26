@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { offerVideoInjection, takeStagedVideo } from "../src/video-injection.js"
 import { isMp4, parseNativeMedia, VIDEO_UNVERIFIED_NOTICE } from "../src/native-media.js"
 import { conversationBlobCount, setConversationBlob } from "../src/protocol/blob-store.js"
 import { getCheckpoint, setCheckpoint } from "../src/protocol/checkpoint.js"
@@ -61,7 +62,7 @@ function setup(root: string) {
     } }
   }
   const watch = (input: unknown) => watchVideo(input, host, context, open)
-  return { root, directory, controller, asked, calls, opened, state, watch, host, open }
+  return { root, directory, controller, asked, calls, opened, state, watch, host, open, context }
 }
 
 describe("cursor_watch_video", () => {
@@ -78,6 +79,47 @@ describe("cursor_watch_video", () => {
     expect(result.output).toEqual({ answer: "A red square.", model: "gemini-4-neon-1m", bytes: mp4.length, converted: false, start: 0, verified: true, complete: true })
     expect(result.content).toStartWith("A red square.")
   }))
+
+  it("prevents model changes and conversion even if strict tool parameters are forged", () => fixture(async f => {
+    const tools: ToolDefinition[] = []
+    const ctx = { ...f.host, model: {} } as PluginContext
+    registerWatchVideoTool({ add: t => { tools.push(t) } }, ctx, f.open, 0, true)
+    expect(tools).toHaveLength(0)
+    registerWatchVideoTool({ add: t => { tools.push(t) } }, ctx, f.open, 180, true)
+    const tool = tools[0]!
+    expect(tool.input).toMatchObject({ additionalProperties: false })
+    expect(Object.keys((tool.input as any).properties)).toEqual(["path", "question"])
+    const watch = (extra: object) => tool.execute({ path: "clip.mp4", question: "?", ...extra }, f.context)
+    for (const extra of [{}, { model: "gemini-4-neon" }, { path: "clip.mov" }, { start: 0 }, { end: 5 }]) {
+      await expect(watch(extra)).rejects.toThrow("Strict native video")
+    }
+    expect(f.opened).toEqual([])
+    expect(f.asked).toEqual([])
+  }))
+
+  it.skipIf(!hasFfmpeg)("strict mode stages an unchanged clip and never falls back when it will not fit", () => fixture(async f => {
+    const file = path.join(f.directory, "clip.mp4")
+    expect(spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=2:duration=1", file],
+      { windowsHide: true }).status).toBe(0)
+    const bytes = fs.readFileSync(file)
+    const watch = () => watchVideo({ path: "clip.mp4", question: "?" }, f.host, f.context, f.open, true)
+    const offer = { sessionID: f.context.sessionID, limit: bytes.length, maxBytes: bytes.length, maxSeconds: 10 }
+    try {
+      offerVideoInjection(f.context.id, { ...offer, sessionID: "other" })
+      await expect(watch()).rejects.toThrow("another session")
+      offerVideoInjection(f.context.id, offer)
+      expect((await watch()).output).toMatchObject({ attached: true, converted: false })
+      expect(takeStagedVideo(f.context.id, "other")).toBeUndefined()
+      expect(Buffer.from(takeStagedVideo(f.context.id, f.context.sessionID)!.data)).toEqual(bytes)
+      for (const limits of [{ limit: 1 }, { maxBytes: 1 }, { maxSeconds: 0.1 }]) {
+        offerVideoInjection(f.context.id, { ...offer, ...limits })
+        await expect(watch()).rejects.toThrow("Strict native video")
+        expect(takeStagedVideo(f.context.id, f.context.sessionID)).toBeUndefined()
+      }
+      expect(f.opened).toEqual([])
+      expect(f.asked.map(a => a.action)).toEqual(["read", "read", "read", "read"])
+    } finally { takeStagedVideo(f.context.id, f.context.sessionID) }
+  }), 30_000)
 
   it("marks a cut-off answer as incomplete and unverified", () => fixture(async f => {
     fs.writeFileSync(path.join(f.directory, "clip.mp4"), mp4)
@@ -162,6 +204,7 @@ describe("cursor_watch_video", () => {
     expect(isMp4(f.calls[0].prompt[0].content[0].data)).toBe(true)
     expect(temps()).toEqual([])
     await expect(f.watch({ path: "clip.mov", question: "?", start: 9 })).rejects.toThrow("after the video ends")
+    expect(f.state.released).toBe(2)
     f.state.limit = 20_000
     await expect(f.watch({ path: "clip.mov", question: "?" })).rejects.toThrow("Pass start and end")
     f.state.limit = 15 * 1024 * 1024

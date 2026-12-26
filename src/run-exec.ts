@@ -24,14 +24,18 @@ async function childStatus(session: CursorSession, args: Request): Promise<Reque
   if (typeof agent_id !== "string" || !agent_id || agent_id.length > 256 || !parent || !reader ||
     !session.allowTools || session.planReviewDeclined || session.sessionPermissionsUnavailable) return unavailable
   const missing = { not_found: { agent_id } }
-  if (!session.childTaskIds?.has(agent_id)) return missing
-  const deadline = Date.now() + Math.min(1000, Math.max(0, Number(args.timeout_ms) || 0))
   let expired = false
+  const receipts = session.childTaskIds
+  const revoked = () => expired || session.closed || session.hostInterrupted || !session.allowTools
+    || session.planReviewDeclined || session.sessionPermissionsUnavailable
+    || session.openCodeSessionId !== parent || session.childTaskIds !== receipts || !receipts?.has(agent_id)
+    || (session.permittedToolNames && !session.permittedToolNames.has("subagent"))
+  const deadline = Date.now() + Math.min(1000, Math.max(0, Number(args.timeout_ms) || 0))
   const wait = async () => {
     for (;;) {
-      if (expired || session.closed || session.hostInterrupted || !session.childTaskIds?.has(agent_id)) return missing
+      if (revoked()) return missing
       const result = await reader(parent, agent_id)
-      if (expired || session.closed || session.hostInterrupted || !session.childTaskIds?.has(agent_id)) return missing
+      if (revoked()) return missing
       if (result.state === "complete") {
         return { complete: { agent_id, final_message: result.text, tool_call_count: result.calls } }
       }

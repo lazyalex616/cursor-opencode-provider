@@ -1259,6 +1259,27 @@ describe("opencode2 setup", () => {
     await cleanup()
   })
 
+  test("strict native video hides the watch tool outside the configured model catalog", () => withTempHostCache(async cacheDir => {
+    const another = { ...baseModel, id: "future-video", displayName: "Future Video" }
+    await writeCache(cacheDir, { models: [baseModel, another], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+    const { ctx, hooks, transforms } = fakeContext()
+    ctx.options.nativeMedia = { strictNative: true, videoModels: [another.id] }
+    ctx.permission = { assert: async () => {} }
+    const cleanup = await setupPlugin(ctx)
+    try {
+      const tools: Record<string, any> = {}
+      transforms.get("tool")!({ add: (tool: any) => { tools[tool.name] = tool } })
+      expect(tools.cursor_watch_video).toBeDefined()
+      for (const id of [baseModel.id, "missing", another.id]) {
+        const event = { sessionID: "watch", model: { providerID: "cursor", id }, agent: "build", messages: [], tools, options: {} }
+        await hooks.get("session.context")!(event)
+        expect(!!event.tools.cursor_watch_video).toBe(id === another.id)
+      }
+    } finally {
+      await cleanup()
+    }
+  }))
+
   test("default native media leaves other providers' requests and attachments alone", async () => {
     const { ctx, hooks, transforms } = fakeContext()
     const cleanup = await setupPlugin(ctx)

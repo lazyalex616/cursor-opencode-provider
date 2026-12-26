@@ -334,6 +334,8 @@ export type CursorSession = {
    * continuity, but must never overwrite its stored checkpoint or blob store.
    */
   readOnlyConversation?: boolean
+  /** Retried titles, summaries and reduced-catalog helpers must stay isolated. */
+  sideRun?: boolean
   /** OpenCode session whose own or descendant activity renews tool leases. */
   openCodeSessionId?: string
   /** OpenCode session whose Stop cancels this Run, also for a helper isolated from it. */
@@ -386,6 +388,7 @@ export type CursorSession = {
   currentTools?: OpencodeToolDef[]
   /** Configured MCP server ids used to split flattened host tool names. */
   knownMcpServers?: string[]
+  configuredPlugins?: { plugin?: string[]; plugins?: string[] }
   stream: BidiStream
   frames: AsyncIterator<Frame>
   /** An iterator read retained across an idle-guard timeout. */
@@ -545,6 +548,8 @@ export class SessionManager {
   // of continuing the held-open one — the prior entry is stale and superseded.
   private byOpenCodeSessionId = new Map<string, CursorSession>()
   private tombstones = new Map<string, Tombstone>()
+  // Host tools may run for hours, beyond the lifetime of an exec tombstone.
+  private sideRunIds = new Map<string, true>()
   /** Early-row tool call id → the exec that bound it. Bounded like the tombstones. */
   private toolCallRoutes = new Map<string, { sessionId: string; execId: number }>()
   private readonly now: () => number
@@ -690,7 +695,7 @@ export class SessionManager {
       releaseSaveReceipt(pending)
       const key = this.key(session.sessionId, execId)
       this.byExecId.delete(key)
-      if (this.isTerminalReason(reason)) this.putTombstone(key, reason)
+      if (this.isTerminalReason(reason)) this.putTombstone(key, reason, session)
     }
     session.pending.clear()
     session.deliveredExecIds = undefined
@@ -741,7 +746,7 @@ export class SessionManager {
       if (pending.state === "claimed") continue
       releaseSaveReceipt(pending)
       const key = this.key(session.sessionId, execId)
-      this.putTombstone(key, "delivered")
+      this.putTombstone(key, "delivered", session)
       session.pending.delete(execId)
       this.byExecId.delete(key)
       settled++
@@ -957,7 +962,7 @@ export class SessionManager {
 
     pending.state = "delivered"
     if (pending.answered) session.answeredContinuation = true
-    this.putTombstone(key, "delivered")
+    this.putTombstone(key, "delivered", session)
     ;(session.deliveredExecIds ??= new Set()).add(execId)
     session.pending.delete(execId)
     this.byExecId.delete(key)
@@ -979,7 +984,7 @@ export class SessionManager {
     for (const execId of session.deliveredExecIds) {
       const key = this.key(session.sessionId, execId)
       if (this.getTombstone(key)?.reason === "delivered") {
-        this.putTombstone(key, "delivered", settled)
+        this.putTombstone(key, "delivered", session, settled)
       }
     }
     session.deliveredExecIds = undefined
@@ -1008,7 +1013,7 @@ export class SessionManager {
     const s = this.byExecId.get(k)
     if (s) {
       s.pending.delete(execId)
-      this.putTombstone(k, "delivered")
+      this.putTombstone(k, "delivered", s)
       this.scheduleHardDeadline(s)
     }
     this.byExecId.delete(k)
@@ -1088,7 +1093,11 @@ export class SessionManager {
     session.billing.estimatedOutputTokens = 0
     session.billing.estimatedReasoningTokens = 0
     delete session.billing.ledgerEpoch
-    if (runId !== undefined) session.runId = runId
+    // A resend keeps its Run id. A new Run must earn its own child receipts.
+    if (runId !== undefined && runId !== session.runId) {
+      session.childTaskIds = undefined
+      session.runId = runId
+    }
     session.frames = next.frames()[Symbol.asyncIterator]()
     discardUnreadFrames(session)
     session.parallelStep = undefined
@@ -1193,6 +1202,7 @@ export class SessionManager {
     for (const session of [...this.sessions]) this.close(session, "process-disposed")
     this.byExecId.clear()
     this.toolCallRoutes.clear()
+    this.sideRunIds.clear()
   }
 
   sweepHardDeadlines(): void {
@@ -1304,11 +1314,17 @@ export class SessionManager {
     return tombstone
   }
 
+  wasSideRun(result: { sessionId: string }): boolean {
+    return this.sideRunIds.has(result.sessionId)
+  }
+
   private putTombstone(
     key: string,
     reason: ContinuationTerminalReason | "delivered",
+    session: CursorSession,
     settled?: Tombstone["settled"],
   ): void {
+    if (session.sideRun) rememberBounded(this.sideRunIds, session.sessionId, true, this.tombstoneLimit)
     rememberBounded(this.tombstones, key, {
       reason,
       settled,

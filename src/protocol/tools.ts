@@ -342,15 +342,18 @@ const COLLISION_SAFE_ALIASES = new Set([
  * native UI-bound WebSearch/WebFetch interactions. Exact host tools win; a
  * flattened MCP suffix is accepted only when it identifies one unique tool.
  */
-export function buildCustomWebToolAliases(tools: OpencodeToolDef[]): AliasedToolCatalog {
+export function buildCustomWebToolAliases(
+  tools: OpencodeToolDef[], knownMcpServers: readonly string[] = [],
+  reserved: readonly OpencodeToolDef[] = tools,
+): AliasedToolCatalog {
   const aliases = new Map<string, string>()
   const ambiguous = new Map<string, string[]>()
   const replacements = new Map<string, string>()
 
   for (const rule of WEB_ALIAS_RULES) {
-    // A host/plugin may already expose the collision-safe public name. Keep it
-    // authoritative instead of hiding it behind a second mapping.
-    if (tools.some((tool) => tool.name === rule.alias)) continue
+    // A call issued before a permission change still belongs to the previous
+    // owner of this wire name. Do not assign that name to a different tool.
+    if (reserved.some(tool => tool.name === rule.alias)) continue
 
     const exact = tools.filter((tool) => rule.exact.includes(tool.name.toLowerCase()))
     const candidates = exact.length > 0
@@ -366,6 +369,8 @@ export function buildCustomWebToolAliases(tools: OpencodeToolDef[]): AliasedTool
     }
 
     const original = candidates[0]!.name
+    const { server } = resolveToolServerIdentity(original, "opencode", knownMcpServers)
+    if (server !== "opencode" && reserved.some(tool => tool.name === `${server}_${rule.alias}`)) continue
     aliases.set(rule.alias, original)
     replacements.set(original, rule.alias)
   }
@@ -1534,7 +1539,7 @@ export function rejectPartialReadMutation(parsed: ParsedExecRequest): void {
 export function parseExecServerMessage(
   msg: Record<string, unknown>,
   dialect: HostToolDialect = OPENCODE_1_TOOL_DIALECT,
-  lookup?: (server: string, name: string) => string | undefined,
+  lookup?: McpToolLookup,
 ): ParsedExecRequest | undefined {
   const id = msg.id as number | undefined
   if (id === undefined) return undefined
@@ -1636,7 +1641,12 @@ export function parseExecServerMessage(
     // decode the argument map back into JSON for opencode to execute.
     const m = (msg.mcp_args as Record<string, unknown>) ?? {}
     const rawArgs = decodeMcpArgs(m.args)
-    const mapped = mapCursorArgsToOpencode(mcpRealToolName(m, "opencode", lookup), rawArgs, "mcp_args", dialect)
+    const name = mcpCallToolName(m, lookup)
+    if (!name) return {
+      id, execId, toolName: "mcp", args: {}, resultField,
+      localError: "The combined MCP name is ambiguous or conflicts with its server. Supply provider_identifier and tool_name.",
+    }
+    const mapped = mapCursorArgsToOpencode(name, rawArgs, "mcp_args", dialect)
     // A direct host shell call that backgrounds itself needs its handle tracked
     // so AwaitShell can resolve the numeric id the result reports.
     const backgroundShell = mapped.toolName === dialect.shellTool && mapped.args.background === true
@@ -2078,6 +2088,19 @@ export function preferCorrelatedTaskDescription(
   const trimmed = description?.trim()
   if (!trimmed) return
   parsed.args.description = trimmed
+}
+
+export type McpToolLookup = ((server: string, name: string) => string | undefined) & {
+  combined?: (name: string, provider?: string) => string | null | undefined
+}
+
+/** A dash may be part of either half. Only use the legacy parser for an unknown spelling. */
+export function mcpCallToolName(args: Record<string, unknown>, lookup?: McpToolLookup): string | undefined {
+  if (!args.tool_name && typeof args.name === "string" && args.name) {
+    const match = lookup?.combined?.(args.name, typeof args.provider_identifier === "string" ? args.provider_identifier : undefined)
+    if (match !== undefined) return match ?? undefined
+  }
+  return mcpRealToolName(args, "opencode", lookup)
 }
 
 /**
@@ -3640,7 +3663,8 @@ export function buildTypedExecResult(
     }
     case "subagent_result": {
       if (!error && typeof resultMetadata?.hostChildID === "string") {
-        return { success: { agent_id: resultMetadata.hostChildID, tool_call_count: 0, background_reason: 2 } }
+        // OpenCode launched this on the agent's request. Value 2 means a manual user action.
+        return { success: { agent_id: resultMetadata.hostChildID, tool_call_count: 0, background_reason: 1 } }
       }
       const task = parseOpenCodeTaskOutput(output)
       if (error || task.state === "error") {

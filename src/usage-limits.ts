@@ -26,6 +26,8 @@ export interface UsageLane {
   /** 0–100. */
   readonly usedPercent: number
   readonly spentUsd?: number
+  /** Older snapshots also stored zero for missing Total spend. Only mark a reported zero. */
+  readonly reportedZeroSpend?: true
   readonly limitUsd?: number
 }
 
@@ -130,6 +132,13 @@ function usd(cents: number): number {
   return cents / 100
 }
 
+/** Accept decimal amounts like the dashboard summary, not JS numeric literals such as "0x0". */
+function laneCents(value: unknown): number | undefined {
+  if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value)) return undefined
+  const amount = num(value)
+  return amount !== undefined && amount >= 0 ? amount : undefined
+}
+
 function includedPeriod(value: unknown): "monthly" | "weekly" | undefined {
   if (value === "INCLUDED_USAGE_PERIOD_WEEKLY" || value === 2) return "weekly"
   if (value === "INCLUDED_USAGE_PERIOD_MONTHLY" || value === 1) return "monthly"
@@ -151,6 +160,7 @@ function lane(
     label,
     usedPercent: percent(usedPercent),
     ...(spentCents === undefined ? {} : { spentUsd: usd(spentCents) }),
+    ...(id === "total" && spentCents === 0 ? { reportedZeroSpend: true } : {}),
     ...(limitCents === undefined || limitCents <= 0 ? {} : { limitUsd: usd(limitCents) }),
   }
 }
@@ -167,27 +177,27 @@ function separateLanes(planUsage: Json | undefined): boolean {
 /** The plan lanes: Cursor IDE's total, its Auto bucket (Cursor's own models) and its API bucket (third-party models). */
 function lanes(planUsage: Json | undefined): UsageLane[] {
   if (!planUsage) return []
-  const included = num(field(planUsage, "includedSpend", "included_spend"), 0)!
-  const limit = num(field(planUsage, "limit", "limit"), 0)!
+  const included = laneCents(field(planUsage, "includedSpend", "included_spend"))
+  const limit = laneCents(planUsage.limit)
   const totalPercent = num(field(planUsage, "totalPercentUsed", "total_percent_used"))
   // Cursor IDE's settings view takes the reported total percent (included
   // spend stops at the limit while bonus usage continues); without it, included
   // spend over the limit, as its usage bar does.
-  const total = limit > 0 && totalPercent === undefined
-    ? lane("total", "Total", included, limit, undefined)
-    : lane("total", "Total", included, limit > 0 ? limit : undefined, totalPercent)
+  // Keep the limit-only bar at 0% used, without manufacturing a dollar amount.
+  const limitOnly = limit !== undefined && limit > 0 && included === undefined
+  const total = lane("total", "Total", included, limit, totalPercent ?? (limitOnly ? 0 : undefined))
   const cursor = lane(
     "cursor",
     "Grok Build",
-    num(field(planUsage, "autoSpend", "auto_spend")),
-    num(field(planUsage, "autoLimit", "auto_limit")),
+    laneCents(field(planUsage, "autoSpend", "auto_spend")),
+    laneCents(field(planUsage, "autoLimit", "auto_limit")),
     num(field(planUsage, "autoPercentUsed", "auto_percent_used")),
   )
   const thirdParty = lane(
     "thirdParty",
     "Third Party",
-    num(field(planUsage, "apiSpend", "api_spend")),
-    num(field(planUsage, "apiLimit", "api_limit")),
+    laneCents(field(planUsage, "apiSpend", "api_spend")),
+    laneCents(field(planUsage, "apiLimit", "api_limit")),
     num(field(planUsage, "apiPercentUsed", "api_percent_used")),
   )
   return [total, cursor, thirdParty].filter((entry): entry is UsageLane => entry !== undefined)
