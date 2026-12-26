@@ -240,13 +240,20 @@ describe("cursor.usage RPC", () => {
       const h = harness()
       const service = (await registerCursorUsage(h.ctx, { cacheRoot: await root() }))!
       const first = get(h)
-      await fetching
-      await setEnabled(h, false)
-      release()
-      expect(await first).toEqual(OFF)
-      await settle()
-      expect(h.emitted).toEqual([OFF])
-      await service.dispose()
+      try {
+        await fetching
+        expect(await setEnabled(h, false)).toEqual(OFF)
+        release()
+        expect(await first).toEqual(OFF)
+        await settle()
+        // The directory watch can see the rename before setEnabled returns.
+        // Both paths may announce OFF, but neither may publish the late usage.
+        expect(h.emitted.length).toBeGreaterThan(0)
+        for (const state of h.emitted) expect(state).toEqual(OFF)
+      } finally {
+        release()
+        await service.dispose()
+      }
     })
 
     it("reports a switch it cannot save, and one whose usage cannot be read", async () => {
