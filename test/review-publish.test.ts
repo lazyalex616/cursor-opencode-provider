@@ -12,7 +12,9 @@ import { posixOnly } from "./platform.js"
 // under ordinary machine load, unevenly across cases.
 // On a shared Darwin VM a single synchronous fixture has taken 70 s.
 // Keep a finite outer bound without changing any command or application deadlines.
-setDefaultTimeout(process.platform === "darwin" ? 120_000 : 30_000)
+const darwinTimeout = process.platform === "darwin" ? 120_000 : undefined
+setDefaultTimeout(darwinTimeout ?? 30_000)
+const postRaceTimeout = darwinTimeout ?? 15_000
 
 const root = path.resolve(import.meta.dir, "..")
 const SYSTEM_PATH = systemPath()
@@ -1431,7 +1433,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not post a denial or a replaced payload that arrives during the preparatory reads", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-inflight-read-"))
@@ -1476,7 +1478,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not post a replacement approval that arrives during the head lookup", async () => {
     const { directory, payload, approval, bin, state } = freshReview("review-head-swap-")
@@ -1500,7 +1502,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not post a replacement approval that arrives during the reviews lookup", async () => {
     const { directory, payload, approval, bin, state } = freshReview("review-reviews-swap-")
@@ -1529,7 +1531,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not post a same-PR replacement or a new approval generation during lookup", async () => {
     const { directory, payload, approval, bin, state } = freshReview("review-same-pr-swap-")
@@ -1568,7 +1570,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not post a queued replacement approval for another pull request", async () => {
     const { directory, payload, approval, bin, state } = freshReview("review-queued-swap-")
@@ -1596,7 +1598,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not post again when a confirmed review loses its marker", () => {
     const { directory, payload, approval, bin, state } = freshReview("review-confirmed-")
@@ -1717,7 +1719,7 @@ describe.skipIf(posixOnly)("review publication", () => {
       stopProcess(child)
       fs.rmSync(directory, { recursive: true, force: true })
     }
-  }, 15000)
+  }, postRaceTimeout)
 
   it("retries a post GitHub rejected and still posts one review when callers are sequential", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "review-rejected-"))
@@ -2562,11 +2564,11 @@ describe.skipIf(posixOnly)("review publication", () => {
 
   it("does not publish when the head moves during the reviews lookup", async () => {
     await expectNoPublishWhenRevisionMoves("head")
-  }, 15000)
+  }, postRaceTimeout)
 
   it("does not publish when the base moves during the reviews lookup", async () => {
     await expectNoPublishWhenRevisionMoves("base")
-  }, 15000)
+  }, postRaceTimeout)
 })
 
 async function expectNoPublishWhenRevisionMoves(kind: "head" | "base"): Promise<void> {
