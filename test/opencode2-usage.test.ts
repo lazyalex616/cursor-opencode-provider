@@ -272,20 +272,29 @@ describe("cursor.usage RPC", () => {
       const cacheRoot = await root()
       const h = harness()
       const service = (await registerCursorUsage(h.ctx, { cacheRoot }))!
-      expect(await setEnabled(h, false, true)).toEqual(OFF)
-      expect(h.emitted).toEqual([OFF])
+      try {
+        expect(await setEnabled(h, false, true)).toEqual(OFF)
+        expect(h.emitted).toEqual([OFF])
 
-      const shown = await setEnabled(h, true)
-      expect(shown.disabled).toBeUndefined()
-      expect(shown.snapshot?.plan).toEqual({ name: "Pro" })
-      h.emitted.length = 0
+        const shown = await setEnabled(h, true)
+        expect(shown.disabled).toBeUndefined()
+        expect(shown.snapshot?.plan).toEqual({ name: "Pro" })
+      } finally {
+        await service.dispose()
+      }
 
-      // A restarted TUI whose settings file stayed read-only retries with ifUnset and leaves the saved show intact.
-      const kept = await setEnabled(h, false, true)
-      expect(kept.disabled).toBeUndefined()
-      expect(kept.snapshot?.plan).toEqual({ name: "Pro" })
-      expect(h.emitted).toEqual([])
-      await service.dispose()
+      // Restart against the same files. A late watch event for the explicit show
+      // belongs to the first client, not to this client's ifUnset retry.
+      const restarted = harness()
+      const next = (await registerCursorUsage(restarted.ctx, { cacheRoot }))!
+      try {
+        const kept = await setEnabled(restarted, false, true)
+        expect(kept.disabled).toBeUndefined()
+        expect(kept.snapshot?.plan).toEqual({ name: "Pro" })
+        expect(restarted.emitted).toEqual([])
+      } finally {
+        await next.dispose()
+      }
     })
   })
 
