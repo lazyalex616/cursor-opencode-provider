@@ -227,7 +227,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
   const setup = oncePerContext(async (ctx: PluginContext, rollback: Rollback): Promise<Cleanup> => {
     const cacheDir = opencodeGlobalCacheDir()
     const workspaceRoot = ctx.location?.directory || process.cwd()
-    const mediaOptions = parseNativeMedia(ctx.options?.nativeMedia)
+    const mediaOptions = parseNativeMedia(ctx.options?.nativeMedia, pdfReaderInstalled())
     const mediaCommands = ctx.options?.mediaCommands !== false
     // An explicit list (including []) replaces the discovery defaults. A
     // server denial always wins, including over a wildcard or manual opt-in.
@@ -236,7 +236,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       model.supportsVideoInput === undefined || (model.supportsVideoInput && !automaticVideo)
         ? [] : [[model.id, model.supportsVideoInput] as const]))
     const nativeMedia = mediaOptions && {
-      ...mediaOptions, pdfPages: mediaOptions.pdfPages && pdfReaderInstalled(), videoInputClaims: videoClaims([]),
+      ...mediaOptions, videoInputClaims: videoClaims([]),
     }
     let wireModels: ReadonlyMap<string, string> = new Map()
     const attachmentTarget = (id: string) => {

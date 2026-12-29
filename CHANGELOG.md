@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- The bundled PDF reader enables attachments on 23 more tested models, including Claude Sonnet 5.6, Grok 4.7 and Composer 2.5. An explicit `pdfModels` list still takes precedence.
+
 ### Fixed
 
+- Desktop uses each model's default variant for its context and speed. Fast selection and pricing now recognize both `speed` and `fast` parameters.
 - Switching Grok Build accounts no longer empties the model list. The previous list stays until the new account's models load, and a failed load is retried within seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
 - Switching projects in Desktop or the terminal now shows the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view.

@@ -1,5 +1,6 @@
 import { CURSOR_DROPPED_VARIANT_OPTION, MODEL_CACHE_FILE, MODEL_CACHE_SCHEMA_VERSION, MODEL_CACHE_TTL_MS } from "./shared.js"
 import { attachmentCaps, type AttachmentCaps } from "./attachment-limits.js"
+import { isFastParameter, servingTier } from "./model-metadata.js"
 import { unaryAvailableModels } from "./transport/connect.js"
 import { CursorProtocolError, CursorProviderError } from "./errors.js"
 import { trace } from "./debug.js"
@@ -367,7 +368,7 @@ export function paramsImplyMaxMode(params: ModelParameterValue[]): boolean {
   )
 }
 
-function sameParameterTuple(a: ModelParameterValue[], b: ModelParameterValue[]): boolean {
+export function sameParameterTuple(a: ModelParameterValue[], b: ModelParameterValue[]): boolean {
   const byId = new Map(b.map((parameter) => [parameter.id, parameter.value]))
   return (
     a.length === b.length &&
@@ -449,8 +450,25 @@ export function findDefaultVariant(
   return candidates.find(isDeclared) ??
     (declared === undefined
       ? undefined
-      : candidates.find((v) => isTwinOf(v, declared, ["fast"])) ??
-        candidates.find((v) => isTwinOf(v, declared, ["fast", "context"])))
+      : candidates.find((v) => isTwinOf(v, declared, ["fast", "speed"])) ??
+        candidates.find((v) => isTwinOf(v, declared, ["fast", "speed", "context"])))
+}
+
+/** A stored tier can outlive the server's spelling of it. Only an unambiguous
+ * advertised equivalent can replace it; an unknown value is not Standard. */
+function renamedSpeedPick(model: ModelInfo, picked: ModelParameterValue[]): ModelVariant | undefined {
+  const speedKey = (p: ModelParameterValue) => p.id === "fast" || p.id === "speed"
+  const speeds = picked.filter(speedKey)
+  if (speeds.length !== 1) return
+  const tier = servingTier(speeds[0]!)
+  if (!tier) return
+  const rest = picked.filter(p => !speedKey(p))
+  const matches = model.variants.filter(({ parameterValues }) => {
+    const other = parameterValues.filter(speedKey)
+    return other.length === 1 && servingTier(other[0]!) === tier &&
+      sameParameterTuple(rest, parameterValues.filter(p => !speedKey(p)))
+  })
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 /**
@@ -469,7 +487,8 @@ function widenedPick(model: ModelInfo, picked: ModelParameterValue[]): ModelVari
   const candidates = model.variants.filter((v) =>
     v.parameterValues.length > picked.length &&
     picked.every((p) => v.parameterValues.some((q) => q.id === p.id && q.value === p.value)) &&
-    v.parameterValues.every((p) => ids.has(p.id) || p.id === "context" || (p.id === "fast" && p.value === "false")) &&
+    v.parameterValues.every((p) => ids.has(p.id) || p.id === "context" ||
+      (!ids.has("fast") && !ids.has("speed") && servingTier(p) === "standard")) &&
     // Outside max mode only a non-max tier is filled. A max-only model runs
     // every tier in max mode, so any tier fits and only a sole one is filled.
     (ids.has("context") || wantMax || !variantIsMaxMode(v)))
@@ -666,8 +685,7 @@ export function resolveVariantParameters(
 
   const effortOf = (v: ModelVariant): string | undefined =>
     v.parameterValues.find((p) => isEffortParameter(p.id))?.value
-  const isFast = (v: ModelVariant): boolean =>
-    v.parameterValues.find((p) => p.id === "fast")?.value === "true"
+  const isFast = (v: ModelVariant): boolean => v.parameterValues.some(isFastParameter)
   const wantMax = (opts.maxMode ?? false) || model.supportsNonMaxMode === false
 
   // 1. Variant explicitly picked by opencode (verbatim — preserves context, fast, …).
@@ -676,6 +694,8 @@ export function resolveVariantParameters(
     if (exact) {
       return copyParameters(exact.parameterValues)
     }
+    const renamed = renamedSpeedPick(model, picked)
+    if (renamed) return copyParameters(renamed.parameterValues)
     const widened = widenedPick(model, picked)
     if (widened) {
       trace(`variant: pick for ${model.id} lacks parameters Cursor added; ${JSON.stringify(picked)} → ${JSON.stringify(widened.parameterValues)}`)
