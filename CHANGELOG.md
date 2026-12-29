@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-29
+
 ### Added
 
 - The bundled PDF reader enables attachments on 23 more tested models, including Claude Sonnet 5.6, Grok 4.7 and Composer 2.5. An explicit `pdfModels` list still takes precedence. [#48](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/48)
