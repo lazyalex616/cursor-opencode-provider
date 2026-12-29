@@ -1192,12 +1192,26 @@ export async function bidiRunStream(
       return
     }
     stream = next
-    attachStreamListeners(next)
-    if (inboundReaderStarted) {
-      next.on("data", onInboundChunk)
-      armReadIdleWatchdog()
+    try {
+      attachStreamListeners(next)
+      if (inboundReaderStarted) {
+        next.on("data", onInboundChunk)
+        armReadIdleWatchdog()
+      }
+      for (const frame of frames) backpressured = !next.write(frame)
+    } catch (cause) {
+      // This asynchronous resend has no awaiting writer. Settle the old
+      // drain and the reader with the same failure, even after a partial send.
+      streamFailure = toTransportError(cause, "Cursor Run replacement stream write failed")
+      streamFailure.replaySafe = false
+      writable = false
+      finishInbound(streamFailure)
+      stopInboundReader()
+      settleTerminal({ kind: "remote-error", error: streamFailure })
+      notifyResend(false)
+      closeLocally()
+      return
     }
-    for (const frame of frames) backpressured = !next.write(frame)
     notifyResend(true)
   }
   const settleObservedTerminal = () => {

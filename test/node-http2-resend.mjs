@@ -234,6 +234,49 @@ await scenario("dead-connection-resent-after-slow-reconnect", async (fake) => {
   run.end()
 })
 
+await scenario("replacement-write-throws", async (fake) => {
+  fake.dropNextRequest(100)
+  const run = await bidiRunStream("token", { baseURL: ORIGIN })
+  const connect = http2.connect
+  let replacement
+  let writes = 0
+  // Use actual HTTP/2 streams and fail only the replacement's write. The
+  // original upload is still waiting for drain when its connection dies.
+  http2.connect = (...args) => {
+    const session = connect(...args)
+    const request = session.request.bind(session)
+    session.request = (...input) => {
+      replacement = request(...input)
+      replacement.write = () => {
+        writes++
+        throw Object.assign(new Error("replacement closed during write"), { code: "ERR_HTTP2_INVALID_STREAM" })
+      }
+      return replacement
+    }
+    return session
+  }
+  let timeout
+  try {
+    assert.equal(run.write(new Uint8Array(8_000_000).fill(4)), false)
+    const errors = await Promise.race([
+      Promise.all([failureOf(nextFrame(run)), failureOf(run.waitForDrain())]),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("resend left a waiter pending")), 5_000) }),
+    ])
+    assert.equal(writes, 1)
+    for (const error of errors) {
+      assert.equal(error?.code, "ERR_HTTP2_INVALID_STREAM")
+      assert.equal(error.replaySafe, false)
+    }
+    assert.ok(run.isClosed())
+    assert.ok(replacement.closed || replacement.destroyed)
+    assert.equal(fake.connections, 2)
+  } finally {
+    clearTimeout(timeout)
+    http2.connect = connect
+    run.destroy()
+  }
+})
+
 await scenario("ping-failure-keeps-answered-run", async (fake) => {
   const { sibling, frames, next } = await runThenFailedPing(fake, "answer-then-hold")
   fake.release()
