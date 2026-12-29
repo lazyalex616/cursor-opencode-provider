@@ -1448,7 +1448,7 @@ async function resolveCompactionTarget(
   const picked = extractCursorVariantParameters(providerOptions)
   const cursorModelId = resolveCursorWireModelId(providerOptions, modelId)
   const hintMaxMode = !!(providerOptions?.maxMode ?? false)
-  const modelInfo = (await loadAvailableModels(opencodeGlobalCacheDir()))?.find((m) => m.id === cursorModelId)
+  const modelInfo = (await loadAvailableModels(opencodeGlobalCacheDir(), options))?.find((m) => m.id === cursorModelId)
   const parameterValues = resolveVariantParameters(modelInfo, {
     reasoningEffort: typeof providerOptions?.reasoningEffort === "string" ? providerOptions.reasoningEffort : undefined,
     maxMode: hintMaxMode,
@@ -3799,7 +3799,7 @@ async function startSession(
       })
     }
   }
-  const availableModels = await loadAvailableModels(cacheDir)
+  const availableModels = await loadAvailableModels(cacheDir, options)
 
   const agentBaseUrl = await resolveRunAgentBaseUrl(token, options)
 
@@ -6757,7 +6757,11 @@ function appendedInjectionsInRebuild(failed: CursorSession, prompt: LanguageMode
   return true
 }
 
-async function loadAvailableModels(cacheDir: string): Promise<ModelInfo[] | undefined> {
+async function loadAvailableModels(cacheDir: string, options: CreateCursorOptions): Promise<readonly ModelInfo[] | undefined> {
+  // Another Location may replace the shared file before this Location's
+  // picker accepts a refresh. Validate against the same published generation.
+  const published = options.getPublishedModels?.()
+  if (published?.length) return published
   const filePath = cacheFilePath(cacheDir)
   let generation = "missing"
   try {

@@ -1695,6 +1695,34 @@ describe("model cache integrity", () => {
     expect((await readCache(directory))?.models[0]?.id).toBe("second")
   })
 
+  it("keeps a shared recheck alive for the other Location when one login changes", async () => {
+    const directory = await tempDir()
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let calls = 0
+    using server = Bun.serve({
+      port: 0,
+      async fetch() {
+        calls++
+        entered.resolve()
+        await gate.promise
+        return Response.json({ models: [{ name: "kept" }] })
+      },
+    })
+    const options = { baseURL: server.url.origin, forceRefresh: true }
+    const client = new AbortController()
+    const first = discoverModelCache("first", directory, { ...options, signal: client.signal })
+    const other = discoverModelCache("first", directory, options)
+    try {
+      await entered.promise
+      client.abort()
+      await expect(first).rejects.toMatchObject({ name: "AbortError" })
+    } finally { gate.resolve() }
+    expect((await other).models[0]?.id).toBe("kept")
+    expect(calls).toBe(1)
+    expect((await readCache(directory))?.models[0]?.id).toBe("kept")
+  })
+
   it("runs an account refresh after an older in-flight cache write", async () => {
     const directory = await tempDir()
     let release!: () => void

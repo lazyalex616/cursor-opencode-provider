@@ -33,8 +33,9 @@ Discovered Grok Build models are published **in memory** through `ctx.provider.t
 
 At startup and on `/reload`, OpenCode shows the cached entries immediately and
 checks `AvailableModels` in the background. A change of login triggers a new
-check. If the previous login's check times out, the new login gets a fresh
-attempt even if the session stays idle. After a successful check, the next host activity at least ten minutes
+check. A switch releases this project's pending lookup and gives the new login
+a full timeout even if the project stays idle. A shared lookup continues while
+another project still needs it. After a successful check, the next host activity at least ten minutes
 later checks again. A turn also triggers the check if the event stream is
 unavailable. Idle sessions need no polling. Concurrent Locations using the same
 login and endpoint share an in-flight request for the same cache directory.
@@ -55,6 +56,10 @@ Endpoint warmup runs separately from catalog readiness.
 Switching accounts keeps the last list visible until the new list arrives.
 Each Run uses the current login. During a refresh the picker may still show
 a model the new account cannot use. Signing out of every account hides the list.
+
+Requests and compaction resolve defaults and explicit variants from the list
+published in this project. Replacing or removing the shared disk cache cannot
+invalidate its choices. The standalone SDK still uses its own cache directory.
 
 Missing credentials leave `/connect` available. Authentication, network, empty
 catalog, publication and readiness-timeout failures are reported in startup

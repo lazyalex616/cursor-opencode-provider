@@ -6,6 +6,7 @@ import { CursorProtocolError, CursorProviderError } from "./errors.js"
 import { trace } from "./debug.js"
 import { replaceFile } from "./fs-replace.js"
 import { processShared } from "./process-shared.js"
+import { untilAborted } from "./deadline.js"
 import { createHash } from "node:crypto"
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -541,7 +542,7 @@ export async function writeCache(cacheDir: string, cache: ModelCache): Promise<v
 }
 
 /** Publish exactly the normalized snapshot that subsequent Runs read. */
-async function persistCache(cacheDir: string, cache: ModelCache): Promise<ModelCache> {
+async function persistCache(cacheDir: string, cache: ModelCache, signal?: AbortSignal): Promise<ModelCache> {
   const normalized = normalizeModelCache(cache)
   if (!normalized) throw new Error("Refusing to write an invalid Cursor model cache")
   const filePath = cacheFilePath(cacheDir)
@@ -553,6 +554,7 @@ async function persistCache(cacheDir: string, cache: ModelCache): Promise<ModelC
   await mkdir(directory, { recursive: true })
   try {
     await writeFile(tempPath, JSON.stringify(normalized, null, 2), "utf-8")
+    signal?.throwIfAborted()
     await replaceFile(tempPath, filePath)
     return normalized
   } finally {
@@ -752,7 +754,7 @@ export function resolveVariantParameters(
 
 export async function fetchModels(
   token: string,
-  options: { baseURL?: string; headers?: Record<string, string>; timeoutMs?: number } = {},
+  options: { baseURL?: string; headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<ModelInfo[]> {
   const raw = await unaryAvailableModels(token, options)
   const models = mapAvailableModelsResponse(raw)
@@ -769,25 +771,41 @@ export async function fetchModels(
 
 // Every active Location sees the same host activity. Share overlapping reads
 // for the same credential, but serialize writes from different credentials.
-type ModelRefresh = { scope?: string; result: Promise<ModelCache> }
-const refreshesByDirectory = processShared("model-refresh.v1", () => new Map<string, ModelRefresh>())
+type ModelRefresh = { scope?: string; result: Promise<ModelCache>; controller: AbortController; readers: number }
+const refreshesByDirectory = processShared("model-refresh.v2", () => new Map<string, ModelRefresh>())
+
+/** A switching Location leaves a shared request. Cancel its underlying work
+ * only once all the Locations using it have left. */
+async function joinRefresh(refresh: ModelRefresh, signal?: AbortSignal): Promise<ModelCache> {
+  refresh.readers++
+  try { return await untilAborted(refresh.result, signal) }
+  finally {
+    refresh.readers--
+    if (!refresh.readers && signal?.aborted) refresh.controller.abort()
+  }
+}
 
 async function refreshModelCacheSnapshot(
   cacheDir: string,
-  fetcher: () => Promise<ModelInfo[]>,
-  options: { forceAfterInflight?: boolean; scope?: string } = {},
+  fetcher: (signal: AbortSignal) => Promise<ModelInfo[]>,
+  options: { forceAfterInflight?: boolean; scope?: string; signal?: AbortSignal } = {},
 ): Promise<ModelCache> {
+  options.signal?.throwIfAborted()
   const key = path.resolve(cacheDir)
   const existing = refreshesByDirectory.get(key)
   if (existing) {
-    if (!options.forceAfterInflight || (options.scope && options.scope === existing.scope)) return existing.result
+    if (!existing.controller.signal.aborted && (!options.forceAfterInflight || (options.scope && options.scope === existing.scope))) {
+      return joinRefresh(existing, options.signal)
+    }
     // An authoritative fetch must not join a refresh authenticated as another
     // account. Wait for that write before fetching this account's catalog.
-    await existing.result.catch(() => {})
+    await untilAborted(existing.result.catch(() => {}), options.signal)
     return refreshModelCacheSnapshot(cacheDir, fetcher, options)
   }
+  const controller = new AbortController()
   const refresh = (async () => {
-    const models = await fetcher()
+    const models = await untilAborted(fetcher(controller.signal), controller.signal)
+    controller.signal.throwIfAborted()
     if (models.length === 0) {
       throw new CursorProtocolError("Cursor returned an empty model catalog", {
         code: "CURSOR_EMPTY_MODEL_CATALOG",
@@ -798,14 +816,13 @@ async function refreshModelCacheSnapshot(
       fetchedAt: Date.now(),
       schemaVersion: MODEL_CACHE_SCHEMA_VERSION,
     }
-    return persistCache(cacheDir, snapshot)
+    return persistCache(cacheDir, snapshot, controller.signal)
   })()
-  refreshesByDirectory.set(key, { result: refresh, scope: options.scope })
-  try {
-    return await refresh
-  } finally {
-    if (refreshesByDirectory.get(key)?.result === refresh) refreshesByDirectory.delete(key)
-  }
+  const entry = { result: refresh, scope: options.scope, controller, readers: 0 }
+  refreshesByDirectory.set(key, entry)
+  const remove = () => { if (refreshesByDirectory.get(key) === entry) refreshesByDirectory.delete(key) }
+  void refresh.then(remove, remove)
+  return joinRefresh(entry, options.signal)
 }
 
 export async function refreshModelCache(
@@ -820,6 +837,7 @@ export type DiscoverModelsOptions = {
   baseURL?: string
   headers?: Record<string, string>
   timeoutMs?: number
+  signal?: AbortSignal
   /** Require a response for this credential; never fall back to the shared cache. */
   forceRefresh?: boolean
 }
@@ -841,7 +859,8 @@ export async function discoverModelCache(
   cacheDir: string,
   options: DiscoverModelsOptions = {},
 ): Promise<ModelCache> {
-  const { forceRefresh = false, ...fetchOptions } = options
+  const { forceRefresh = false, signal, ...fetchOptions } = options
+  signal?.throwIfAborted()
   // No raw credentials in shared keys or on disk. Custom headers can override
   // authorization, so those calls always perform their own authoritative read.
   const scope = !fetchOptions.headers
@@ -850,8 +869,8 @@ export async function discoverModelCache(
   const refresh = () =>
     refreshModelCacheSnapshot(
       cacheDir,
-      () => fetchModels(token, fetchOptions),
-      { forceAfterInflight: true, scope },
+      sharedSignal => fetchModels(token, { ...fetchOptions, signal: sharedSignal }),
+      { forceAfterInflight: true, scope, signal },
     )
 
   if (forceRefresh) return refresh()
@@ -873,6 +892,7 @@ export async function discoverModelCache(
   try {
     return await refresh()
   } catch {
+    signal?.throwIfAborted()
     return cached
   }
 }

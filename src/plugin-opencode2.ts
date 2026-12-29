@@ -74,7 +74,7 @@ import { awaitHostHistoryRewrite, noteHostHistoryRewrite, settleHostHistoryRewri
 import { getSessionDirectory, markSessionDirectory } from "./session-directory.js"
 import { rememberHostSkillFiles } from "./context/skills.js"
 import { errorMessage, trace } from "./debug.js"
-import { withAbortDeadline } from "./deadline.js"
+import { untilAborted, withAbortDeadline } from "./deadline.js"
 import { CursorAuthError, CursorTransportError } from "./errors.js"
 import { processShared } from "./process-shared.js"
 import { loadSessionForPermissions, sessionRulesDenyEdits } from "./protocol/session-edits.js"
@@ -498,6 +498,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       workspaceRoot,
       cacheDir,
       ...hostOptions,
+      getPublishedModels: () => !disposed && inventoryPublished ? models : undefined,
       nativeMedia: isGrokBuildProvider(providerID) ? nativeMedia : undefined,
       readChildTask: isGrokBuildProvider(providerID) ? childTaskReader(ctx.session) : undefined,
       // Resolve the current login for every Run, including during compaction.
@@ -901,6 +902,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     let refreshRetryAt = 0
     let refreshRetryDelayMs = 0
     let ensureInflight: Promise<void> | undefined
+    let pendingLogin: AbortController | undefined
     const resetRefreshBackoff = () => {
       refreshRetryAt = 0
       refreshRetryDelayMs = 0
@@ -915,70 +917,46 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       refreshRetryDelayMs = Math.min(Math.max(refreshRetryDelayMs * 2, min), max)
       refreshRetryAt = Date.now() + refreshRetryDelayMs
     }
-    const ensureModels = (timeoutMs = MODEL_READINESS_TIMEOUT_MS): Promise<void> => {
+    const ensureModels = (startup?: AbortSignal): Promise<void> => {
       if (disposed) return Promise.resolve()
       if (loadedCatalog && isCacheFresh(loadedCatalog)) return Promise.resolve()
       if (Date.now() < refreshRetryAt) return Promise.resolve()
-      // If credentials change during an existing discovery, wait for that
-      // attempt and immediately run again. The generation check prevents the
-      // older attempt from suppressing the account-scoped refresh.
       if (ensureInflight) return ensureInflight
-
-      let attemptGeneration = credentialGeneration
-      ensureInflight = withAbortDeadline(timeoutMs, modelReadinessTimeout, async (signal) => {
-        while (!disposed && !signal.aborted) {
-          const generation = attemptGeneration = credentialGeneration
-          const current = () => !disposed && !signal.aborted && credentialGeneration === generation
-          let token: string
-          let loaded: ModelCache
-          try {
-            // Preserve auth failures; only a missing connection is normal startup.
-            token = await requireCursorAccessToken(ctx.integration)
-            if (!current()) continue
-            loaded = await discoverModelCache(token, cacheDir, {
-              baseURL: cursorApiBaseURL(),
-              forceRefresh: true,
-            })
-          } catch (error) {
-            if (!current()) continue
-            if (error instanceof CursorAuthError && error.code === "no_credential") {
-              trace("opencode2 models: no Cursor credential; connect Cursor first")
-              noteRefreshFailure()
-              return
-            }
-            throw error
-          }
-          if (!current()) continue
-          try {
-            if (!await publishModels(loaded.models, current)) continue
-          } catch (error) {
-            if (!current()) continue
-            throw error
-          }
-          // A newer credential event arrived while this request was in flight.
-          // Keep the state dirty so the loop uses the latest token.
-          if (!current()) continue
-          loadedCatalog = loaded
-          loginChanged = false
-          resetRefreshBackoff()
-          void resolveAgentUrl(token, {
-            apiBaseURL: cursorApiBaseURL(),
-            telemetryEnabled: cursorGetServerConfigTelemetryEnabled(),
-          }).catch(() => {})
-          trace(`opencode2 models: ready count=${loaded.models.length}`)
+      // One deadline belongs to one login. A replacement never inherits the
+      // last few milliseconds (or a failure backoff) of an earlier attempt.
+      const generation = credentialGeneration
+      const login = pendingLogin = new AbortController()
+      ensureInflight = withAbortDeadline(MODEL_READINESS_TIMEOUT_MS, modelReadinessTimeout, async deadline => {
+        const signal = AbortSignal.any(startup ? [deadline, login.signal, startup] : [deadline, login.signal])
+        const current = () => !disposed && !signal.aborted && generation === credentialGeneration
+        const token = await untilAborted(requireCursorAccessToken(ctx.integration), signal)
+        if (!current()) return
+        const loaded = await discoverModelCache(token, cacheDir, {
+          baseURL: cursorApiBaseURL(), forceRefresh: true, signal,
+        })
+        if (!current()) return
+        const accepted = await untilAborted(publishModels(loaded.models, current), signal)
+        if (!accepted || !current()) return
+        loadedCatalog = loaded
+        loginChanged = false
+        resetRefreshBackoff()
+        void resolveAgentUrl(token, {
+          apiBaseURL: cursorApiBaseURL(),
+          telemetryEnabled: cursorGetServerConfigTelemetryEnabled(),
+        }).catch(() => {})
+        trace(`opencode2 models: ready count=${loaded.models.length}`)
+      }).catch((error: unknown) => {
+        if (disposed || generation !== credentialGeneration) return
+        noteRefreshFailure()
+        if (error instanceof CursorAuthError && error.code === "no_credential") {
+          trace("opencode2 models: no Cursor credential; connect Cursor first")
           return
         }
-      }).catch((error: unknown) => {
-        // The deadline rejects outside the loop; a superseded attempt must
-        // not back off discovery for the new credential.
-        if (!disposed && credentialGeneration === attemptGeneration) noteRefreshFailure()
         throw error
       }).finally(() => {
+        pendingLogin = undefined
         ensureInflight = undefined
-        // A login event joins the in-flight attempt. If its deadline wins,
-        // the loop never observes the new credential and a seeded picker has
-        // no retry timer. Give that login its own full deadline exactly once.
-        if (!disposed && credentialGeneration !== attemptGeneration) refreshModels()
+        if (!disposed && generation !== credentialGeneration) return ensureModels()
       })
       return ensureInflight
     }
@@ -1029,6 +1007,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       loginChanged = true
       resetRefreshBackoff()
       credentialGeneration++
+      pendingLogin?.abort()
       usage?.credentialChanged()
     }
     const onHostEvent = (event: unknown) => {
@@ -1056,12 +1035,15 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     // OpenCode waits for plugin activation before selecting the first model.
     // Cached inventory is already usable; only a cold start needs this barrier.
     if (inventoryPublished) refreshModels()
-    else await ensureModels(Math.max(1, MODEL_READINESS_TIMEOUT_MS - (Date.now() - readinessStartedAt))).catch((error: unknown) => {
-      trace(`opencode2 models: startup readiness failed: ${String(error)}`)
-      // Do not fail setup: the host disables failed plugin revisions, which
-      // would remove /connect and prevent credential/network recovery.
-      console.warn(`Grok Build model discovery/publication failed: ${String(error)}`)
-    })
+    else {
+      // A new login can continue loading after the host's original startup budget.
+      const remaining = Math.max(1, MODEL_READINESS_TIMEOUT_MS - (Date.now() - readinessStartedAt))
+      await withAbortDeadline(remaining, modelReadinessTimeout, ensureModels).catch((error: unknown) => {
+        trace(`opencode2 models: startup readiness failed: ${String(error)}`)
+        // Leave /connect available after a cold discovery failure.
+        console.warn(`Grok Build model discovery/publication failed: ${String(error)}`)
+      })
+    }
 
     return async () => {
       disposed = true

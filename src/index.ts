@@ -23,6 +23,8 @@ export type CreateCursorOptions = {
    * is set once after Cursor rejected the previous token.
    */
   getAccessToken?: AccessTokenProvider
+  /** The catalog the host actually published for this Location. Standalone SDK clients use the disk cache. */
+  getPublishedModels?: () => readonly import("./models.js").ModelInfo[] | undefined
   /** Access token sent as-is (no renewal). Used when `getAccessToken` is absent. */
   accessToken?: string
   /** Raw `crsr_` or `grok_` API key, exchanged and renewed. Used only when neither of the above is given. */

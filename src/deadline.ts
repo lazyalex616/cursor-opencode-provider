@@ -1,3 +1,16 @@
+/** Stop waiting even when the underlying host operation ignores cancellation. */
+export async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener("abort", abort, { once: true })
+  })
+  try { return await Promise.race([cancelled, work]) }
+  finally { signal.removeEventListener("abort", abort) }
+}
+
 /**
  * Bound a complete async operation, not only fetch(). Response body readers can
  * ignore abort signals, so Promise.race remains the authoritative deadline.

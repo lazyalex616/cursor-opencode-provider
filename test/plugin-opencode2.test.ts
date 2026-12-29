@@ -2158,6 +2158,34 @@ describe("opencode2 setup", () => {
       } finally { publication.release(); await setup }
     })
 
+    test("a login switch interrupts stale discovery and frees the directory for the next login", async () => {
+      const first = deferred()
+      const bus = fakeEventBus()
+      const { ctx, inventory } = connectedContext()
+      ctx.event.subscribe = bus.subscribe
+      let requested = 0
+      let old: AbortSignal | null | undefined
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!String(input).endsWith("/AvailableModels")) return Response.json({})
+        if (++requested === 1) {
+          old = init?.signal
+          await first.promise // An uncooperative fetch must not keep the directory locked.
+          return modelResponse("stale-account")
+        }
+        return modelResponse("new-account")
+      }) as typeof fetch
+      const setup = setupPlugin(ctx)
+      try {
+        await until(() => requested === 1)
+        ctx.integration.connection.resolve = async () => ({ type: "key", key: "new.account.jwt" })
+        await bus.publish({ type: "credential.switched", data: { integrationID: "cursor" } })
+        await until(() => old?.aborted === true && inventory.models.has("grokbuild/new-account"))
+        expect(requested).toBe(2)
+        expect(inventory.models.has("grokbuild/stale-account")).toBe(false)
+      } finally { first.release(); await setup }
+      expect((await readCache(cacheDir))?.models[0]?.id).toBe("new-account")
+    })
+
     test("a login change survives the previous account timing out even without further activity", async () => {
       await writeCache(cacheDir, { models: [baseModel], fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
       const blocked = deferred()
