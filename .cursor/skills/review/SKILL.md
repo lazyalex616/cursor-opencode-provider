@@ -354,7 +354,7 @@ Classify every open thread in `prior`, using its original comment URL as
 unverified claim open. Use `fixed` for a verified repair. Use `refuted` when the
 original finding is disproved by the contract and code, explaining the error
 in the review's earlier-findings summary. A disagreement alone is not proof.
-Apply the same standard to Greptile and Cursor findings.
+Apply the same standard to Greptile and Grok Build findings.
 
 For each fixed or refuted inline finding, add a `resolve` action with the prior
 finding id, thread id and discussion `snapshot` from that inventory, plus the
@@ -394,7 +394,7 @@ across accepted labels, effort values, context/speed partitions and input order.
 Expected tuples come from discovery metadata, not a second catalog made by the
 same mapper. Do not replace
 it with a pass from the harness checkout. It uses synthetic metadata and does
-not load a host or call Cursor. It does not replace tracing the receiving
+not load a host or call Grok Build. It does not replace tracing the receiving
 host's selection behavior or discovering new counterexamples.
 
 `RETENTION_CONTRACTS` runs the harness-owned
@@ -420,7 +420,7 @@ frames must still settle that result. Read each scenario's head result. The
 subject's isolated write-failure tests do not cover those orders.
 
 `COMPACTION_RETRY_CONTRACTS` opens the archived subject's built provider in Node
-against a synthetic Cursor peer. It checks the classic transcript and 2.x hook
+against a synthetic Grok Build peer. It checks the classic transcript and 2.x hook
 projections, the reopened action and seed, the shared setup and stream retry
 budget, native Stop between Runs, usage on the next visible finish, and
 preservation of the prior checkpoint when a reply fails. Read each scenario's
@@ -525,7 +525,7 @@ Record the `MODEL_STATS` lines from `live-test`, `live-compaction`,
 Say when `usage` is `missing` or `partial`. Do not print token values from
 prompts, and do not print credentials.
 
-`CURSOR_API_KEY` is a Cursor user API key. See the [API key setup guide](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key). It is the only secret the live test reads.
+`CURSOR_API_KEY` is a Grok Build user API key. See the [API key setup guide](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key). It is the only secret the live test reads.
 
 ## Publish
 

@@ -59,7 +59,7 @@ These are general OpenCode failure lessons, not a replacement for
   turn, preserving native operations when permitted (`remapEditToolsForCatalog`,
   `remapNativeSubagentForCatalog`, `test/apply-patch.test.ts`).
 - **Display completion is not execution authority.** Replaying a completed UI
-  record duplicates effects without returning its result to Cursor. Mirror only
+  record duplicates effects without returning its result to Grok Build. Mirror only
   final todo/plan state; Task executes through #28, using its correlated display
   title (`test/tool-call-bridge.test.ts`). Match attachment paths as well as the
   Task id before answering prerequisite reads, ahead of runtime-file interception:
@@ -77,7 +77,7 @@ These are general OpenCode failure lessons, not a replacement for
   selected that id through the host. Keep the sentinel unavailable while
   retaining the original selectable label (`host's default sentinel` in
   `test/model-selection-review.test.ts`); distinguish synthetic metadata from
-  an observed Cursor catalog entry.
+  an observed Grok Build catalog entry.
   A review that passes a tuple directly to the provider resolver still has not
   tested the host's id selector. Harness-only tests are absent from an older
   subject archive, so run trusted contract checks against that subject before
@@ -127,10 +127,10 @@ These are general OpenCode failure lessons, not a replacement for
   injection changes conversation state and must retain its replay barrier, even
   where history can represent it (#159)
   (`test/replay-safety.test.ts`, `test/run-interruption.test.ts`).
-  The reverse also holds: Cursor's in-turn summary frames (#9-#11) were unknown
-  members, so every drop while Cursor condensed an oversized seed was final. They
+  The reverse also holds: Grok Build's in-turn summary frames (#9-#11) were unknown
+  members, so every drop while Grok Build condensed an oversized seed was final. They
   reach the conversation only through a later checkpoint (#226).
-  Cursor also adds fields to known members without notice: a message id on every
+  Grok Build also adds fields to known members without notice: a message id on every
   text delta made each one unknown, so a cut Run that wrote text was never
   retried (upstream #330). Accept such a field only on the member that carries
   it, with its wire type, once.
@@ -155,7 +155,7 @@ These are general OpenCode failure lessons, not a replacement for
   Labels come from the model and the answer from the user, both unbounded:
   trying every label at every position froze the host on a pasted log. Match
   whole segments in one Aho-Corasick pass (`longestLabelAt`).
-- **HTTP 200 and EOF are not completion.** Require Cursor's terminal event and
+- **HTTP 200 and EOF are not completion.** Require Grok Build's terminal event and
   retain trailer/GOAWAY evidence (`test/run-interruption.test.ts`).
 - **Keep one iterator and dispatch serially.** Concurrent reads crossed handoff
   boundaries; a timed-out read still owned its promise. Drains must read past
@@ -163,7 +163,7 @@ These are general OpenCode failure lessons, not a replacement for
   (`test/parallel-pump.test.ts`).
 - **A held Run is still a live stream.** Nothing read it while host tools ran,
   so a KV write waited for the tool and an abort arrived after the late result.
-  Stopping at the first other frame was not enough: Cursor sends
+  Stopping at the first other frame was not enough: Grok Build sends
   `tool_requests_listed` or a checkpoint right after a step, ahead of its KV
   writes. Handle KV and aborts at once and queue the rest in order
   (`readHeldRun`, `test/held-run-reader.test.ts`). A queued frame is not
@@ -182,7 +182,7 @@ These are general OpenCode failure lessons, not a replacement for
   pass the current step's signal and detach temporary listeners before the
   ordinary tool-step abort (`test/write-drain.test.ts`). A pump listener that
   reset the Run on every abort also pre-empted the OpenCode 1.x Stop, which
-  aborts before the AI SDK cancels the stream, so Cursor never got
+  aborts before the AI SDK cancels the stream, so Grok Build never got
   `cancel_action`; reset only a write blocked on drain, and test Stop in the
   host's own order (`test/interrupt-restart.test.ts`).
 - **Rejecting a drain does not release its resources.** Plain stream close left
@@ -209,9 +209,9 @@ These are general OpenCode failure lessons, not a replacement for
   (`pumpWithRecovery`, `test/parallel-pump.test.ts`).
 - **A replay the provider must refuse can still be the host's to retry.**
   Making every suppressed replay final ended a turn whose Run dropped after
-  only reasoning; its request reached Cursor only with the next message
+  only reasoning; its request reached Grok Build only with the next message
   ([#100](https://github.com/oakimov/cursor-opencode-provider/issues/100)).
-  Cursor CLI resends the action, resumes the turn's latest checkpoint, and stops
+  Grok Build CLI resends the action, resumes the turn's latest checkpoint, and stops
   after two resumes without a new one. Match its 30 s inbound-silence default;
   outbound client heartbeats cannot extend it. The transport's 120 s read-idle
   watchdog is a separate backstop (`test/run-liveness.test.ts`).
@@ -237,7 +237,7 @@ These are general OpenCode failure lessons, not a replacement for
   unknown frames still forbid that host retry (`test/run-interruption.test.ts`).
   Immediately after completed host results, history recovery needs every observed
   exec's result, no new output, and no opaque interaction or unknown frame.
-  Its first tests sent execs without the `tool_call_started` Cursor sends before
+  Its first tests sent execs without the `tool_call_started` Grok Build sends before
   each one, so the lifecycle barrier blocked every live rebuild
   ([#112](https://github.com/oakimov/cursor-opencode-provider/issues/112)).
   Correlate lifecycle frames with execs by call id: only a call no host exec
@@ -247,7 +247,7 @@ These are general OpenCode failure lessons, not a replacement for
   ([#114](https://github.com/oakimov/cursor-opencode-provider/pull/114),
   `test/replay-safety.test.ts`, `test/run-error-host.test.ts`).
   The same barrier refused rebuilds in Runs that had delivered a steer or a
-  background-shell notice minutes earlier: Cursor echoes every delivered
+  background-shell notice minutes earlier: Grok Build echoes every delivered
   injection as `user_message_appended`, and that marked the whole Run opaque
   ([#159](https://github.com/oakimov/cursor-opencode-provider/issues/159)).
   The live cause was host notes, not the steers a fork's log label suggested;
@@ -256,7 +256,7 @@ These are general OpenCode failure lessons, not a replacement for
   it; also exempt a failed attempt whose only barriers were such echoes
   (`replayBarrierRebuildable`, `test/early-steer.test.ts`,
   `test/run-error-host.test.ts`).
-  That fix's tests had no Cursor-side wait, so the live AwaitShell case still
+  That fix's tests had no Grok Build-side wait, so the live AwaitShell case still
   failed (`missing-host-results`): the history check required a host result for
   every exec, including the terminal-record polls the provider answers itself.
   Reproduce a live refusal's full Run shape, not only the barrier it names; the
@@ -268,7 +268,7 @@ These are general OpenCode failure lessons, not a replacement for
   holds the outcome (`historyCoverage`). A fixture must advertise the tool
   whose answer it tests: without `read`, the provider refused the read as
   unavailable, and that refusal posed as a missing-target answer.
-  Exempting reads still refused Runs over Cursor's own traffic: a soft-denied
+  Exempting reads still refused Runs over Grok Build's own traffic: a soft-denied
   `force_background_shell_args` (sent to deliver a queued host note) counted as
   a host exec without a result, and an AwaitShell no poll named marked the Run
   opaque ([#182](https://github.com/oakimov/cursor-opencode-provider/issues/182),
@@ -280,10 +280,10 @@ These are general OpenCode failure lessons, not a replacement for
   the result must belong to the requested task (`cursorWaitArgs`;
   `test/replay-safety.test.ts`, `soft-denied-*` and `await-*` in
   `test/run-error-host.test.ts`).
-  Cursor's writes of large output to `agent-tools/` were the next such exec
+  Grok Build's writes of large output to `agent-tools/` were the next such exec
   ([#336](https://github.com/oakimov/cursor-opencode-provider/issues/336)). They
   carry the call id of the call whose output they store, so an exempted write
-  must not count as that call's owner: it would pass off a call Cursor ran itself
+  must not count as that call's owner: it would pass off a call Grok Build ran itself
   as held by history. Check the claim in both places that read it
   (`claimsCall`), and keep reads of the file refused.
   A failed replacement open moves a Run's injected notes into the deferred
@@ -303,12 +303,12 @@ These are general OpenCode failure lessons, not a replacement for
   replies have no host exec record. Display-only todo mirrors already completed
   on the server and send no reply, so waiting for another completion blocks every
   later checkpoint. A result with no call id can never be acknowledged either:
-  Cursor's uncorrelated input-image writes left every later checkpoint refused,
+  Grok Build's uncorrelated input-image writes left every later checkpoint refused,
   which also stopped those images counting as held, so each turn re-sent and
   re-saved them ([#138](https://github.com/oakimov/cursor-opencode-provider/issues/138),
   `test/input-image-write.test.ts`). Before adding a wait, name the completion
-  that ends it. Cursor does not wait for those copies either: holding its reply
-  for an approval prompt let Cursor finish and close the Run first, and the
+  that ends it. Grok Build does not wait for those copies either: holding its reply
+  for an approval prompt let Grok Build finish and close the Run first, and the
   late result rebuilt the turn, which copied the images again in a loop. A
   resumed Run must also inherit the images its checkpoint holds, or the next
   turn sends them again. Normal pumps and terminal drains must both consume validated
@@ -380,14 +380,14 @@ These are general OpenCode failure lessons, not a replacement for
 - **Injection needs acknowledgement and ordered fallback.** A written note is
   not necessarily consumed. Retry/defer it with its owning turn; an action may
   remove only the batches it captured (`test/host-notes.test.ts`). `delivered`
-  is not persisted either: Cursor stores the checkpoint holding the note after
+  is not persisted either: Grok Build stores the checkpoint holding the note after
   the ack, and while the Run waits on a host tool that checkpoint sits unread
   in `heldFrames`, so dropping the note on the ack lost it across a restart
   (#153). Keep it deferred until the Run stores a later checkpoint
   (`forgetCheckpointedHostNotes`, `test/host-notes-run.test.ts`).
 - **Every provider-minted tool-call id must stay recognizable.** Early-row ids
   routed only through a live-Run table were dropped once the Run closed, so the
-  completed edit never reached Cursor. Keep routes like tombstones and parse the
+  completed edit never reached Grok Build. Keep routes like tombstones and parse the
   id after a restart (`parseEarlyRowToolCallId`, `test/early-tool-rows.test.ts`).
 - **Carry a lost request only where history cannot.** A Run without a checkpoint
   seeds host history, which already holds it; prepending as well sent it twice.
@@ -412,7 +412,7 @@ These are general OpenCode failure lessons, not a replacement for
   A pending, restored, or explicitly marked
   history rewrite closes a Run still waiting on tools, then imports the
   rewritten history. OpenCode 1.x counts completed summaries and skips earlier
-  tool results after a Cursor failure without tools (`summarizeForHostCompaction`,
+  tool results after a Grok Build failure without tools (`summarizeForHostCompaction`,
   `compactionFacts`, `test/native-compaction.test.ts`).
   A dropped import's fresh retry must seed the same transcript and send the
   import acknowledgment as its action (#223). Its discarded reply does not
@@ -431,10 +431,10 @@ These are general OpenCode failure lessons, not a replacement for
   finished (#241): 2.x can select the agent at once, 1.x only after the turn it
   continues (`handOverHostAgentModeSwitch`). A cut import upload was final like
   a turn's, though each attempt seeds a conversation of its own and can be sent
-  again (#239). When Cursor answers before reading the whole request, its answer
+  again (#239). When Grok Build answers before reading the whole request, its answer
   is the failure, not the write (`uploadFailure`, `test/native-compaction.test.ts`,
   `test/run-interruption.test.ts`).
-- **Bind a "Cursor already has this" record to the checkpoint that has it.** The
+- **Bind a "Grok Build already has this" record to the checkpoint that has it.** The
   returned summary was keyed by conversation and consumed on first use, so a
   turn that failed before a newer checkpoint made the next one resend the host's
   copy. The provider's "continue" text was then carried over as a user request
@@ -456,7 +456,7 @@ These are general OpenCode failure lessons, not a replacement for
   delivered and clear it when a checkpoint holds it (`unsavedResults`). Keep a
   turn that ended apart: it resumes warm, and only a compaction imports. Do not
   stand in the host-rewrite mark for it; that drops the lost request and steers.
-  `unsavedResults` covers only results Cursor received. One that finished after
+  `unsavedResults` covers only results Grok Build received. One that finished after
   its Run was lost reaches no Run, and the continuation rebuild misses it once a
   user message follows
   ([#337](https://github.com/oakimov/cursor-opencode-provider/issues/337)).
@@ -479,12 +479,12 @@ These are general OpenCode failure lessons, not a replacement for
   unchanged content stays a `write`. OpenCode 2.x rejects a renamed call and
   both hosts reject an identical `edit`, so such a row completes as a hand-off
   naming the real call, never as a failure (`hostToolForCursorEdit`,
-  `cursorEditReadReachesHost`, `earlyRowHandoff`, `test/early-tool-rows.test.ts`). Cursor can
+  `cursorEditReadReachesHost`, `earlyRowHandoff`, `test/early-tool-rows.test.ts`). Grok Build can
   complete an edit with its own result and no write (#117). A tool-step finish
   alone does not establish that an open edit will run later: `turn_ended` can
   arrive while other host results remain owed, and every correlated refusal
   must settle its own row before another tool ends the step, as failed with
-  that refusal reason. A later Cursor completion must not replace the reason
+  that refusal reason. A later Grok Build completion must not replace the reason
   or add a second row. Every path that
   emits the edit's write, including a binary write staged for the image save
   tool, hands off its row and releases the edit. Cover those boundaries and
@@ -507,7 +507,7 @@ These are general OpenCode failure lessons, not a replacement for
 
 - **Concurrent host execution reorders a step.** An edit and a `git commit`
   in one step committed before the edit landed: both hosts run a step's calls
-  at once, and Cursor sends an edit's write only after its read, so the command
+  at once, and Grok Build sends an edit's write only after its read, so the command
   even reached the host first ([discussion #145](https://github.com/oakimov/cursor-opencode-provider/discussions/145),
   [#151](https://github.com/oakimov/cursor-opencode-provider/issues/151)).
   Hold the calls after a file change behind its result, by model order, never
@@ -533,11 +533,11 @@ These are general OpenCode failure lessons, not a replacement for
   need the same accounting; genuinely late display completions still do not
   count (`test/step-order-pump.test.ts`, earlier permission-read cases).
 - **Only a possible new call extends a held step.** Every exec frame reset the
-  idle guard, so while a held shell ran, Cursor's `force_background_shell_args`
+  idle guard, so while a held shell ran, Grok Build's `force_background_shell_args`
   retries (about every 0.6 s, to deliver a queued host note) kept the step open
-  for about 5 minutes until Cursor gave up on the note
+  for about 5 minutes until Grok Build gave up on the note
   ([#155](https://github.com/oakimov/cursor-opencode-provider/issues/155)).
-  Cursor CLI handles that request only by looking up the running call by
+  Grok Build CLI handles that request only by looking up the running call by
   `tool_call_id`. Setup probes and requests about a call already sent are control
   traffic, like heartbeat and KV (`isExecRequestWithoutNewCall`,
   `test/parallel-pump.test.ts`).
@@ -567,7 +567,7 @@ These are general OpenCode failure lessons, not a replacement for
 - **Show the plan before asking.** Putting the full plan in the question dock
   hid the conversation. Render it in the assistant transcript and match the
   exact prompt echoed by the answer (`test/create-plan.test.ts`).
-- **Approval must reach the host's next turn.** Flipping only Cursor mode did
+- **Approval must reach the host's next turn.** Flipping only Grok Build mode did
   not start implementation. Queue the native switch after successful delivery
   and a terminal Run; serialize callbacks so an older one cannot erase a newer
   request. An emulated CreatePlan approval kept pumping under the plan agent
@@ -578,8 +578,8 @@ These are general OpenCode failure lessons, not a replacement for
   owner; an owner check that matched any Run then cancelled every later Run
   before it streamed. Only the Run that queued a handoff owns it.
 - **A read-only mode is not "leaving plan".** Five copies of "plan/spec, else
-  build" sent Cursor's Ask targets to the build agent and refused them under a
-  session edit deny. Cursor CLI maps `chat`/`ask`/`search` to Ask. Mode ids,
+  build" sent Grok Build's Ask targets to the build agent and refused them under a
+  session edit deny. Grok Build CLI maps `chat`/`ask`/`search` to Ask. Mode ids,
   their role, wire mode and reminder, and the host plan-agent name live only in
   `src/protocol/cursor-mode.ts`; `followHostPlanAgent` is the one follower on
   both generations. Keep the current agent for read-only modes, including on
@@ -616,7 +616,7 @@ These are general OpenCode failure lessons, not a replacement for
   and no-deny guidance chronologically, including on held continuations:
   merely clearing a boolean leaves an old checkpoint reminder authoritative
   (`test/host-notes-run.test.ts`). Send no-deny guidance only when it replaces
-  a deny Cursor may hold: stating it on every request injected it after each
+  a deny Grok Build may hold: stating it on every request injected it after each
   tool step of a session that never had a deny (`sessionEditsGuidance`).
   Persist whether a deny was ever sent: treating every restart as unknown
   history repeated the no-deny note on each conversation. A compaction's 2.x session
@@ -642,7 +642,7 @@ These are general OpenCode failure lessons, not a replacement for
 - **Tool-less narration can pollute the answer.** Give explicit context-only
   guidance and suppress narration before a refused call; otherwise it becomes
   the session title (`test/prompt-history.test.ts`).
-- **A private edit read needs complete content.** Cursor's streamed edit is a
+- **A private edit read needs complete content.** Grok Build's streamed edit is a
   read/whole-file-write handshake; a capped preview corrupted its replacement.
   Preserve correlation and edit intent, including edit-only turns and missing
   targets; all existing-file reads need exact host authorization first
@@ -671,17 +671,17 @@ These are general OpenCode failure lessons, not a replacement for
 - **Issued image handles own bytes; they are not cache entries.** In #165, the
   ninth pending image evicted the first even when their total bytes were small.
   Replacing count eviction with byte eviction only moves that failure to a
-  larger burst. Cursor CLI retains bytes in each write execution; OpenCode's
+  larger burst. Grok Build CLI retains bytes in each write execution; OpenCode's
   save-tool handoff needs the same ownership. Bound admission without evicting
   unexpired handles, and charge claimed saves until they finish, including
   approval waits and failures. Regress the binary-write-to-save path with 35
   images, saturation, refusal/retry and separate module graphs
   (`test/input-image-write.test.ts`, `test/generate-image.test.ts`).
-  The first refusal regression checked only WriteResult. Cursor ignores that
+  The first refusal regression checked only WriteResult. Grok Build ignores that
   result for input-image copies, so a refusal before staging also needs a host
   note; no save-tool result will arrive to create it. Retain it across a closed
   Run or a failed write, and avoid claiming an existing target is absent.
-  Cursor can end the response while either refusal message is being written.
+  Grok Build can end the response while either refusal message is being written.
   Keep reading the queued finish and checkpoint when a closed response prevents
   either send (`inputImageCopyNote`, `test/input-image-write.test.ts`).
 
@@ -703,29 +703,29 @@ These are general OpenCode failure lessons, not a replacement for
   (`test/context-epoch.test.ts`, `test/prompt-history.test.ts`).
 - **Freeze a baseline only from the conversation's own sources.** A compaction's
   import Run froze the compaction agent's prompt (1.x: none), and the next turn
-  resent the agent's ~44k-char prompt as an update in Cursor's `conversation`
+  resent the agent's ~44k-char prompt as an update in Grok Build's `conversation`
   category, where a later summary could drop it. That baseline is provisional
-  and the first ordinary Run replaces it; Cursor follows a replaced rule on a
+  and the first ordinary Run replaces it; Grok Build follows a replaced rule on a
   resumed checkpoint (`test/native-compaction.test.ts`, import baseline).
 - **Never put history inside the request.** When a seed overflows the window,
-  Cursor's harness summarizes the live user message, request included, and the
+  Grok Build's harness summarizes the live user message, request included, and the
   model answers something else (#203: OpenCode's "did not match the required
-  template"). Earlier turns (`prepend_user_messages`, at most 5: Cursor keeps the
+  template"). Earlier turns (`prepend_user_messages`, at most 5: Grok Build keeps the
   last 5 silently) are summarized while the request is kept. Compaction is
-  Cursor's `summarize_action`, not a remint plus seed. `conversation_history`
-  is ignored by Cursor's cloud. Verify protocol claims live: the CLI's own
+  Grok Build's `summarize_action`, not a remint plus seed. `conversation_history`
+  is ignored by Grok Build's cloud. Verify protocol claims live: the CLI's own
   import path looked right in source and did nothing on the wire
   (`test/native-compaction.test.ts`, `test/compaction-run.test.ts`).
 - **Read the host's next request before designing what continues.** A fork
   summary assumed the held Run would go on after a mid-turn compaction; both
   hosts open the next request as a new user turn (1.x a synthetic "Continue",
   2.4 a `<conversation-checkpoint>` user message), so every compaction ran two
-  summaries and resent OpenCode's copy to Cursor. Trace the host's
-  post-compaction prompt in its source, and where Cursor CLI refuses a primitive
+  summaries and resent OpenCode's copy to Grok Build. Trace the host's
+  post-compaction prompt in its source, and where Grok Build CLI refuses a primitive
   while busy (`/fork`), do not use it mid-turn. A direct hook call into the
   model also skips what the host's route adds (variant settings)
   (`test/native-compaction.test.ts`, `test/plugin-opencode2.test.ts`).
-- **Do not seed Cursor's rendered root prompt.** Client entries suppressed rules
+- **Do not seed Grok Build's rendered root prompt.** Client entries suppressed rules
   and subagents. Rebuilt history belongs in the user transcript; host instructions
   need the typed `global` rule, not a seeded system message, untyped rule or
   `system_prompt_override`. Checkpoint category drops expose lost context
@@ -742,14 +742,14 @@ These are general OpenCode failure lessons, not a replacement for
   Reserve hook context for notices about one result
   (`test/host-notes-run.test.ts`, `test/host-notes.test.ts`).
 - **Do not rebase an acknowledged terminal tool result.** A host can retry an
-  empty assistant step with the same tool result after Cursor accepted it and
+  empty assistant step with the same tool result after Grok Build accepted it and
   ended the Run. Give quiet plan completions their terminal outcome, and
   distinguish a settled result from a transport write that never reached
   terminal completion (`SessionManager.settleTurn`, `test/create-plan.test.ts`).
   A parallel SwitchMode refusal hid a later plan write error behind the
   execution decision. Take the save outcome from the writer itself, even
   when the turn is already ending (`parallel SwitchMode` in the same suite).
-  Cursor also closed after the reply while receipt cleanup was still writing
+  Grok Build also closed after the reply while receipt cleanup was still writing
   to disk. Keep the final frames for the pump and skip cancellation on an
   ended stream. Only a terminal frame can settle the result (`plan receipt
   cleanup`).
@@ -771,7 +771,7 @@ These are general OpenCode failure lessons, not a replacement for
   Deduplicate against the effective error, including a shell-hook failure when
   the SDK retains only text; keep distinct partial output on stdout
   (`test/continuation-session.test.ts`).
-  Like Cursor CLI, stdout is only what the command printed. Private wrapper
+  Like Grok Build CLI, stdout is only what the command printed. Private wrapper
   cleanup removes exactly the launcher's separator, preserving spaces, CRLF,
   blank lines and literal placeholders (`test/shell-timeout.test.ts`).
 - **Keep occupancy, work and money separate.** Hosts replace message tokens but
@@ -980,7 +980,7 @@ These are general OpenCode failure lessons, not a replacement for
   The IDE's 1272-hour renewal threshold applies to browser sessions; raw keys
   use their own exchange and never stand in for that refresh. An idle expired
   session requires login again (`src/auth.ts`, `test/auth-renewal.test.ts`).
-  Cursor's final error details precede the Connect login code; reading
+  Grok Build's final error details precede the Connect login code; reading
   `unauthenticated` first reopened final usage refusals with a renewed token
   (`test/run-interruption.test.ts`).
   A model provider's content refusal has the same code, detail enum and login
@@ -1007,9 +1007,9 @@ These are general OpenCode failure lessons, not a replacement for
   before config consumes it; live negative capabilities outrank docs
   (`test/model-metadata.test.ts`). Capability claims need our own evidence:
   `supports_images` marked Grok 4.7, Composer 2.5 and Kimi K2.7 Code text-only
-  though their Runs read images, Cursor CLI ignores it, and Cursor drops images
+  though their Runs read images, Grok Build CLI ignores it, and Grok Build drops images
   for a text-only model without an error. Advertise images only from the live
-  probe record (`generate:images`), never Cursor's flag or a hardcoded guess
+  probe record (`generate:images`), never Grok Build's flag or a hardcoded guess
   (`test/image-input-probe.test.ts`, `test/model-selection-review.test.ts`).
   Kimi K3 later transcribed the probe after previously dropping images. Retest
   a specific wire id when backend behavior changes. A client forwarding images
@@ -1018,7 +1018,7 @@ These are general OpenCode failure lessons, not a replacement for
   blocks the release gate, models.dev may seed the record for that wire id if
   its matching entry has `attachment: true` and `modalities.input` includes
   `image` (0.8.7: `claude-sonnet-4` via models.dev `opencode`/`helicone`
-  Sonnet 4 rows). That is not Cursor Run evidence—Kimi K3-class mismatches
+  Sonnet 4 rows). That is not Grok Build Run evidence—Kimi K3-class mismatches
   still exist—so retest with `generate:images -- --model <id>` once capacity
   recovers, and never treat models.dev as stronger than a completed probe.
   PRs #84/#86/#95 showed that tier selection
@@ -1031,7 +1031,7 @@ These are general OpenCode failure lessons, not a replacement for
   and invalidate caches that already erased the distinction (`test/models.test.ts`).
   A max marker is not a context size: Opus 300k Fast is marked, so budgets come
   from the resolved `context` parameter (`test/turn-provenance.test.ts`). Effort
-  ties break toward the tier default, as Cursor CLI does, or a hint silently
+  ties break toward the tier default, as Grok Build CLI does, or a hint silently
   dropped Claude thinking (`test/model-effort-review.test.ts`).
   Context-tier splits must retain persisted base/Fast variant ids and collision
   labels, including a Fast entry whose variants all move to another tier. Keep
@@ -1039,13 +1039,13 @@ These are general OpenCode failure lessons, not a replacement for
   provide the larger budget (`test/model-selection-review.test.ts`,
   `test/model-selection-run.test.ts`).
   A pick outlives the list it came from: a Location publishes its catalog for
-  24 h while each Run reads the shared model file again, so a parameter Cursor
+  24 h while each Run reads the shared model file again, so a parameter Grok Build
   added (Gemini 4 Neon's `context`) made every older pick stale (#247). Match
   changed or removed values exactly. Fill only parameters the pick never had,
   and only with values that cannot raise spend: `fast: false`, a non-max
   context, or the tier the pick named (a 1m pick keeps 1m). A max-only model
   runs every tier in max mode, so there only a sole tier is filled; inferring
-  max mode from `1m` there filled 1m over an unmarked 300k. Cursor's default
+  max mode from `1m` there filled 1m over an unmarked 300k. Grok Build's default
   for effort or thinking still changes spend, so those stay the user's pick
   (`test/models.test.ts`, `test/model-selection-run.test.ts`).
   The same holds for every choice that can change spend: no fallback runs
@@ -1161,7 +1161,7 @@ These are general OpenCode failure lessons, not a replacement for
   shell result hooks` tests called `plugin.config` with an empty temp cache and
   the native data root, so each read the developer's `auth.json` and ran live
   model discovery: about 1 s where an empty store takes 65 ms. A 2.x setup test
-  sent its placeholder token to Cursor, and the `pollForTokens` abort test
+  sent its placeholder token to Grok Build, and the `pollForTokens` abort test
   polled it. One slow answer reached Bun's 5 s timeout. Bun fails that test and
   keeps running its body, so `withTempHostCache` restored the process-wide
   cache root late: the scope entered meanwhile then restored the removed dir
@@ -1170,9 +1170,9 @@ These are general OpenCode failure lessons, not a replacement for
   `test/host-cache.ts` puts the roots back when the test ends
   (`test/test-isolation.test.ts`). Redirect the variable the code reads first:
   a fake `HOME` does not move the store while `XDG_DATA_HOME` is set.
-  The developer's machine hid a third caller: with a Cursor CLI installed the
+  The developer's machine hid a third caller: with a Grok Build CLI installed the
   client version comes from disk, and without one, as in CI, six Run tests
-  fetched Cursor's installer page. The preload fixes `CURSOR_CLIENT_VERSION`.
+  fetched Grok Build's installer page. The preload fixes `CURSOR_CLIENT_VERSION`.
   Look for such callers with a home that has none of the operator's installs.
   PR #184 made snapshot age configurable, but an inherited seven-day setting
   bypassed expiry branches and left a quarantine barrier unreachable. Clean CI
@@ -1197,7 +1197,7 @@ These are general OpenCode failure lessons, not a replacement for
   base and honor the pricing diff's path filter
   (`test/review-compaction-contracts.test.ts`).
   Select native tools or a local Linux-container engine from OS capabilities;
-  Cursor agent availability does not select the test backend. Windows enters
+  Grok Build agent availability does not select the test backend. Windows enters
   through native Python and runs the POSIX suite in Linux containers
   (`test/test_harness_test.py`). Docker's init and resolver files create locked
   submounts under system directories. Retain them with recursive binds and

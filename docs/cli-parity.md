@@ -1,4 +1,4 @@
-# Feature Parity: grokbuild-opencode-provider vs Cursor CLI
+# Feature Parity: grokbuild-opencode-provider vs Grok Build CLI
 
 Historical CLI baseline: **2026.08.25-3e8eec8**, inspected 2026-08-30. The provider column is an implementation inventory, updated from the linked source; this is not a fresh live parity result. Runtime client version is resolved by [`src/protocol/client-version.ts`](../src/protocol/client-version.ts).
 
@@ -8,7 +8,7 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 
 ## Wire protocol (agent service)
 
-| Feature | Cursor CLI | This provider | Match |
+| Feature | Grok Build CLI | This provider | Match |
 |---|---|---|---|
 | Connect-RPC `Run` bidi stream over HTTP/2 | Yes (`createAgentService`, Run) | Yes (`src/transport/connect.ts`) | ✅ |
 | `RunSSE` / `RunPoll` transports | Yes | No (HTTP/2 bidi only) | ❌ |
@@ -18,7 +18,7 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 | ConversationActions | 15 oneof actions + 3 metadata fields (`triggering_auth_id`, `triggering_user_info`, `request_context_parts`): user_message, resume, cancel, summarize, shell_command, start/execute_plan, async_ask_question_completion, cancel_subagent, background_task/shell/subagent, subscription_notification, goal_continuation, inject_context | Schema encodes 6: user_message (with `prepend_user_messages` for rebuilt history), resume, cancel, summarize, async_ask_question_completion, inject_context (`user_context` payload for host notes and early steers) | 🔶 |
 | Sparse protobuf decode w/ full schema | Native protobuf | Hand-rolled `struct.ts` sparse decoder + full schema table (`messages.ts`) | ✅ |
 | Checksums / framing / device id / client-version | Yes | Yes (`checksum.ts`, `framing.ts`, `device-id.ts`, `client-version.ts`) | ✅ |
-| Run response compression | Accepts gzip and br (connect-es `acceptCompression`) | Accepts gzip only, the one encoding `decodeFramePayload` inflates; Cursor answers in the request's encoding or the first accepted one | 🔶 |
+| Run response compression | Accepts gzip and br (connect-es `acceptCompression`) | Accepts gzip only, the one encoding `decodeFramePayload` inflates; Grok Build answers in the request's encoding or the first accepted one | 🔶 |
 | Response-required write backpressure + heartbeat | Yes (blocks on heartbeats) | Yes (serialized drain-await without an upload deadline; terminal/cancellation settlement and heartbeat replies) | ✅ |
 
 ## Tools (exec requests) — `src/protocol/exec-variants.ts`
@@ -43,18 +43,18 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 | conversation_search | Native local/cloud conversation index | Returns an explicit error when the index is unavailable. | ❌ |
 | agent_store_conflict | Agent-store journal (cloud/worker-shaped) | Soft-deny typed error | ❌ |
 | adopt | Cloud agent adoption | Soft-deny typed error | ❌ |
-| pi_read/bash/edit/write/grep/find/ls (Cursor Pi-style wire variants) | Typed exec variants | Translated to the canonical advertised OpenCode tools; this does not detect or select a host | ✅ |
+| pi_read/bash/edit/write/grep/find/ls (Grok Build Pi-style wire variants) | Typed exec variants | Translated to the canonical advertised OpenCode tools; this does not detect or select a host | ✅ |
 
 ## Interactions (server-side queries)
 
 | Interaction | Interactive CLI | This provider | Match |
 |---|---|---|---|
-| #2 web_search | Native search UI | Rejected by design; `web_search_enabled=false` so Cursor prefers host `custom_websearch` (interaction replies cannot carry OpenCode tool results) | 🔶 (parity by design) |
+| #2 web_search | Native search UI | Rejected by design; `web_search_enabled=false` so Grok Build prefers host `custom_websearch` (interaction replies cannot carry OpenCode tool results) | 🔶 (parity by design) |
 | #3 ask_question | Blocks until user answers; async variant via `async_ask_question_completion_action` | Bridged to OpenCode `question` tool, CLI-verbatim semantics, async echo of server args | ✅ |
-| #4 switch_mode | Blocks until approve/reject | OpenCode 2.x selects its native `plan`/`build` primary agent after the Run is terminal. Without `plan_exit`, CreatePlan uses the advertised `question` approval; without that channel the user switches agents; provider reminders are the structural fallback. As in the CLI, every user message carries the current mode (`UserMessage.mode`, `agent.v1.AgentMode`); Cursor plan mode follows the host `plan` agent both ways, including a switch in the host's agent picker. Agent/prompt changes preserve the sticky conversation and deliver chronological instruction updates. | ✅ |
-| #7 create_plan | Writes Cursor plan file, returns plan_uri | Writes plain markdown where the host keeps plans; executing needs approval through the host's channel: a host plan-stage tool, the `plan_exit` review under the `plan` agent, or else in plan mode the `question` prompt (Yes switches to build); with none, the user switches to the build agent | 🔶 |
+| #4 switch_mode | Blocks until approve/reject | OpenCode 2.x selects its native `plan`/`build` primary agent after the Run is terminal. Without `plan_exit`, CreatePlan uses the advertised `question` approval; without that channel the user switches agents; provider reminders are the structural fallback. As in the CLI, every user message carries the current mode (`UserMessage.mode`, `agent.v1.AgentMode`); Grok Build plan mode follows the host `plan` agent both ways, including a switch in the host's agent picker. Agent/prompt changes preserve the sticky conversation and deliver chronological instruction updates. | ✅ |
+| #7 create_plan | Writes Grok Build plan file, returns plan_uri | Writes plain markdown where the host keeps plans; executing needs approval through the host's channel: a host plan-stage tool, the `plan_exit` review under the `plan` agent, or else in plan mode the `question` prompt (Yes switches to build); with none, the user switches to the build agent | 🔶 |
 | #8 setup_vm | Ack `success:{}` (no VM; TUI `setupVmEnvironmentArgs` is the same no-op) | Ack `success:{}` | ✅ |
-| #9 web_fetch | Native fetch UI | Rejected by design; `web_fetch_enabled=false` so Cursor prefers host `custom_webfetch` / `webfetch` | 🔶 (parity by design) |
+| #9 web_fetch | Native fetch UI | Rejected by design; `web_fetch_enabled=false` so Grok Build prefers host `custom_webfetch` / `webfetch` | 🔶 (parity by design) |
 | #10 pr_management | Errors `PR management is only available in cloud agents` | Rejected | ⚪ |
 | #11 mcp_auth | Rejected (`MCP authentication is not supported in CLI mode`) | Rejected | ⚪ |
 | #12 generate_image | Approve → server generates → binary write exec | Approve + stage bytes + `cursor_image_save` (byte-exact verified). OCP raises `external_directory`/`edit`. Stock OpenCode 2.x advertises the same handle-only tool (`permission: "edit"`) and asserts `external_directory`/`edit` on the actual target through public `ctx.permission.assert`, failing closed without it. | 🔶 |
@@ -63,15 +63,15 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 
 ## Display / transcript surface
 
-| Feature | Cursor CLI | This provider | Match |
+| Feature | Grok Build CLI | This provider | Match |
 |---|---|---|---|
 | Tool-call display variants (read/write/edit/shell/mcp/web-search/image/ask/switch/plan/todos/…) | Full UI | Mirrors finalized todo/plan state. Only validated requests open edit tool rows; outcomes without an exec are text ([bridge](../src/protocol/tool-call-bridge.ts), [early rows](../src/early-tool-rows.ts)) | 🔶 |
 | Thinking blocks (`thinking_delta`) | Yes (--show-thinking) | Yes (`thinking.ts`) | ✅ |
-| Compaction (`summarize_action`) | Native | Native `summarize_action` on the live conversation; a held Run's turn is ended first with the host's tool results (Cursor CLI never compacts a busy conversation); history Cursor lacks is imported as earlier turns first (`src/compaction-run.ts`, `compactionStream`) | ✅ |
+| Compaction (`summarize_action`) | Native | Native `summarize_action` on the live conversation; a held Run's turn is ended first with the host's tool results (Grok Build CLI never compacts a busy conversation); history Grok Build lacks is imported as earlier turns first (`src/compaction-run.ts`, `compactionStream`) | ✅ |
 
 ## Persistence & state
 
-| Feature | Cursor CLI | This provider | Match |
+| Feature | Grok Build CLI | This provider | Match |
 |---|---|---|---|
 | Checkpoint handling | Full read/write (agent-kv); soft-reuse incomplete/large | Decode + reachable-blob export graph; warn on >100 MiB / incomplete, never remint | ✅ |
 | KV blobs | sqlite blob store + AES-GCM encryption + merkle tree | In-memory blobs plus gzip protobuf restart snapshots; reachability and backpressured writes, without CLI storage encryption | 🔶 |
@@ -81,18 +81,18 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 
 ## Context & discovery
 
-| Feature | Cursor CLI | This provider | Match |
+| Feature | Grok Build CLI | This provider | Match |
 |---|---|---|---|
 | Rules (AGENTS.md/CLAUDE.md/CONTEXT.md, global config, instructions globs) | Native | OpenCode's system prompt as one `global` (alwaysApply) rule, like the CLI's AGENTS.md | ✅ |
 | Skills, agents, plugins discovery | Native | Host prompt supplies instructions; skill paths/descriptions and advertised subagents are materialized separately; plugin metadata supplies `hooks_additional_context` ([context](../src/context/build.ts)) | 🔶 |
 | Git + layout + env + terminal epochs | Native (direnv, terminal env) | Git/layout/env; no terminal-state epochs | 🔶 |
 | Slash commands / custom modes | Native | Not sent as context | ❌ |
-| @-file selections, selected skills, cursor commands | Native (selectedContext) | Images from user messages; no @-file/skills picking UI | ❌ |
+| @-file selections, selected skills, Grok Build commands | Native (selectedContext) | Images from user messages; no @-file/skills picking UI | ❌ |
 | Stable prompt-cache base (frozen + byte-identical reuse) | CLI relies on server cache | Explicit freeze/compare/overlay per conversation_id | ✅ (provider extra) |
 
 ## Auth, models, host
 
-| Feature | Cursor CLI | This provider | Match |
+| Feature | Grok Build CLI | This provider | Match |
 |---|---|---|---|
 | PKCE OAuth + API key + refresh | Yes + keychain (macOS) | Yes (auth.json); no keychain | 🔶 |
 | GetServerConfig / agent host resolution | Yes, memoized | Yes, memoized in-memory, HTTPS `*.cursor.sh` validation | ✅ |
@@ -101,22 +101,22 @@ Parity target is interactive `cursor-agent` (`Run` client: TUI and `--print`). `
 
 ## Beyond the wire (CLI-only surface)
 
-These have no provider equivalent by design — the provider is a *host language model*, not a terminal app: commands (`agent`, `ls`, `resume`, `login`, `cloud`, `env`, `mcp`, `sandbox`, `worker`, `automations`, `repo search`, `bedrock`, `acp`…), TUI, headless `-p` modes, notifications (OSC 9/777/99), sudo askpass, cursor-blame, background-jobs UI, history rewind, statsig gating, worktrees, sandbox binary, PDF worker, terminal image rendering. ⚪/❌ where Cursor needs them (e.g. goal continuation, autorun, queued-message-enter — the host OpenCode provides the equivalents: autorun, plan mode, resume).
+These have no provider equivalent by design — the provider is a *host language model*, not a terminal app: commands (`agent`, `ls`, `resume`, `login`, `cloud`, `env`, `mcp`, `sandbox`, `worker`, `automations`, `repo search`, `bedrock`, `acp`…), TUI, headless `-p` modes, notifications (OSC 9/777/99), sudo askpass, cursor-blame, background-jobs UI, history rewind, statsig gating, worktrees, sandbox binary, PDF worker, terminal image rendering. ⚪/❌ where Grok Build needs them (e.g. goal continuation, autorun, queued-message-enter — the host OpenCode provides the equivalents: autorun, plan mode, resume).
 
 Worker / cloud-bridge only (not a parity target): secret redaction / `redacted_read`, X11 computer-use and record-screen executors, `replace_env` as a working VM swap, PR management, `readOnlyBareMode`, `--pool` / `ClaimWorker`, mounted agent-store claim.
 
-Not planned (OpenCode has no equivalent mode): `smart_mode_classifier` / Cursor `--auto-review`. The host keeps OpenCode allow/ask/deny as the permission gate; inbound `#38` stays a typed soft-deny. Do not implement ALLOW/BLOCK classification.
+Not planned (OpenCode has no equivalent mode): `smart_mode_classifier` / Grok Build `--auto-review`. The host keeps OpenCode allow/ask/deny as the permission gate; inbound `#38` stays a typed soft-deny. Do not implement ALLOW/BLOCK classification.
 
 Not planned (same Mini-SWE / SWE-agent surface): `mini_swe_agent_bash` (`#52`→`#55`). Inbound stays a typed `rejected` soft-deny. Do not remap it onto OpenCode `bash`.
 
-Not planned (no presented pull capability): `diagnostics` / Cursor `read_lints` (`#9`). OpenCode LSP feedback already rides write/edit/apply_patch tool output, which this provider remaps. Public plugin/SDK surface is `GET /lsp` **status** and the `lsp` tool (definition/hover/symbols only). We do not add OpenCode APIs, call host-internal `lsp.diagnostics()`, shell out to `opencode debug lsp`, spawn our own language servers, remap `#9` onto `lsp`, or return an empty success list (that would claim the file is clean). Inbound `#9` stays a typed error deny.
+Not planned (no presented pull capability): `diagnostics` / Grok Build `read_lints` (`#9`). OpenCode LSP feedback already rides write/edit/apply_patch tool output, which this provider remaps. Public plugin/SDK surface is `GET /lsp` **status** and the `lsp` tool (definition/hover/symbols only). We do not add OpenCode APIs, call host-internal `lsp.diagnostics()`, shell out to `opencode debug lsp`, spawn our own language servers, remap `#9` onto `lsp`, or return an empty success list (that would claim the file is clean). Inbound `#9` stays a typed error deny.
 
 ## Validation and remaining scope
 
 The support table is bounded by the implemented request/result inventory in
 [`exec-variants.ts`](../src/protocol/exec-variants.ts), interaction dispatch in
 [`interactions.ts`](../src/protocol/interactions.ts), and regression coverage.
-It does not imply every Cursor CLI feature or every interactive path was tested.
+It does not imply every Grok Build CLI feature or every interactive path was tested.
 
 Remaining unsupported surfaces include shell stdin/force-background/allowlist
 prechecks, forcing a subagent into the background, hooks, conversation search,

@@ -1,7 +1,7 @@
 # opencode-grokbuild-provider
 
-OpenCode 2 plugin and AI SDK `LanguageModelV3` provider for Grok Build (formerly
-Cursor) through Grok Build's Connect-RPC agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
+OpenCode 2 plugin and AI SDK `LanguageModelV3` provider for Grok Build
+through its Connect-RPC agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
 
 ## Working conventions
 
@@ -432,7 +432,7 @@ the tokens 2.x prices, so both projections must agree without host detection. Do
 attribution or bill unpriced Auto. Use the [log runbook](docs/cache-log-runbook.md)
 for cache, token and billing claims.
 
-Plan usage limits (2.x) come from Cursor IDE's `DashboardService`
+Plan usage limits (2.x) come from Grok Build IDE's `DashboardService`
 (`GetCurrentPeriodUsage`, `GetPlanInfo`) on `apiBaseURL`; recent spend from its
 `GetFilteredUsageEvents`, paged over a fixed window and kept only when the
 pages add up to Grok Build's count. A usage answer without `planUsage` (Grok Build

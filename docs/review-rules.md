@@ -24,7 +24,7 @@ on readback. The exact
 replacement and existing-post target need a new approved preview, as the
 review procedure describes. Fixed or refuted inline findings must have approved resolution
 actions and confirmed resolved readback, as [the review procedure](pr-review.md#re-review-and-thread-resolution)
-describes. Apply this to Greptile and Cursor findings equally. An author reply
+describes. Apply this to Greptile and Grok Build findings equally. An author reply
 or outdated anchor is not evidence that a defect is fixed.
 
 ## Blockers
@@ -71,7 +71,7 @@ Protocol fixture tests must use independent wire bytes or a public vendor defini
 
 One problem per pull request. Unrelated reformatting, renames, or dependency bumps are a hygiene finding. A verified pre-existing bug in a touched path is still reportable.
 
-## Cursor lessons
+## Grok Build lessons
 
 - Image results: keep tool attribution across detached captions and mixed results. Test failed writes, missing or oversized images, binary oneofs, and host instruction updates. Remember hashes only after delivery, including a fresh recovery run. Do not suppress an explicit user attachment. A reopened run needs its current message id for correlated context injection.
 - Model catalog: trace the model that is actually selected. Titles and compaction are separate host paths. Preserve suffix and minor-version families. Cached metadata, live JSON discovery, and protobuf fallback are separate contracts.

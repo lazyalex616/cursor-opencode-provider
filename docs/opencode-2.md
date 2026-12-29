@@ -804,7 +804,7 @@ Open `$OPENCODE_CONFIG_DIR/opencode.json` (or `opencode.jsonc`).
   ```json
   "providers": {
     "cursor": {
-      "name": "Cursor",
+      "name": "Grok Build",
       "package": "aisdk:file:///…/dist/index.js",
       "integrationID": "cursor"
     }

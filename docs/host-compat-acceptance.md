@@ -172,7 +172,7 @@ then exercise the successful handoff in the stock host's interactive session.
 ## OCP host capabilities and continuations
 
 Run on stock MiMo, Kilo, Pi, OMP, and DSH through OCP, using the shared
-[Cursor + OCP self-verify checklist](https://github.com/oakimov/opencode-plugin-compat/blob/main/docs/guides/cursor-ocp-self-verify.md).
+[Grok Build + OCP self-verify checklist](https://github.com/oakimov/opencode-plugin-compat/blob/main/docs/guides/cursor-ocp-self-verify.md).
 
 1. Exercise each available question, todo, helper, plan-review, and image-save capability. Skip only unavailable capabilities; an unanswered question or unexercised image save is not a pass.
 2. Verify todo snapshots preserve completed entries and leave no exercised item open at the end. Check both stored task status and the live task display: completing a task must show a checked row, including after row reordering; cancelling a task must not appear as completion. Verify helper output reaches the parent once.
