@@ -3,7 +3,7 @@ import { asRecord as record } from "../values.js"
 import { sessionManager, type CursorSession } from "../session.js"
 import type { SessionDomain } from "./types.js"
 
-/** OpenCode 2.6 publishes a background id in the structured tool result.
+/** OpenCode 2 publishes a background id in the structured tool result.
  * Its model-facing content is prose and omits the structured metadata. Capture
  * the id before lowering, only for the host call owned by this parent Run. */
 export function captureChildLaunch(parent: string, callID: string, value: unknown): boolean {
@@ -39,24 +39,33 @@ export function childTaskReader(host: Pick<SessionDomain, "get" | "context">): N
     const n = typeof value === "number" ? value : record(value)?.epochMillis
     return typeof n === "number" && Number.isFinite(n) ? n : undefined
   }
-  return async (parent, child) => {
+  return async (parent, child, startedAt) => {
     const request = { sessionID: child }
     const info = await host.get(request)
     if (info.id !== child || info.parentID !== parent || parent === child) return { state: "missing" }
     const busy = millis(info.time?.busy)
     const idle = millis(info.time?.idle)
-    if (idle === undefined || (busy !== undefined && busy > idle)) return { state: "running" }
+    // A follow-up is queued before the child starts. During that gap OpenCode
+    // can still report the previous turn's idle time and successful outcome.
+    if (idle === undefined || (busy !== undefined && busy >= idle) || (startedAt !== undefined && idle < startedAt)) {
+      return { state: "running" }
+    }
     if (!host.context || info.outcome !== "succeeded") return { state: "failed" }
     const history = await host.context(request)
     let calls = 0
     let text = ""
+    let latestPrompt: number | undefined
+    let awaitingAssistant = false
     for (const entry of history) {
       const message = record(entry)
       if (message?.type === "user") {
         text = ""
         calls = 0
+        latestPrompt = millis(record(message.time)?.created)
+        awaitingAssistant = true
       }
       if (message?.type !== "assistant") continue
+      awaitingAssistant = false
       // A malformed final assistant record cannot confirm an earlier answer.
       if (!Array.isArray(message.content)) {
         text = ""
@@ -70,6 +79,7 @@ export function childTaskReader(host: Pick<SessionDomain, "get" | "context">): N
     const latest = await host.get(request)
     if (latest.id !== child || latest.parentID !== parent) return { state: "missing" }
     if (millis(latest.time?.busy) !== busy || millis(latest.time?.idle) !== idle) return { state: "running" }
+    if (awaitingAssistant || (startedAt !== undefined && (latestPrompt === undefined || latestPrompt < startedAt))) return { state: "running" }
     if (latest.outcome !== "succeeded" || !text.trim() || Buffer.byteLength(text) > 256 * 1024) return { state: "failed" }
     return { state: "complete", text, calls }
   }

@@ -40,6 +40,17 @@ export const DEFAULT_NATIVE_MEDIA: NativeMediaOptions = Object.freeze({
   restrictAttachmentTools: false,
 })
 
+// Each of these wire IDs read both an original document's text and an
+// image-only page with OpenCode's authorized PDF page reader. The original
+// file alone does not establish that the service can expose a scan.
+const PAGE_READER_MODELS = [
+  "auto-smart", "composer-2.5", "grok-4.6", "grok-4.7",
+  "claude-haiku-4-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6",
+  "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+  "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol",
+  "muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0",
+] as const
+
 export type NativeAccess = { pdf: boolean; pdfPages?: boolean; video: boolean; generatedVideo: boolean }
 export type NativeDocument = { data: Uint8Array; mimeType: "application/pdf"; filename: string }
 export type NativeVideo = { data: Uint8Array; mimeType: "video/mp4" | "video/webm"; filename: string; fps?: number }
@@ -64,7 +75,7 @@ export function modelMatches(patterns: readonly string[] | undefined, wireId: st
  * off. An object overrides only the fields it sets. A result that enables
  * nothing is `undefined`.
  */
-export function parseNativeMedia(value: unknown): NativeMediaOptions | undefined {
+export function parseNativeMedia(value: unknown, readerInstalled?: boolean): NativeMediaOptions | undefined {
   if (value === false) return
   const options = asRecord(value) ?? {}
   const defaults = DEFAULT_NATIVE_MEDIA
@@ -72,13 +83,15 @@ export function parseNativeMedia(value: unknown): NativeMediaOptions | undefined
     ? v.filter((s): s is string => typeof s === "string" && MODEL_PATTERN.test(s)) : [...fallback ?? []]
   const flag = (v: unknown, fallback: boolean | undefined): boolean => typeof v === "boolean" ? v : fallback === true
   const pdfModels = list(options.pdfModels, defaults.pdfModels)
+  const pdfPages = readerInstalled !== false && flag(options.pdfPages, defaults.pdfPages)
+  if (readerInstalled && pdfPages && !Array.isArray(options.pdfModels)) pdfModels.push(...PAGE_READER_MODELS)
   const videoModels = list(options.videoModels, defaults.videoModels)
   const originalImages = options.originalImages === true
   const generatedVideo = flag(options.generatedVideo, defaults.generatedVideo)
   const imagePaths = flag(options.imagePaths, defaults.imagePaths)
   const caps = attachmentCaps(options)
   if (pdfModels.length || videoModels.length || generatedVideo || imagePaths || originalImages || Object.keys(caps).length) {
-    return { ...caps, pdfModels, pdfPages: flag(options.pdfPages, defaults.pdfPages), videoModels, imagePaths, generatedVideo,
+    return { ...caps, pdfModels, pdfPages, videoModels, imagePaths, generatedVideo,
       ...(originalImages ? { originalImages: true } : {}),
       // Reject an invalid setting only on a video turn. Plugin setup must still expose the other models.
       ...(options.videoFps !== undefined ? { videoFps: typeof options.videoFps === "number" ? options.videoFps : NaN } : {}),

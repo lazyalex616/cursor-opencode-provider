@@ -19,6 +19,7 @@ export function isOwedCursorExec(pending: PendingExec): boolean {
 
 export function abortsPendingExec(session: CursorSession, control: Record<string, unknown>): boolean {
   const id = (control.abort as { id?: number } | undefined)?.id
+  if (typeof id === "number" && session.childWaits?.has(id)) return true
   const pending = typeof id === "number" ? session.pending.get(id) : undefined
   return !!pending && isOwedCursorExec(pending) && pending.state === "pending" && !pending.aborted
 }
@@ -28,6 +29,11 @@ export function abortsPendingExec(session: CursorSession, control: Record<string
 export function withdrawExec(session: CursorSession, control: Record<string, unknown>, where: string): boolean {
   const id = (control.abort as { id?: number } | undefined)?.id
   if (typeof id !== "number") return false
+  const abortWait = session.childWaits?.get(id)
+  if (abortWait) {
+    abortWait()
+    return false
+  }
   const state = session.replaySafety ??= {}
   if (dropHeldExec(session.stepOrder, id)) {
     state.historyRebaseUnsafe = true
@@ -83,6 +89,7 @@ export function stopRun(session: CursorSession, reason: string, hooks: StopHooks
 
 async function cancelRun(session: CursorSession, reason: string, hooks: StopHooks, graceMs: number): Promise<void> {
   session.hostInterrupted = reason
+  for (const abort of session.childWaits?.values() ?? []) abort()
   if (session.openCodeSessionId) hooks.discardQueuedShellNotes(session.openCodeSessionId)
   forgetRetryBudget(session.openCodeSessionId)
   dropLostRequest(session.openCodeSessionId)

@@ -1,5 +1,6 @@
 import type { CursorProviderError } from "./errors.js"
 import { trace } from "./debug.js"
+import { injectionEcho } from "./protocol/injection-echo.js"
 import { readAllFieldsStrict, type StrictRawField } from "./protocol/struct.js"
 
 export type ReplayBarrierReason =
@@ -37,7 +38,7 @@ export type RunInjection = {
 export type AppendedInjection = { kind: "steer"; injectionId: string } | { kind: "note"; injectionId: string; notes: string[] }
 
 /** Past this many tracked injections a Run's echoes are no longer matched (fail closed). */
-const MAX_RUN_INJECTIONS = 64
+export const MAX_RUN_INJECTIONS = 64
 const MAX_APPENDED_INJECTIONS = 128
 
 /** Remember an injection before writing it, so its echo can be recognized. */
@@ -108,8 +109,8 @@ export type ReplaySafetyState = {
   announcedCalls?: string[]
   /** Only strict inline catalog lookups qualify; spilled catalogs remain barriers. */
   catalogCalls?: Record<string, "started" | "completed">
-  /** Cursor-side AwaitShell starts and their matching completions. */
-  waitCalls?: Record<string, { args: string; completed?: true }>
+  /** AwaitShell timeout/sleep completions and waits that ended with other information. */
+  waitCalls?: Record<string, { args: string; completed?: true; ended?: true }>
   /** History cannot represent opaque interactions, unknown frames or unclaimed display work. */
   historyRebaseUnsafe?: boolean
   /**
@@ -173,7 +174,7 @@ export class AttemptReplaySafety {
   private otherBarrier = false
   private emittedOutput = false
   private readonly inherited: boolean
-  /** This attempt's execs, each such a barrier until it proves to be a spill write. */
+  /** This attempt's execs until an answer proves the model learned nothing new. */
   private readonly barrierExecs = new Set<unknown>()
 
   constructor(
@@ -208,6 +209,16 @@ export class AttemptReplaySafety {
     }
     const claimed = !!lifecycle && !!this.state.execs?.some((exec) => claimsCall(exec, lifecycle.callId))
     if (lifecycle?.kind === "completed" && claimed) {
+      // An open AwaitShell can claim its own terminal polls. A wake, match or
+      // exit conveys a result that the host's command history cannot reproduce.
+      const polled = this.state.waitCalls?.[lifecycle.callId]
+      if (polled && !polled.completed && !polled.ended) {
+        if (polled.args === lifecycle.waitArgs) polled.completed = true
+        else {
+          polled.ended = true
+          this.mark("display-tool-lifecycle", true)
+        }
+      }
       trace(`replay: display completion of claimed callId=${lifecycle.callId} sessionId=${this.sessionId}`)
       return
     }
@@ -259,6 +270,15 @@ export class AttemptReplaySafety {
     if (exec) exec.answer = answer
     // The model learns nothing from a spill write, so one after the last host result loses nothing.
     if (answer === "spill-write") this.barrierExecs.delete(id)
+  }
+
+  /** Only a poll of the shell named by the open wait is redundant. A terminal
+   * result can replace the model's completion notice, so keep it as a barrier. */
+  recordTerminalRead(id: number, showedEnd: boolean, readsShellOf: (waitArgs: string) => boolean): void {
+    this.recordProviderAnswer(id, "terminal-read")
+    const callId = this.state.execs?.find(exec => exec.sessionId === this.sessionId && exec.id === id)?.callId
+    const wait = callId === undefined ? undefined : this.state.waitCalls?.[callId]
+    if (!showedEnd && wait && !wait.completed && !wait.ended && readsShellOf(wait.args)) this.barrierExecs.delete(id)
   }
 
   /** An abort that arrived before delivery can sit in the queue until after it.
@@ -503,11 +523,6 @@ export type ReplayFrameAnalysis = {
 
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true })
 
-// Cursor's echo of an injection carries, besides text #1 and message_id #2, a
-// flag and two timestamps (#24–#26, varints) in a recorded 2026 frame; the
-// shipped CLI descriptors this client follows predate them.
-const APPENDED_ECHO_METADATA = [24, 25, 26]
-
 /**
  * `UserMessageAppendedUpdate.user_message` holding only what a client
  * `user_context` injection sends (text #1 and message_id #2, each once) plus
@@ -518,13 +533,9 @@ const APPENDED_ECHO_METADATA = [24, 25, 26]
  */
 function appendedEcho(topLevel: StrictRawField | undefined): AppendedUserMessage | undefined {
   const update = nestedFields(topLevel, 1).find((field) => field.fn === 6)!
-  const message = readAllFieldsStrict(readAllFieldsStrict(update.bytes!)![0]!.bytes!)
-  if (!message
-    || !message.every((field) => [1, 2].includes(field.fn) ? field.wt === 2 : APPENDED_ECHO_METADATA.includes(field.fn) && field.wt === 0)
-    || ![1, 2, ...APPENDED_ECHO_METADATA].every((fn) => message.filter((field) => field.fn === fn).length <= 1)) return undefined
-  const text = message.find((field) => field.fn === 1)?.bytes
-  const id = message.find((field) => field.fn === 2)?.bytes
-  if (!text?.length || !id?.length) return undefined
+  const echo = injectionEcho(readAllFieldsStrict(readAllFieldsStrict(update.bytes!)![0]!.bytes!))
+  if (!echo) return undefined
+  const { id, text } = echo
   try {
     return { messageId: strictUtf8.decode(id), text: strictUtf8.decode(text) }
   } catch {

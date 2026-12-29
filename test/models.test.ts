@@ -480,6 +480,18 @@ describe("modelInfoToConfig (context window selection)", () => {
     expect(cfg.limit).toEqual({ context: 1_000_000, output: 128_000 })
   })
 
+  it("uses the same output budget for a native 1M window and a dedicated 1M tier", () => {
+    const models = mapAvailableModelsResponse({ models: [
+      { name: "gemini-3.8-flash", contextTokenLimit: 1_000_000 },
+      { name: "gemini-3.1-pro", contextTokenLimit: 1_000_000 },
+      { name: "glm-5p3" }, { name: "glm-5p3-flash" },
+      { name: "test-smaller", contextTokenLimit: 500_000 },
+    ] })
+    const config = modelsToConfig(models)
+    for (const { id } of models.slice(0, -1)) expect(config[id].limit, id).toEqual({ context: 1_000_000, output: 128_000 })
+    expect(config["test-smaller"].limit).toEqual({ context: 500_000, output: 32_000 })
+  })
+
   it("keeps inner text while stripping markup from display names", () => {
     const cfg = modelInfoToConfig({
       ...base,
@@ -1693,6 +1705,34 @@ describe("model cache integrity", () => {
     expect(calls).toEqual(["first", "second"])
     expect(results.map(result => result.models[0]?.id)).toEqual(["first", "first", "second"])
     expect((await readCache(directory))?.models[0]?.id).toBe("second")
+  })
+
+  it("keeps a shared recheck alive for the other Location when one login changes", async () => {
+    const directory = await tempDir()
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let calls = 0
+    using server = Bun.serve({
+      port: 0,
+      async fetch() {
+        calls++
+        entered.resolve()
+        await gate.promise
+        return Response.json({ models: [{ name: "kept" }] })
+      },
+    })
+    const options = { baseURL: server.url.origin, forceRefresh: true }
+    const client = new AbortController()
+    const first = discoverModelCache("first", directory, { ...options, signal: client.signal })
+    const other = discoverModelCache("first", directory, options)
+    try {
+      await entered.promise
+      client.abort()
+      await expect(first).rejects.toMatchObject({ name: "AbortError" })
+    } finally { gate.resolve() }
+    expect((await other).models[0]?.id).toBe("kept")
+    expect(calls).toBe(1)
+    expect((await readCache(directory))?.models[0]?.id).toBe("kept")
   })
 
   it("runs an account refresh after an older in-flight cache write", async () => {

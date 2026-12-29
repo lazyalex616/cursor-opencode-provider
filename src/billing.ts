@@ -27,6 +27,7 @@
  */
 import type { LanguageModelV3Usage } from "@ai-sdk/provider"
 import { processShared } from "./process-shared.js"
+import { isFastParameter } from "./model-metadata.js"
 import { costForPrompt, getCursorModelCost, hasCursorFastPricing, type OpenCodeModelCost } from "./pricing.js"
 import { buildLanguageModelV3UsageFromCounters, type CursorUsageCounters } from "./usage.js"
 
@@ -51,7 +52,7 @@ export function cursorPricingId(
   wireModelId: string,
   parameterValues: ReadonlyArray<{ id: string; value: string }>,
 ): string {
-  const fast = parameterValues.some((parameter) => parameter.id === "fast" && parameter.value === "true")
+  const fast = parameterValues.some(isFastParameter)
   return fast && hasCursorFastPricing(wireModelId) ? `${wireModelId}-fast` : wireModelId
 }
 

@@ -349,7 +349,9 @@ export type CursorSession = {
   /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
   mediaRequest?: { scope: string; bytes: number }
   /** The original user action owns the clip receipt across checkpoint resumes. */
-  videoTurn?: { messageId: string; hashes: readonly string[]; followups?: Set<string> }
+  videoTurn?: { messageId: string; hashes: readonly string[] }
+  /** Digests of this turn's text-only steers and notes after a video attachment. */
+  videoFollowups?: Map<string, string>
   /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */
   videoInput?: { limit: number; maxSeconds: number; fps?: number }
   /** Blob graph size including clips attached since the last stored checkpoint. */
@@ -453,9 +455,16 @@ export type CursorSession = {
   hostToolDialect?: HostToolDialect
   /** Spawnable host agents extracted from this turn's Task/Actor definition. */
   subagentCatalog?: HostSubagentCatalog
+  /** Only set by a host with a live model catalog. */
+  resolveChildModel?: (model: string) => Promise<string | undefined>
   /** Only IDs returned by delivered native Task results on this Run may be awaited. */
   childTaskIds?: Set<string>
-  readChildTask?: (parent: string, child: string) => Promise<
+  /** Start of the latest host call whose receipt we delivered for this child. */
+  childTaskStarts?: Map<string, number>
+  /** One cancellation callback per wait owned by the current wire stream. */
+  childWaits?: Map<number, () => void>
+  resumeAfterChildWait?: () => void
+  readChildTask?: (parent: string, child: string, startedAt?: number) => Promise<
     { state: "running" | "missing" | "failed" } |
     { state: "complete"; text: string; calls: number }
   >
@@ -1087,6 +1096,8 @@ export class SessionManager {
     session.deferredTerminalReason = null
     const old = session.stream
     session.stream = next
+    for (const stop of session.childWaits?.values() ?? []) stop()
+    session.childWaits?.clear()
     // A follow-up can reuse the session object, never the previous wire's
     // exception for a post-delivery cancellation.
     for (const exec of session.replaySafety?.execs ?? []) delete exec.resultAfterFrame
@@ -1098,6 +1109,7 @@ export class SessionManager {
     // A resend keeps its Run id. A new Run must earn its own child receipts.
     if (runId !== undefined && runId !== session.runId) {
       session.childTaskIds = undefined
+      session.childTaskStarts = undefined
       session.runId = runId
     }
     session.frames = next.frames()[Symbol.asyncIterator]()
@@ -1132,6 +1144,8 @@ export class SessionManager {
   ): void {
     if (session.closed) return
     session.closed = true
+    for (const stop of session.childWaits?.values() ?? []) stop()
+    session.childWaits?.clear()
     releaseRunAwaitShellCalls(session.sessionId)
     session.closeError = error ?? session.closeError ?? null
     trace(`sessionManager.close: reason=${reason} pendingCount=${session.pending.size} blobs=${session.blobs.size}`)

@@ -1,5 +1,6 @@
 import { acknowledgeHostHistoryRewrite, awaitHostHistoryRewrite, pendingHostHistoryRewrite } from "./host-history-rewrite.js"
 import { processShared } from "./process-shared.js"
+import { untilAborted } from "./deadline.js"
 import fs from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
@@ -10,6 +11,7 @@ import { isOfflineFailure, retrySleep, startOfflineWait, waitOffline, type Offli
 import { ResumeText, RunDisplay } from "./narration.js"
 import { rememberBounded } from "./values.js"
 import { admitExec, answerControl } from "./run-exec.js"
+import { awaitChildTask, childWaitRefusal, childWaitRequest } from "./child-task.js"
 import { dispatchInteraction } from "./run-interaction.js"
 import { confirmExecDelivery, historyRecovery } from "./run-recovery.js"
 import { abortsPendingExec, cancelsInFlight, HOST_INTERRUPT_GRACE_MS, isOwedCursorExec, stopRun, waitUntilNotPumping, withdrawExec } from "./run-cancellation.js"
@@ -457,6 +459,7 @@ import {
   markRunInjectionDelivered,
   soleExecAbortId,
   takeAppendedInjection,
+  MAX_RUN_INJECTIONS,
   trackRunInjection,
   type ReplayToolLifecycle,
 } from "./replay-safety.js"
@@ -1446,7 +1449,7 @@ async function resolveCompactionTarget(
   const picked = extractCursorVariantParameters(providerOptions)
   const cursorModelId = resolveCursorWireModelId(providerOptions, modelId)
   const hintMaxMode = !!(providerOptions?.maxMode ?? false)
-  const modelInfo = (await loadAvailableModels(opencodeGlobalCacheDir()))?.find((m) => m.id === cursorModelId)
+  const modelInfo = (await loadAvailableModels(opencodeGlobalCacheDir(), options))?.find((m) => m.id === cursorModelId)
   const parameterValues = resolveVariantParameters(modelInfo, {
     reasoningEffort: typeof providerOptions?.reasoningEffort === "string" ? providerOptions.reasoningEffort : undefined,
     maxMode: hintMaxMode,
@@ -2755,6 +2758,7 @@ export async function pumpWithRecovery(input: {
     )
     if (recovery.kind === "resume") {
       if (heldVideos?.size) next.videoInjections = heldVideos
+      if (next.videoTurn || heldVideos?.size) next.videoFollowups = pumpedSession.videoFollowups
       for (const [key, data] of turnReadOnlyBlobs ?? []) next.blobs.set(key, data)
       next.replaySafety = {
         ...pumpedSession.replaySafety,
@@ -3796,7 +3800,7 @@ async function startSession(
       })
     }
   }
-  const availableModels = await loadAvailableModels(cacheDir)
+  const availableModels = await loadAvailableModels(cacheDir, options)
 
   const agentBaseUrl = await resolveRunAgentBaseUrl(token, options)
 
@@ -4096,6 +4100,7 @@ async function startSession(
     },
     openCodeSessionId: ephemeralRun || isCompaction ? undefined : sessionKey,
     readChildTask: ephemeralRun || isCompaction ? undefined : options.readChildTask,
+    resolveChildModel: ephemeralRun || isCompaction ? undefined : options.resolveChildModel,
     mediaRequest,
     stoppedWithSessionId: lifecycle || sessionGenerate ? undefined : sessionKey,
     ...(sessionGenerate ? { readOnlyConversation: true } : {}),
@@ -5582,6 +5587,8 @@ async function deliverContinuationResultsNow(
     }
     // A provider notice about this one result rides on it as postToolUse hook
     // context (e.g. images a read could not keep).
+    if (pending.resultField === "subagent_result" && typeof pending.resultMetadata?.hostChildID === "string"
+      && !r.error && !r.refusal && !r.interrupted && r.output) resultNotices.push(r.output)
     const hookContexts = hostNoteHookContexts([...(r.notices ?? []), ...resultNotices])
     const notedFrames = hookContexts.length > 0
       ? attachHookAdditionalContexts(frames, hookContexts)
@@ -5606,7 +5613,11 @@ async function deliverContinuationResultsNow(
     if (session.readChildTask && pending.toolName === "subagent" && !pending.bridged
       && outcome.framesWritten > 0 && !r.error && !r.refusal && !r.interrupted) {
       const child = pending.resultMetadata?.hostChildID
-      if (typeof child === "string") (session.childTaskIds ??= new Set()).add(child)
+      if (typeof child === "string") {
+        (session.childTaskIds ??= new Set()).add(child)
+        const starts = session.childTaskStarts ??= new Map()
+        starts.set(child, Math.max(starts.get(child) ?? 0, pending.registeredAt))
+      }
     }
     if (session.nativeMedia && resultHasMedia && outcome.framesWritten > 0) {
       for (const bytes of frames) observeMediaWire(session.openCodeSessionId, "read", bytes)
@@ -5853,6 +5864,16 @@ async function attachStagedVideo(
   return undefined
 }
 
+/** Reuse a digest only after checking the clip in its own top-level turn. */
+function checkVideo(session: CursorSession, checkpoint: Uint8Array | undefined) {
+  const attached = new Map<string, string>()
+  const resolve = (id: Uint8Array) => session.blobs.get(Buffer.from(id).toString("hex")) ?? getConversationBlob(session.conversationId, id)
+  for (const video of session.videoInjections?.values() ?? []) {
+    if (!video.failed) attached.set(video.messageId, video.hash)
+  }
+  return (id: string, hashes: readonly string[]) => videoReceipt(checkpoint, id, hashes, resolve, session.videoFollowups, attached)
+}
+
 /**
  * The attached clips `checkpoint` holds, for the Run that resumes it. Each other
  * clip is lost with the cut Run: add a note for the model, once.
@@ -5861,9 +5882,10 @@ function splitAttachedVideos(
   session: CursorSession, checkpoint: Uint8Array, notes: HostNoteBatch[],
 ): NonNullable<CursorSession["videoInjections"]> {
   const held: NonNullable<CursorSession["videoInjections"]> = new Map()
+  const verify = checkVideo(session, checkpoint)
   for (const [id, video] of session.videoInjections ?? []) {
     if (video.failed) continue
-    if (videoReceipt(checkpoint, video.messageId, [video.hash], blob => getConversationBlob(session.conversationId, blob), () => true)) {
+    if (verify(video.messageId, [video.hash])) {
       held.set(id, video)
       continue
     }
@@ -5879,18 +5901,16 @@ function videosConfirmed(session: CursorSession): boolean {
   const attached = [...(session.videoInjections?.values() ?? [])]
   if (!session.videoTurn && !attached.some(video => !video.failed)) return true
   const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
-  const resolve = (id: Uint8Array) => getConversationBlob(session.conversationId, id)
+  const verify = checkVideo(session, checkpoint)
   let confirmed = true
   if (session.videoTurn) {
     const { messageId, hashes } = session.videoTurn
-    const own = new Set(attached.map(video => video.messageId))
-    for (const id of session.videoTurn.followups ?? []) own.add(id)
-    confirmed = videoReceipt(checkpoint, messageId, hashes, resolve, id => own.has(id))
+    confirmed = verify(messageId, hashes)
     trace(`native video: checkpoint matched=${confirmed} originals=${hashes.length}`)
   }
   for (const video of attached) {
     if (video.failed) continue
-    const matched = videoReceipt(checkpoint, video.messageId, [video.hash], resolve, () => true)
+    const matched = verify(video.messageId, [video.hash])
     trace(`native video: checkpoint matched=${matched} attached=${video.messageId}`)
     confirmed &&= matched
   }
@@ -5909,12 +5929,12 @@ function applyVideoInjectionState(session: CursorSession, injectionId: string | 
 }
 
 // Cursor stores both host notes and user steers as later top-level messages.
-// The replay tracker consumes echoes, so keep only our generated IDs with
-// the video receipt across tool steps and resumes. Unknown turns still fail.
-function trackVideoFollowup(session: CursorSession, messageId: string): void {
-  if (!session.videoTurn) return
-  const ids = session.videoTurn.followups ??= new Set()
-  if (ids.size < 1024) ids.add(messageId)
+// Replay consumes the echo before TurnEnded, so retain a bounded set of
+// text digests with the video across tool steps and checkpoint resumes.
+function trackVideoFollowup(session: CursorSession, messageId: string, text: string): void {
+  if (!session.videoTurn && !session.videoInjections?.size) return
+  const hashes = session.videoFollowups ??= new Map()
+  if (hashes.size < MAX_RUN_INJECTIONS) hashes.set(messageId, imageContentHash(Buffer.from(text)))
 }
 
 /** Send a host note as Cursor SDK `Run.steer` does, and track it until checkpointed. */
@@ -5925,7 +5945,7 @@ async function writeHostNotes(session: CursorSession, notes: readonly string[], 
   const messageId = crypto.randomUUID()
   const sessionKey = session.openCodeSessionId
   if (sessionKey) trackHostNoteInjection(sessionKey, injectionId, [...notes], session, order)
-  trackVideoFollowup(session, messageId)
+  trackVideoFollowup(session, messageId, text)
   trackRunInjection(session.injections ??= [], { kind: "note", injectionId, messageId, text, notes: [...notes] })
   await writeWithBackpressure(session.stream, encodeMessage("AgentClientMessage", {
     conversation_action: {
@@ -6328,7 +6348,7 @@ function injectHostSteer(session: CursorSession, steer: HostSteer): boolean {
     return false
   }
   const messageId = crypto.randomUUID()
-  trackVideoFollowup(session, messageId)
+  trackVideoFollowup(session, messageId, steer.text)
   trackRunInjection(session.injections ??= [], { kind: "steer", injectionId, messageId, text: steer.text })
   // While it waits behind another write, the host may withdraw it, or its Run may end or be replaced.
   writeWithBackpressure(stream, encodeMessage("AgentClientMessage", {
@@ -6743,7 +6763,11 @@ function appendedInjectionsInRebuild(failed: CursorSession, prompt: LanguageMode
   return true
 }
 
-async function loadAvailableModels(cacheDir: string): Promise<ModelInfo[] | undefined> {
+async function loadAvailableModels(cacheDir: string, options: CreateCursorOptions): Promise<readonly ModelInfo[] | undefined> {
+  // Another Location may replace the shared file before this Location's
+  // picker accepts a refresh. Validate against the same published generation.
+  const published = options.getPublishedModels?.()
+  if (published?.length) return published
   const filePath = cacheFilePath(cacheDir)
   let generation = "missing"
   try {
@@ -6818,8 +6842,13 @@ async function nextFrameWithSemanticDeadline(
       timer = setTimeout(check, ms)
       timer.unref?.()
     }
-    timer = setTimeout(check, remainingMs)
-    timer.unref?.()
+    // The server may legitimately be waiting for our child reply. Keep reading
+    // controls and resume the idle deadline after the last reply drains.
+    if (session.childWaits?.size) session.resumeAfterChildWait = check
+    else {
+      timer = setTimeout(check, remainingMs)
+      timer.unref?.()
+    }
   })
   session.semanticDeadlineCancel = () => {
     rejectCancelled?.(
@@ -6835,6 +6864,7 @@ async function nextFrameWithSemanticDeadline(
     return result
   } finally {
     if (timer) clearTimeout(timer)
+    session.resumeAfterChildWait = undefined
     session.semanticDeadlineCancel = null
   }
 }
@@ -8154,13 +8184,23 @@ export async function pump(
       const control = await answerControl(session, esm, esmId, access.descriptors, (error, operation) => {
         rethrowTransportWriteFailure(error)
         return failRunProtocol(`Cursor ${operation} reply failed`, RUN_REPLY_FAILED)
-      }, !isPlanTurnEnding() && advertisedToolNameSet.has("subagent"))
+      })
       if (!control) {
         replaySafety.markBarrier("non-control-exec", esmId)
         const displayCallId = execDisplayId
         const orderedCallId = displayCallId ?? `cursor_${session.sessionId}_${esmId}`
         const disposeExecCall = () => disposeParallelCall(displayCallId
           ?? (session.stepOrder?.calls.has(orderedCallId) ? orderedCallId : undefined), true)
+        const wait = childWaitRequest(esm)
+        if (wait) {
+          const refusal = childWaitRefusal(session, esmId, wait)
+          if (refusal) await writeExecFrames(refusal, `refuse subagent wait id=${esmId}`)
+          else void awaitChildTask(session, esmId, wait, () => !isPlanTurnEnding() && advertisedToolNameSet.has("subagent"))
+          if (displayCallId) session.displayToolCalls.delete(displayCallId)
+          disposeExecCall()
+          if (closeIfParallelStepComplete()) return
+          continue
+        }
         // A refused exec is final for its announced row, on every refusal path.
         const rejectExec = async (parsed: ParsedExecRequest, reason: string, label: string, unread = false) => {
           const row = earlyRows.claim(displayCallId)
@@ -8195,13 +8235,17 @@ export async function pump(
         if (runtimeMessages) {
           // Stored or refused, and also when this reply is lost: the model learns nothing from it.
           if (isSpillWrite(esm, session.requestContext)) replaySafety.recordProviderAnswer(esmId, "spill-write")
+          // Classify even a poll whose reply never makes it back to the server.
+          const terminalRead = isTerminalRecordRead(esm, session.requestContext)
+          if (terminalRead) {
+            const polled = shellIdFromTerminalPath((esm.read_args as { path: string }).path)
+            replaySafety.recordTerminalRead(esmId, completedTerminal !== undefined,
+              wait => polled !== undefined && shellIdFromWaitArgs(wait) === polled)
+          }
           for (const message of runtimeMessages) {
             await writeWithBackpressure(session.stream, message, `runtime metadata reply id=${esmId}`)
           }
-          if (isTerminalRecordRead(esm, session.requestContext)) {
-            replaySafety.recordProviderAnswer(esmId, "terminal-read")
-            noteTerminalRead(session, completedTerminal)
-          }
+          if (terminalRead) noteTerminalRead(session, completedTerminal)
           if (displayCallId) session.displayToolCalls.delete(displayCallId)
           disposeExecCall()
           if (closeIfParallelStepComplete()) return
@@ -8264,6 +8308,16 @@ export async function pump(
             continue
           }
           remapNativeSubagentForCatalog(parsed, advertisedToolNameSet, session.subagentCatalog)
+          const childModel = (esm.subagent_args as { model_id?: string } | undefined)?.model_id
+          if (childModel && childModel !== "default" && !parsed.localError && parsed.resultField === "subagent_result"
+            && parsed.toolName === "subagent" && session.allowTools && advertisedToolNameSet.has("subagent")) {
+            const choice = session.subagentCatalog?.acceptsModel && session.resolveChildModel
+              ? await untilAborted(session.resolveChildModel(childModel), abortSignal).catch(() => undefined) : undefined
+            if (session.hostInterrupted) stopForHostInterrupt()
+            if (session.closed || abortSignal?.aborted) return
+            if (choice) parsed.args.model = choice
+            else parsed.localError = "The requested subagent model or variant is unavailable in the current OpenCode catalog."
+          }
           // SubagentArgs has no description; Cursor's real title lives on the
           // correlated display TaskToolCall. Prefer that over the 5-word prompt slice.
           if (displayCallId && (parsed.toolName === "task" || parsed.toolName === "subagent")) {
@@ -8810,9 +8864,10 @@ export async function pump(
     }
     } catch (e) {
       if (e instanceof CursorProviderError) {
+        const failure = finalizeFailure(e)
         settleOpenEarlyRows()
-        if (finishInterruptedTools("remote-error", e)) return
-        throw e
+        if (finishInterruptedTools("remote-error", failure)) return
+        throw failure
       }
       if (requiredChannel) {
         failRunProtocol(`Cursor ${requiredChannel} request could not be handled`, RUN_REQUEST_UNSUPPORTED)
@@ -9062,13 +9117,12 @@ export async function decodeTrailingToolImages(
       continue
     }
     const pdfEnabled = session.nativeMedia?.pdf
-    const containsPdf = pdfEnabled && result.media?.some(isPdfPart)
+    const containsPdf = result.media?.some(isPdfPart) || (pending.toolName === "read" && readMediaKind(result.output) === "pdf")
     const requested = pending.resultMetadata?.path
     const upload = pdfEnabled && typeof requested === "string" && path.isAbsolute(requested)
       ? session.nativeMedia?.uploads.get(uploadKey(requested)) : undefined
     const pages = session.nativeMedia?.pdfPages && pending.resultField === "mcp_result" && pending.toolName === "read"
-    if (pdfEnabled && (pending.resultField === "read_result" || pages)
-      && (containsPdf || upload || readMediaKind(result.output) === "pdf")) {
+    if (pdfEnabled && (pending.resultField === "read_result" || pages) && (containsPdf || upload)) {
       let pdfData: Uint8Array
       try {
         if (pending.toolName !== "read" || result.toolName !== "read" || result.media?.length !== 1
@@ -9111,11 +9165,11 @@ export async function decodeTrailingToolImages(
       }
       continue
     }
-    if (!result.media?.length) {
+    if (!result.media?.length && !containsPdf) {
       decoded.push(result)
       continue
     }
-    const { images, hashes, omittedCount } = await extractCursorToolResultImages(result.media, {
+    const { images, hashes, omittedCount } = await extractCursorToolResultImages(result.media ?? [], {
       signal, maxBytes: remaining, maxImages: pending.resultField === "read_result" ? 1 : undefined,
     })
     remaining -= images.reduce((total, image) => total + image.data.length, 0)

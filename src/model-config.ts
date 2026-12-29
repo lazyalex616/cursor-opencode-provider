@@ -10,7 +10,7 @@ import {
   type ModelVariant,
 } from "./models.js"
 import { applyCursorModelCost, hasCursorFastPricing } from "./pricing.js"
-import { cursorModelReadsImages, getDocumentedCursorModelContext } from "./model-metadata.js"
+import { cursorModelReadsImages, getDocumentedCursorModelContext, isFastParameter } from "./model-metadata.js"
 
 /**
  * Cursor `ModelInfo` → OpenCode model-config mapping.
@@ -144,7 +144,7 @@ function modelInfoVariants(
     }
     const flags = [
       params.thinking === "true" ? "Thinking" : "",
-      !fastEntry && params.fast === "true" ? "Fast" : "",
+      !fastEntry && isFastVariant(v) ? "Fast" : "",
     ].filter(Boolean).join(" ")
     // Both OpenCode majors reserve the variant id "default" for "no variant
     // override", so a variant keyed "default" would never apply its params.
@@ -169,7 +169,7 @@ function modelInfoVariants(
     if (ctx !== 0) return ctx
     const effort = effortRank(a.variant.parameterValues) - effortRank(b.variant.parameterValues)
     if (effort !== 0) return effort
-    return Number(a.params.fast === "true") - Number(b.params.fast === "true")
+    return Number(isFastVariant(a.variant)) - Number(isFastVariant(b.variant))
   })
 
   for (const { key, variant } of labeled) {
@@ -187,7 +187,7 @@ function isLongContextVariant(v: ModelVariant): boolean {
 }
 
 function isFastVariant(v: ModelVariant): boolean {
-  return v.parameterValues.some((p) => p.id === "fast" && p.value === "true")
+  return v.parameterValues.some(isFastParameter)
 }
 
 type ContextTier = "base" | "long" | number
@@ -297,7 +297,8 @@ export function modelInfoToConfig(
   // thinking budgets use limit.output. models.dev 1M peers advertise
   // 64k–128k output — a tiny cap makes long-context sessions feel broken
   // even when the 1M input window is correct.
-  const output = contextTier === "long" ? 128_000 : 32_000
+  // A native million-token model may have no separate long-context variant.
+  const output = context >= 1_000_000 ? 128_000 : 32_000
   const readsImages = cursorModelReadsImages(mi.id)
   const config: Record<string, any> = {
     name,

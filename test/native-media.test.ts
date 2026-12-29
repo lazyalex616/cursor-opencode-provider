@@ -78,6 +78,32 @@ describe("native media defaults", () => {
     expect(parseNativeMedia({ pdfModels: [], videoModels: [], generatedVideo: false, imagePaths: false })).toBeUndefined()
   })
 
+  it("exposes verified PDF page reads only with the packaged reader and an automatic list", () => {
+    const enabled = parseNativeMedia({ originalImages: true }, true)
+    const absent = parseNativeMedia({}, false)
+    const disabled = parseNativeMedia({ pdfPages: false }, true)
+    const explicit = parseNativeMedia({ pdfModels: ["claude-sonnet-5-6"] }, true)
+    const verified = ["auto-smart", "grok-4.6", "grok-4.7", "composer-2.5", "claude-opus-5-5", "claude-opus-5-6",
+      "claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "gpt-5.6-sol", "gpt-6-sol",
+      "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.2-astra", "gpt-5.6-terra", "gpt-6.1-terra", "gpt-5.6-luna",
+      "gpt-6-luna", "muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0"]
+    const catalog = modelsToCatalogModelMap(verified.map(id => ({ id, displayName: id, supportsAgent: true, variants: [] })), enabled)
+    for (const id of verified) {
+      expect(nativeAccess(enabled, id), id).toMatchObject({ pdf: true, pdfPages: true, video: false })
+      expect(catalog[id]?.capabilities.input, id).toContain("pdf")
+      expect(catalog[id]?.capabilities.input, id).not.toContain("audio")
+      for (const options of [absent, disabled, parseNativeMedia({ pdfModels: [] }, true), parseNativeMedia(false, true)]) {
+        expect(nativeAccess(options, id).pdf, id).toBe(false)
+      }
+      expect(nativeAccess(explicit, id).pdf, id).toBe(id === "claude-sonnet-5-6")
+    }
+    expect(nativeAccess(absent, videoModel)).toMatchObject({ pdf: true, pdfPages: false, video: true })
+    expect(nativeAccess(parseNativeMedia({ pdfModels: ["composer-2.5"] }, false), "composer-2.5"))
+      .toMatchObject({ pdf: true, pdfPages: false })
+    expect(nativeAccess(enabled, "claude-sonnet-5-6-experimental").pdf).toBe(false)
+    expect(nativeAccess(enabled, "gpt-6.3-astra").pdf).toBe(true)
+  })
+
   it("matches exact ids and trailing-star prefixes only", () => {
     expect(modelMatches(["gpt-6.3-astra"], "gpt-6.3-astra")).toBe(true)
     expect(modelMatches(["gpt-6.3-astra"], "gpt-6.3-astra-1m")).toBe(false)

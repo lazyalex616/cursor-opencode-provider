@@ -90,10 +90,6 @@ export function opencodeGlobalConfigDirs(): string[] {
   return pathBridge()?.globalConfigDirs() ?? [opencodeGlobalConfigDir()]
 }
 
-export function opencodeConfigDirOverride(): string | undefined {
-  return pathBridge() ? undefined : process.env.OPENCODE_CONFIG_DIR || undefined
-}
-
 export function opencodeConfigFileNames(): string[] {
   return pathBridge()?.configFileNames?.length
     ? [...pathBridge()!.configFileNames!]
@@ -135,12 +131,9 @@ function xdgConfigHome(env: HostPathEnv = process.env): string {
   return path.join(resolveHome(env), ".config")
 }
 
-/**
- * Native OpenCode global config dir: `$XDG_CONFIG_HOME/opencode`, otherwise
- * `~/.config/opencode` — OpenCode's `Global.Path.config` (`xdg-basedir`
- * `xdgConfig`, `packages/core/src/global.ts`), the same in 1.x and 2.0.
- */
+/** OpenCode 2 uses OPENCODE_CONFIG_DIR as the global root when set. */
 export function opencodeGlobalConfigDir(env: HostPathEnv = process.env): string {
+  if (env.OPENCODE_CONFIG_DIR) return path.resolve(env.OPENCODE_CONFIG_DIR)
   return path.join(xdgConfigHome(env), "opencode")
 }
 

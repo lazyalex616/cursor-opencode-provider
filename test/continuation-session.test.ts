@@ -467,6 +467,19 @@ describe("decodeTrailingToolImages", () => {
     expect(result?.output).toContain("PDF bytes unavailable")
   })
 
+  it.each(["read_result", "mcp_result"])("reports unavailable PDF bytes on a disabled %s instead of an empty success", async field => {
+    const live = fakeSession("pdf-disabled")
+    live.nativeMedia = nativeRunMedia({ pdf: false, video: false, generatedVideo: false }, undefined, undefined)
+    sessionManager.registerPending(1, live, field, "read")
+    for (const media of [[], [{ type: "file-data", mediaType: "application/pdf", data: "JVBERi0=" }]]) {
+      const [result] = await decodeTrailingToolImages(live, [{ sessionId: live.sessionId, toolCallId: "cursor_pdf-disabled_1",
+        execId: 1, toolName: "read", output: "PDF read successfully: /w/spec.pdf [application/pdf]", media }])
+      expect(result?.pdfData).toBeUndefined()
+      expect(result?.output).toContain("PDF bytes unavailable")
+      if (field === "read_result") expect(result?.error).toContain("PDF bytes unavailable")
+    }
+  })
+
   it("shares a byte budget across pending results and reports omitted images", async () => {
     const live = fakeSession("bounded-images")
     sessionManager.registerPending(1, live, "mcp_result", "badge_a")
@@ -1019,16 +1032,26 @@ describe("deliverContinuationResults", () => {
       metadata: { sessionID: "ses_other", status: "running" },
     })).toBe(false)
     expect(live.childTaskIds).toBeUndefined()
+    const launchedAt = live.pending.get(12)!.registeredAt
     await deliverContinuationResults(live, [{
       toolCallId: "cursor_owner_12", sessionId: live.sessionId, execId: 12, toolName: "subagent",
       output: 'The subagent is working in the background (sessionID: ses_owned). You will receive a <background-result kind="subagent"> message when it goes idle.',
     }])
     expect([...(live.childTaskIds ?? [])]).toEqual(["ses_owned"])
+    expect(live.childTaskStarts?.get("ses_owned")).toBe(launchedAt)
     live.runId = "same-run"
     sessionManager.replaceStream(live, fakeSession("resent").stream, "same-run")
     expect(live.childTaskIds?.has("ses_owned")).toBe(true)
+    expect(live.childTaskStarts?.get("ses_owned")).toBe(launchedAt)
+    sessionManager.replaceStream(live, fakeSession("different").stream, "other-run")
+    expect(live.childTaskStarts).toBeUndefined()
+    expect(live.childTaskIds).toBeUndefined()
     const frame = decodeMessageSparse<any>("AgentClientMessage", writes[0]!)
     expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 1 })
+    expect(frame.exec_client_message.subagent_result.success.final_message).toBeUndefined()
+    expect(frame.exec_client_message.hook_additional_contexts).toEqual([
+      { hook_event_name: "postToolUse", content: expect.stringContaining("You will receive a <background-result") },
+    ])
   })
 
   it("never treats printed task ids as permission to inspect a child", async () => {

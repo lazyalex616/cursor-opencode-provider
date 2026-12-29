@@ -12,7 +12,8 @@
  * retested model keeps its previous result. `--model` and `--all` retest
  * recorded models on request. Results are never removed implicitly: the live
  * list is per account, so `--prune` alone drops ids it no longer lists. Needs a
- * Cursor credential: `CURSOR_API_KEY`, else the browser login OpenCode stored.
+ * Grok Build credential: `CURSOR_API_KEY`, else the `cursor` entry supplied by
+ * `OPENCODE_AUTH_CONTENT` or the local auth.json compatibility store.
  *
  *   bun run generate:images                   # probe newly listed models only
  *   bun run generate:images -- --model <id>   # retest these ids (repeatable)
@@ -152,10 +153,10 @@ async function credential(): Promise<{ accessToken: string } | { apiKey: string 
   if (stored?.type === "api") return { apiKey: stored.key }
   if (stored?.type === "oauth") {
     // Renewing here would rotate the stored login without saving it.
-    if (stored.expires <= Date.now()) throw new Error("The stored Cursor login has expired; sign in to Cursor in OpenCode again")
+    if (stored.expires <= Date.now()) throw new Error("The image probe's stored Grok Build login has expired. Set CURSOR_API_KEY for the probe.")
     return { accessToken: stored.access }
   }
-  throw new Error("No Cursor credential: set CURSOR_API_KEY or sign in to Cursor in OpenCode")
+  throw new Error("No Grok Build login for the image probe. Set CURSOR_API_KEY or supply the cursor entry in OPENCODE_AUTH_CONTENT or auth.json.")
 }
 
 async function probe(

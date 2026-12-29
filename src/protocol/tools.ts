@@ -613,6 +613,7 @@ export type HostSubagentDefinition = {
 
 export type HostSubagentCatalog = {
   executor?: "task" | "subagent"
+  acceptsModel?: boolean
   agents: HostSubagentDefinition[]
   /** True when the OpenCode task/subagent tool supplied its complete, permission-filtered catalog. */
   complete: boolean
@@ -706,6 +707,7 @@ export function extractHostSubagentCatalog(tools: OpencodeToolDef[]): HostSubage
 
   const described = parseSubagentDescriptionCatalog(executorTool.description)
   const enumNames = subagentTypeEnumValues(executorTool.inputSchema)
+  const modelField = jsonSchemaProperties(executorTool.inputSchema)?.model
   const descriptions = new Map(described.agents.map((agent) => [agent.name, agent.description]))
   // A structured subagent_type/agent enum is stricter than prose, so it is authoritative.
   const names = new Set(
@@ -713,6 +715,8 @@ export function extractHostSubagentCatalog(tools: OpencodeToolDef[]): HostSubage
   )
   return {
     executor: executorTool.name === "subagent" ? "subagent" : "task",
+    ...(modelField && typeof modelField === "object" && "type" in modelField && modelField.type === "string"
+      ? { acceptsModel: true } : {}),
     agents: [...names].map((name) => ({
       name,
       ...(descriptions.get(name) ? { description: descriptions.get(name) } : {}),
@@ -814,8 +818,8 @@ export function remapNativeSubagentForCatalog(
         agent: subagentType,
         description,
         prompt,
+        // OpenCode 2 always runs subagents in the background.
         ...(resumeAgentId ? { sessionID: resumeAgentId } : {}),
-        ...(parsed.args.background === true ? { background: true } : {}),
       }
     : {
         description,

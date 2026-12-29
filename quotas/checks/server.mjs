@@ -42,6 +42,30 @@ async function fixture(t, profile, emit, events) {
   return rpc;
 }
 
+test("idle quota timers do not hold the service process open", async t => {
+  const intervals = [];
+  const timeouts = [];
+  const interval = globalThis.setInterval, timeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setInterval", (...args) => {
+    const handle = interval(...args);
+    intervals.push(handle);
+    return handle;
+  });
+  t.mock.method(globalThis, "setTimeout", (...args) => {
+    const handle = timeout(...args);
+    timeouts.push(handle);
+    return handle;
+  });
+  const { rpc, stop } = await mount({ id: "test.idle-timers", pollMs: { cursor: 5000 } });
+  try {
+    await rpc.view({});
+    await immediate();
+    assert.ok(intervals.length > 0);
+    assert.ok(timeouts.length > 0);
+    for (const timer of [...intervals, ...timeouts]) assert.equal(timer.hasRef(), false);
+  } finally { await stop(); }
+});
+
 async function host(t, identities = [], provider = null, overrides = {}, cursorIds = ["cursor"]) {
   const events = new EventEmitter();
   const updates = [];

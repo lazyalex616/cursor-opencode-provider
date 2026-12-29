@@ -102,5 +102,5 @@ export const VERSION_CACHE_FILE = "cursor-client-version.json"
 export const CONTENT_TYPE_CONNECT_PROTO = "application/connect+proto"
 export const CONNECT_PROTOCOL_VERSION = "1"
 
-export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max"
-export type ContextOption = "200k" | "272k" | "300k" | "1m"
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+export type ContextOption = "200k" | "256k" | "272k" | "300k" | "500k" | "1m"

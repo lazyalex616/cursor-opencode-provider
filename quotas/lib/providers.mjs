@@ -172,9 +172,29 @@ async function copilot(login, fetchImpl) {
   return { unit: "AI Credits", accountKey: accountKey(login, "copilot"), ...result };
 }
 
+// A personal plan may report usage in cents, a used percentage, or both.
+// Preserve an explicit percentage and leave unreported dollar amounts blank.
+function personalPlan(plan, reset) {
+  if (!plan || (plan.enabled !== undefined && plan.enabled !== true)) return;
+  const read = value => typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value) ? null : number(value);
+  const limit = read(plan.limit), used = read(plan.used), left = read(plan.remaining), percent = read(plan.totalPercentUsed);
+  if ((plan.limit != null && !(limit > 0)) || (plan.used != null && (used === null || used < 0)) ||
+      (plan.remaining != null && (left === null || left < 0 || (limit !== null && left > limit))) ||
+      (plan.totalPercentUsed != null && (percent === null || percent < 0))) return;
+  const remaining = left ?? (used !== null && limit !== null ? Math.max(0, limit - used) : null);
+  const spent = used ?? (remaining !== null && limit !== null ? limit - remaining : null);
+  const available = percent !== null ? Math.max(0, 100 - percent)
+    : remaining !== null && limit > 0 ? remaining / limit * 100 : null;
+  if (available === null) return;
+  const dollars = cents => cents === null ? null : cents / 100;
+  return { unlimited: false, percent: available, reset, total: dollars(limit), used: dollars(spent), remaining: dollars(remaining) };
+}
+
 export function interpretCursor(body) {
   const reset = date(body?.billingCycleEnd);
   if (body?.isUnlimited === true) return unlimited(reset);
+  const personal = personalPlan(body?.individualUsage?.plan, reset);
+  if (personal) return personal;
   const plan = body?.individualUsage?.overall;
   if (plan?.enabled !== true || !Number.isFinite(plan.limit) || plan.limit <= 0
     || !Number.isFinite(plan.remaining) || plan.remaining < 0 || plan.remaining > plan.limit) {

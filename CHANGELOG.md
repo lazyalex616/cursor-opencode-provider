@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- The bundled PDF reader enables attachments on 23 more tested models, including Claude Sonnet 5.6, Grok 4.7 and Composer 2.5. An explicit `pdfModels` list still takes precedence.
+- Grok Build can wait for several OpenCode subagents at once and cancel a wait without launching the task again. Adapted from [upstream #354](https://github.com/oakimov/cursor-opencode-provider/pull/354).
+- A native Task can pass an explicit Grok Build model and effort to OpenCode's subagent tool. A resumed child reports its new answer when it finishes.
+
+### Fixed
+
+- Desktop uses each model's default variant for its context and speed. Fast selection and pricing now recognize both `speed` and `fast` parameters.
+- Models with a native 1M context now get the same local output budget as separate 1M entries.
+- Video confirmation checks the contents of later messages and clips after a reconnect. A changed or ambiguous receipt leaves the answer marked unverified. [Upstream #361](https://github.com/oakimov/cursor-opencode-provider/pull/361)
+- A dropped connection during an unfinished background shell poll can recover from completed tool history without rerunning the commands. [Upstream #355](https://github.com/oakimov/cursor-opencode-provider/issues/355)
+- If writing to a replacement connection fails, the affected request now ends with a transport error instead of leaving the upload waiting or terminating the server.
+- Switching logins cancels the old model lookup and gives the new one a full timeout. Requests and compaction use the same model settings as the project's picker if another project replaces the shared cache.
+- A PDF read that cannot deliver the document now tells the model what was missing.
+- The quota panel recognizes personal plan summaries that omit the remaining amount. Idle refresh timers no longer keep a command running after the host exits.
+- Plugin and MCP metadata follow OpenCode 2's active configuration directory. The TypeScript effort and context choices now include `none`, `minimal`, `256k` and `500k`.
+
 ## [0.17.1] - 2026-12-29
 
 ### Fixed

@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { PACKAGE_NAME } from "../package-identity.js"
 import { ATTACHMENT_OPTION, attachmentLimits } from "../attachment-limits.js"
 import { nativeAccess, type NativeMediaOptions } from "../native-media.js"
+import { isFastParameter } from "../model-metadata.js"
 import { GROKBUILD_PROVIDER_ID, LEGACY_PROVIDER_ID } from "../shared.js"
 import {
   CURSOR_VARIANT_PARAMETERS_KEY,
@@ -11,12 +12,14 @@ import {
   isEffortParameter,
   normalizeModelParameterValues,
   parseCursorContextLimit,
+  resolveVariantParameters,
+  sameParameterTuple,
   type ModelInfo,
   type ModelParameterValue,
 } from "../models.js"
 import { contextSuffix, modelsToConfig, RESERVED_VARIANT_KEY } from "../model-config.js"
 import { toOpenCode2Costs, type OpenCode2ModelCost, type OpenCodeModelCost } from "../pricing.js"
-import type { ModelVariantInfo, ProviderEditor } from "./types.js"
+import type { ModelInfo2, ModelVariantInfo, ProviderEditor } from "./types.js"
 
 /**
  * In-memory provider registration for the OpenCode 2.0 plugin.
@@ -166,6 +169,7 @@ export type CatalogModelInfo = {
     output: number
   }
   variants: ModelVariantInfo[]
+  experimental?: { defaultVariant: string }
   status: "active"
   enabled: true
   time: { released: number }
@@ -199,12 +203,10 @@ export function shortVariantAliases(
   const contextOf = (params: ModelParameterValue[]) => parseCursorContextLimit(
     params.find((parameter) => parameter.id === "context")?.value,
   ) ?? baseContext
-  const isFast = (params: ModelParameterValue[]) =>
-    params.find((parameter) => parameter.id === "fast")?.value === "true"
   // A tier/speed suffix only disambiguates something the entry actually mixes.
   const contexts = parameters.map(contextOf)
   const tiers = new Set(contexts)
-  const speeds = parameters.map(isFast)
+  const speeds = parameters.map(params => params.some(isFastParameter))
   const spansSpeeds = speeds.includes(true) && speeds.includes(false)
   const spansTiers = tiers.size > 1
 
@@ -226,6 +228,35 @@ export function shortVariantAliases(
     aliases.set(id, variants[index]!.id)
   }
   return aliases
+}
+
+type ChildChoice = Pick<ModelInfo2, "id" | "modelID" | "providerID" | "variants" | "limit"> & { enabled?: boolean; type?: string }
+
+/** Resolve a native Task model against the host's effective chat catalog.
+ * Prefer exact IDs. A filtered base entry can have one visible 1M replacement. */
+export function subagentModelRef(request: string, catalog: readonly ChildChoice[]): string | undefined {
+  const models = catalog.filter(model => model.providerID === GROKBUILD_PROVIDER_ID && model.enabled !== false
+    && (!model.type || model.type === "chat"))
+  const raw = request.replace(/^(?:grokbuild|cursor)\//, "")
+  const [name, requested, ...extra] = raw.split("#")
+  if (!name || name.includes("/") || extra.length || requested === "") return
+  const lookup = (id: string) => {
+    const exact = models.find(model => model.id === id)
+    if (exact) return exact
+    const long = models.filter(model => model.modelID === id && model.id === `${id}-1m`)
+    return long.length === 1 ? long[0] : undefined
+  }
+  let model = lookup(name)
+  let variant = requested
+  if (!model && !requested) {
+    const match = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/.exec(name)
+    if (match) { model = lookup(match[1]!); variant = match[2] }
+  }
+  if (!model) return
+  const ref = `${model.providerID}/${model.id}`
+  if (!variant) return ref
+  const key = model.variants.find(v => v.id === variant)?.id ?? shortVariantAliases(model.variants, model.limit.context).get(variant)
+  return key ? `${ref}#${key}` : undefined
 }
 
 /** Translate one `modelsToConfig` entry into the 2.0 `Model.Info` shape. */
@@ -284,11 +315,22 @@ export function modelsToCatalogModelMap(models: ModelInfo[], media?: NativeMedia
   const out: Record<string, CatalogModelInfo> = Object.create(null)
   for (const [id, entry] of Object.entries(config)) {
     const info = modelConfigEntryToInfo(id, entry as Record<string, any>)
+    const model = byWire.get(info.modelID)
+    if (model && info.variants.length) {
+      // Desktop otherwise falls back to Medium. Advertise the same tuple the SDK
+      // would send with no selection, leaving explicit effort and mode hints free.
+      const selected = normalizeModelParameterValues(info.settings?.[CURSOR_VARIANT_PARAMETERS_KEY])
+        ?? resolveVariantParameters(model)
+      const matches = info.variants.filter(variant => {
+        const params = normalizeModelParameterValues(variant.settings?.[CURSOR_VARIANT_PARAMETERS_KEY])
+        return params && sameParameterTuple(params, selected)
+      })
+      if (matches.length === 1) info.experimental = { defaultVariant: matches[0]!.id }
+    }
     const access = nativeAccess(media, info.modelID)
     if (access.pdf) info.capabilities.input.push("pdf")
     if (access.video) info.capabilities.input.push("video")
     if (media && info.capabilities.input.some(input => input !== "text")) {
-      const model = byWire.get(info.modelID)
       const { maxRequestBytes, maxAttachmentBytes, maxInlineVideoBytes } = attachmentLimits(media, model)
       info.settings = { ...info.settings, [ATTACHMENT_OPTION]: {
         maxRequestBytes, maxAttachmentBytes, ...(access.video && { maxInlineVideoBytes }),

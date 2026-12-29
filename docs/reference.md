@@ -28,8 +28,8 @@ bridge, then native OpenCode (`$XDG_CACHE_HOME/opencode` or `~/.cache/opencode`)
 | Model and conversation cache | `~/.cache/opencode/` |
 | Usage (one file per account, no token) | `~/.cache/opencode/cursor-usage/` |
 | Project metadata (`agent-tools`, terminals) | `~/.cache/opencode/projects/<slug>/` |
-| Auth (`auth.json`) | `~/.local/share/opencode/` (`$XDG_DATA_HOME/opencode/` when set) |
-| Config | `~/.config/opencode/` |
+| Image probe compatibility store (`auth.json`) | `~/.local/share/opencode/` (`$XDG_DATA_HOME/opencode/` when set) |
+| Global config | `$OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode/` |
 
 ## Select a model
 
@@ -51,6 +51,11 @@ and `Extra High` (`xhigh`) at 300k and 1M. Other models may expose a thinking
 switch, different levels or no effort control. Fast mode and window size are
 separate choices. The catalog for the selected login determines what appears.
 
+When the provider can match a single default combination for the selected
+window and speed, it sends its name to Desktop as `experimental.defaultVariant`.
+Explicit selections still take precedence. A variant can describe something
+other than reasoning: for example, Auto's `Balance` is a routing preference.
+
 Picker keys are the delta after the model name (`High`, `No Thinking Low`,
 `High 500k`), not the full display string. Fast and dedicated-tier entries also
 drop a redundant `Fast` or tier token. An empty delta is keyed `Standard`
@@ -59,7 +64,8 @@ full-name key no longer matches until it is selected again; the host rejects
 the prompt instead of running another variant.
 
 A pick from a model list that predates a newly added parameter keeps its values
-only when the new parameter cannot raise spend: `fast` becomes `false`, and a
+only when the new parameter cannot raise spend: an added speed setting selects
+the standard tier (`fast=false` or `speed=default`), and a
 missing context tier is filled only outside max mode. A pick that names its
 context tier keeps it. Any other new parameter, a changed or removed value, or
 more than one fitting variant fails until a variant is picked again. A
@@ -71,10 +77,15 @@ without an effort parameter ignores it.
 When a long-context tier is offered, the plugin adds `<id>-1m` (and similar for
 other marked tiers such as `grok-4.7-500k`) with that window's `limit.context`,
 only that tier's variants, and the real upstream id in `options.cursorModelId`.
-The output limit is `128000` on 1M entries and `32000` on base entries.
+The plugin gives OpenCode a local output budget of `128000` on windows of 1M or more, including native 1M models, and `32000` on smaller windows. Grok Build's catalog does not report a guaranteed output length.
 
 A published Fast rate becomes `<id>-fast` (or `<id>-1m-fast`). Reselect a saved
 Fast choice under the new entry.
+
+Grok Build catalogs can express Fast as `fast=true`, `fast=fast` or
+`speed=fast`. The provider keeps the exact spelling the current catalog
+offers. If a saved choice uses an older spelling, it follows the same tier
+only when one entry matches all the other parameters.
 
 Context limits prefer live `AvailableModels`, then the generated docs table,
 then a `200000` fallback. Docs never invent variants the service did not
@@ -90,6 +101,11 @@ attached images to newly listed, unprobed models without claiming vision
 support. A model may silently ignore them. A negative probe blocks forwarding.
 Input images travel as bytes;
 [saving a file](#saving-images) is separate.
+
+The standalone probe first uses `CURSOR_API_KEY`. Otherwise it reads the
+`cursor` entry from `OPENCODE_AUTH_CONTENT` when set, or from `auth.json`.
+OpenCode 2's running plugin resolves the active connection separately. A
+Desktop switch need not update the standalone probe's compatibility store.
 
 Max mode follows the variant markers (including `*-1m` and other max tiers) or
 `providerOptions.grokbuild.maxMode`.
@@ -257,7 +273,7 @@ host once per process. Native media is off for a bare factory unless
 | Variable | Description |
 |----------|-------------|
 | `CURSOR_API_KEY` | API key picked up by `/connect` |
-| `CURSOR_WEBSITE_URL` | OAuth login base (default `https://cursor.com`). For accounts without plan usage the session cookie is also sent to this origin for the [usage summary](opencode-2.md#usage-limits); use a trusted HTTPS origin (HTTP only on loopback) |
+| `CURSOR_WEBSITE_URL` | Provider OAuth login base (default `https://cursor.com`). The optional `cursor.usage` widget also uses this origin for its [usage summary](opencode-2.md#usage-limits) fallback; use a trusted HTTPS origin (HTTP only on loopback). The bundled multi-account panel uses `https://cursor.com` for its own sign-in links and readings. |
 | `CURSOR_API_BASE_URL` | Auth, models and `GetServerConfig` (default `https://api2.cursor.sh`) |
 | `CURSOR_GET_SERVER_CONFIG_TELEMETRY` | `1` / `true` opts `GetServerConfig` into telemetry |
 | `HTTPS_PROXY` / `https_proxy` | HTTP CONNECT proxy for HTTPS (`http://` only for the Run tunnel) |

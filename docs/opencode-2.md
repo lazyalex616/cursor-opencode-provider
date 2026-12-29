@@ -33,8 +33,9 @@ Discovered Grok Build models are published **in memory** through `ctx.provider.t
 
 At startup and on `/reload`, OpenCode shows the cached entries immediately and
 checks `AvailableModels` in the background. A change of login triggers a new
-check. If the previous login's check times out, the new login gets a fresh
-attempt even if the session stays idle. After a successful check, the next host activity at least ten minutes
+check. A switch releases this project's pending lookup and gives the new login
+a full timeout even if the project stays idle. A shared lookup continues while
+another project still needs it. After a successful check, the next host activity at least ten minutes
 later checks again. A turn also triggers the check if the event stream is
 unavailable. Idle sessions need no polling. Concurrent Locations using the same
 login and endpoint share an in-flight request for the same cache directory.
@@ -55,6 +56,10 @@ Endpoint warmup runs separately from catalog readiness.
 Switching accounts keeps the last list visible until the new list arrives.
 Each Run uses the current login. During a refresh the picker may still show
 a model the new account cannot use. Signing out of every account hides the list.
+
+Requests and compaction resolve defaults and explicit variants from the list
+published in this project. Replacing or removing the shared disk cache cannot
+invalidate its choices. The standalone SDK still uses its own cache directory.
 
 Missing credentials leave `/connect` available. Authentication, network, empty
 catalog, publication and readiness-timeout failures are reported in startup
@@ -371,6 +376,8 @@ The Grok Build card and account list read the allowance for each login. With one
 
 With multiple sign-ins, the panel uses each login's own saved ID or its dashboard default. A global header cannot identify which account it belongs to. If an allowance request fails, the panel can show an earlier reading only for the same login and the same allowance.
 
+The panel reads the personal plan first, then the account's overall allowance. If Grok Build supplies only a percentage, the panel leaves the dollar fields blank. A pooled or on-demand allowance is separate from the personal balance.
+
 The usage RPC checks the configured ID against the signed-in account before sending it with a dashboard request. If the account has no access to that ID, the RPC uses the account’s default.
 
 | Command | Action |
@@ -400,12 +407,11 @@ The plugin also forces OpenCode 2.x's `path` / `shell` tool dialect when adverti
 
 ## Native media
 
-Native media is on by default. Without a `nativeMedia` plugin option the provider uses these settings:
+Native media is on by default. The provider starts with these settings and selects the PDF models automatically:
 
 ```json
 {
   "nativeMedia": {
-    "pdfModels": ["gpt-6.3-astra*", "gemini-*"],
     "pdfPages": true,
     "imagePaths": true,
     "videoModels": ["gemini-*"],
@@ -423,6 +429,14 @@ Model lists hold upstream wire IDs. An entry may end in `*` to match every ID wi
 The settings apply only to the `grokbuild` provider; other providers' requests keep their tools and attachments. Fast and context-tier choices resolve to their upstream ID before matching. The provider publishes only models it discovers and never changes the selected model. Account-specific results still need a live check.
 
 ### PDF documents and pages
+
+The automatic PDF list includes `gpt-6.3-astra*` and `gemini-*`. When the local reader is installed and `pdfPages` is on, it also includes these tested wire IDs and their context and Fast entries:
+
+- `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-haiku-5-5`, `claude-haiku-4-5`
+- `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-5.6-sol`, `gpt-6.1-terra`, `gpt-5.6-terra`, `gpt-6-luna`, `gpt-5.6-luna`
+- `grok-4.7`, `grok-4.6`, `composer-2.5`, `muse-ember-1.1`, `muse-spark-1.3`, `muse-wonder-1.0`, `auto-smart`
+
+Each of these models read a text page and a scanned page with the reader. The PDF indicator describes this attachment path. Scan quality, the selected model and permission to read the file affect the answer. To choose your own list, set `nativeMedia.pdfModels`. A list you supply replaces both parts of the automatic list, including when it is empty.
 
 The original PDF travels as `SelectedContext.selected_documents`. Grok Build may request a copy under the provider's `uploads/` folder for subsequent reads. A native `ReadFile` can request the original bytes via `ReadSuccess.data`. The remote agent can then return just the text layer. Text-only reads cannot expose scans or figures.
 
@@ -458,6 +472,8 @@ OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for 
 
 Attach a whole MP4 or WebM directly to send the original bytes to a model with video input. A text mention of a local filename, including one in a compacted summary or tool result, does not count as an attachment or change tool permissions. A matching receipt confirms the bytes reached the conversation checkpoint. It cannot prove how the service sampled them or whether the answer is correct.
 
+If a note, a follow-up instruction or a second clip arrived after the video, the provider checks that each later message still matches what this Run sent. A missing clip, changed follow-up or conflicting reference leaves the answer marked `unverified`, including after a reconnect.
+
 By default a model can also advertise video input in the catalog. An explicit denial wins over any match. If you supply `videoModels`, only your patterns are eligible and an empty list disables video. A model name or an image-input flag alone does not establish native video support.
 
 The tool first checks `external_directory` where applicable and `read` for the actual file. With the default settings the clip then takes one of two routes:
@@ -465,15 +481,15 @@ The tool first checks `external_directory` where applicable and `read` for the a
 - **Into the current conversation**, when the calling model receives video itself, no `model` is set and the range is at most `nativeMedia.videoInjectSeconds` (default 180; 0 disables this route). The provider sends the clip as the attachment of a mid-turn message (`inject_context_action` with `selected_videos`) before the tool result, and the model answers from it. Follow-up questions need no second upload. The clip counts as context on every later turn: about 200 tokens per second on Gemini 4 Neon, measured with clips of 100 and 176 seconds.
   - Grok Build keeps a clip twice in the conversation state, as raw bytes and as base64, and its CLI does not transfer a state above 100 MiB. The provider attaches clips only while the state stays under 80 MiB, which leaves room for about 33 MiB of video per conversation. Beyond that the tool uses a separate Run.
   - Compaction, a rebuilt history or a change to a model without video drops the clip. The tool result names the path and range, so the model can call again. In a history rebuilt after a dropped connection or a restart, that result states that the clip is gone. A Run resumed from a checkpoint without the clip gets the same warning as a note.
-  - If the write fails, or Grok Build rejects, cancels or defers the clip, the model is told that it has not seen the video. With strict mode off it can request a separate Run by setting `model`. If the returned checkpoint does not confirm the clip, the answer ends with an "unverified" notice.
+  - If the write fails, or Grok Build rejects, cancels or defers the clip, the model is told that it has not seen the video. It can request a separate Run by setting `model`. If the returned checkpoint does not confirm the clip, the answer ends with an "unverified" notice.
 - **A separate Run** in every other case, with the clip as `SelectedContext.selected_videos`. The default reader is Gemini 4 Neon, else the first listed model with native video. The Run has no host session: it does not see or change the caller's conversation, runs no tools, and its bytes are released when it ends.
 
 For both routes:
 
 - Picture and sound are uploaded to Grok Build. Do not use the tool for material that must stay on the computer.
 - `videoFps` applies.
-- An MP4 or WebM within the inline limit travels unchanged. With strict mode off, any other container, a larger file or a range is re-encoded to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
-- With strict mode off, a MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
+- An MP4 or WebM within the inline limit travels unchanged. The tool re-encodes other supported containers, larger files and time ranges to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
+- A MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
 - A separate Run's result names the reader, the bytes sent and the range offset. `verified: false` means the returned checkpoint did not confirm the clip. An answer without a normal finish starts with an `INCOMPLETE` notice and has `complete: false`. Grok Build's end-of-turn message has no known stop reason, so an answer the server itself shortened but ended normally cannot be detected.
 - Each call uses quota on the signed-in account. OpenCode does not add a separate Run to the session's displayed cost; the tool metadata has its token counts.
 
@@ -534,7 +550,7 @@ A prompt sent before those servers finish connecting will not see their tools. O
 | `chat.params` flags compaction turns and names the current agent | `session.hook("context")` / `"compaction"` sets `options.opencodeCompaction`, `options.opencodeHostAgent`, and the session marker |
 | `plan_enter` / `plan_exit` | OpenCode 2.x's primary `plan` / `build` agents are selected through `session.switchAgent`. Grok Build mode entry is applied after its Run reaches a safe terminal boundary. CreatePlan persists the plan through an advertised host `write` or `patch` into the Plan directory, shows it, and asks through `question` whether to switch to `build` and start implementing; Yes ends the plan Run before selecting `build` and continuing. No or dismissal ends the current turn, keeps `plan`, and requires a new user message before further work. Typed freeform feedback continues the same turn in plan mode with that text as the CreatePlan reply. |
 | Host `todowrite` builtin | OpenCode 2.x dropped host todo tools. Plugin-owned `todowrite`/`todoread` stay **off** unless `CURSOR_OPENCODE2_TODOS=1` (or `true`). When enabled they register as **direct** catalog tools (`codemode: false` + `output` schema, in-memory per session) unless `editor.get`/`list` already owns those names. With the flag unset, no provider todo tools are registered. Grok Build TodoWrite/TodoRead mirror into them only when they are advertised. |
-| Host `task` tool | Native Grok Build Task remaps onto advertised `task`, or onto OpenCode 2.x `subagent` (`agent` / `sessionID` / `background`) when `task` is absent |
+| Host `task` tool | Native Grok Build Task uses the advertised `task`, or OpenCode 2.x `subagent` (`agent`, `description`, `prompt`, optional `sessionID`). OpenCode runs it in the background. |
 | — | `credential.switched` clears the token cache and reloads models |
 | — | `activation: "auto"` lists the inventory while any Grok Build login exists. It is not bound to one with `sourceConnection`, which would hide every model during an account switch |
 | — | `ctx.websearch.transform` publishes Exa results as `{url,title,content,time}` for OpenCode 2.x's native permission-gated `websearch` tool |
@@ -611,6 +627,16 @@ an event subscription that fails during startup does not retain that ownership.
 
 Generated-image saving uses the handle-only `cursor_image_save` tool. Stock OpenCode 2.x has no public `ask` on its tool context, so the 2.x entrypoint advertises the tool with `permission: "edit"` (agents that deny edits do not get it) and, before writing, asserts `external_directory` and `edit` on the actual target through the plugin's `ctx.permission.assert`; without that API the save is refused. The id is opaque, so the model cannot write arbitrary files.
 
+## Background task results
+
+OpenCode returns a child session ID when it starts a subagent. Grok Build receives the ID and the host's launch instructions. The child reports back automatically. A follow-up with a prompt goes to that child through the host's `subagent` tool.
+
+If a native Task names a model, the provider looks it up in the current Grok Build catalog and passes the matching model and variant to OpenCode. Exact model IDs take precedence over effort suffixes. For example, `gemini-4-carbon-high` can select `grokbuild/gemini-4-carbon-1m#high` when the 1M entry is the visible choice. An unavailable or ambiguous selection returns a tool error. A Task without a model keeps OpenCode's inheritance rules.
+
+Grok Build can also request a status check, a timed wait or a read-only resume with an empty prompt. The provider handles these without sending a new instruction to the child. A zero timeout requests one status check. Up to 16 waits can run concurrently. While a wait is open the provider sends a heartbeat every three seconds and continues to process incoming requests. Withdrawing a wait leaves the child running.
+
+The provider verifies that the current Run received the launch receipt, that the host still permits `subagent`, and that the session still belongs to this parent. A follow-up waiting in the child's inbox keeps the wait open until the new turn is visible. A completed wait returns the final answer and tool count for that turn. The child's intermediate work stays in its own session.
+
 ## Task attachments
 
 Grok Build Task attachments reach the native `subagent` prompt as exact, quoted
@@ -657,7 +683,9 @@ Earlier polls of a background shell's terminal record, which the provider
 answers itself, need no result in history; nor does the provider's bare-status
 refusal of Grok Build's request to move a running shell or subagent to the
 background, or an AwaitShell Grok Build ran that slept its whole length or timed
-out with the shell still running.
+out with the shell still running. A drop during a poll of that same waiting
+shell can also recover. A wake, a reported exit or a separate terminal read
+still counts as new information on the interrupted step.
 An early steer or host note Grok Build took into that Run does not block the
 rebuild when host history holds it: a steer once OpenCode has added its copy,
 a note while its text is still in history.

@@ -1166,9 +1166,9 @@ describe("parseExecServerMessage", () => {
         description: "Inspect the MCP import bridge",
         prompt: "Inspect the MCP import bridge",
         sessionID: "ses_previous",
-        background: true,
       },
     })
+    expect(parsed!.args.background).toBeUndefined()
     expect(parsed!.args.subagent_type).toBeUndefined()
     expect(parsed!.args.task_id).toBeUndefined()
   })

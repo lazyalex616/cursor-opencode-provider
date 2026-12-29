@@ -156,6 +156,49 @@ it("keeps cache roots and atomic generations distinct even when timestamps match
   }
 })
 
+it("uses the current Location's published defaults and long variants even when another writer replaced the disk cache", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-published-models-"))
+  const parameters = (context: string, effort: string) => [{ id: "context", value: context }, { id: "reasoning_effort", value: effort }]
+  const inventory = (effort: string) => mapAvailableModelsResponse({ models: [{ name: "claude-opus-5-6", variants: [
+    { parameterValues: parameters("300k", effort), isDefaultNonMaxConfig: true },
+    { parameterValues: parameters("1m", effort), isDefaultMaxConfig: true, isMaxMode: true },
+  ] }] })
+  let published = inventory("high")
+  try {
+    cacheHttp2SessionForTests(origin, client)
+    const sdk = createCursor({ name: "grokbuild", accessToken: "example-token", cacheDir: directory, agentBaseURL: origin,
+      getPublishedModels: () => published })
+    const model = sdk.languageModel("claude-opus-5-6")
+    const run = async (long: boolean, effort: string) => {
+      const settings = long ? { [CURSOR_VARIANT_PARAMETERS_KEY]: parameters("1m", effort) } : {}
+      const { stream } = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
+        providerOptions: { grokbuild: settings },
+      })
+      const reader = hostReader(stream)
+      for (;;) {
+        const part = await reader.read()
+        if (part.done) break
+        expect(part.value.type).not.toBe("error")
+      }
+      expect(requests.at(-1)?.requested_model).toMatchObject({ model_id: "claude-opus-5-6", max_mode: long,
+        parameters: parameters(long ? "1m" : "300k", effort) })
+    }
+    await run(true, "high")
+    await writeCache(directory, { models: inventory("low"), fetchedAt: Date.now(), schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
+    await run(false, "high")
+    published = inventory("medium")
+    await run(true, "medium")
+    await expect(run(true, "high")).rejects.toMatchObject({ cause: expect.objectContaining({ message: expect.stringContaining("stale") }) })
+    expect(requests).toHaveLength(3)
+  } finally {
+    await settleRunSavesForTests()
+    sessionManager.dispose()
+    setHostCacheDirOverride(undefined)
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
 const scenarios: Array<{
   context: string; fast: string; max: boolean
   options: { maxMode?: boolean; picked?: string }

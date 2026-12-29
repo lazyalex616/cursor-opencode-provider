@@ -1,6 +1,17 @@
 import { CURSOR_IMAGE_INPUT } from "./image-input-data.js"
 import { CURSOR_MODEL_CONTEXTS } from "./pricing-data.js"
 
+/** Both spellings occur in the CLI's serving-tier catalog. Keep the wire tuple intact. */
+export function servingTier({ id, value }: { id: string; value: string }): "fast" | "standard" | undefined {
+  if (id === "speed") return value === "fast" ? "fast" : value === "default" ? "standard" : undefined
+  if (id === "fast") return value === "true" || value === "fast" ? "fast" : value === "false" ? "standard" : undefined
+  return undefined
+}
+
+export function isFastParameter(parameter: { id: string; value: string }): boolean {
+  return servingTier(parameter) === "fast"
+}
+
 export type CursorModelContext = {
   maxContext?: number
   maxContextForMaxMode?: number
