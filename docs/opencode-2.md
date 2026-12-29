@@ -532,7 +532,7 @@ A prompt sent before those servers finish connecting will not see their tools. O
 | `chat.params` flags compaction turns and names the current agent | `session.hook("context")` / `"compaction"` sets `options.opencodeCompaction`, `options.opencodeHostAgent`, and the session marker |
 | `plan_enter` / `plan_exit` | OpenCode 2.x's primary `plan` / `build` agents are selected through `session.switchAgent`. Grok Build mode entry is applied after its Run reaches a safe terminal boundary. CreatePlan persists the plan through an advertised host `write` or `patch` into the Plan directory, shows it, and asks through `question` whether to switch to `build` and start implementing; Yes ends the plan Run before selecting `build` and continuing. No or dismissal ends the current turn, keeps `plan`, and requires a new user message before further work. Typed freeform feedback continues the same turn in plan mode with that text as the CreatePlan reply. |
 | Host `todowrite` builtin | OpenCode 2.x dropped host todo tools. Plugin-owned `todowrite`/`todoread` stay **off** unless `CURSOR_OPENCODE2_TODOS=1` (or `true`). When enabled they register as **direct** catalog tools (`codemode: false` + `output` schema, in-memory per session) unless `editor.get`/`list` already owns those names. With the flag unset, no provider todo tools are registered. Grok Build TodoWrite/TodoRead mirror into them only when they are advertised. |
-| Host `task` tool | Native Grok Build Task remaps onto advertised `task`, or onto OpenCode 2.x `subagent` (`agent` / `sessionID` / `background`) when `task` is absent |
+| Host `task` tool | Native Grok Build Task uses the advertised `task`, or OpenCode 2.x `subagent` (`agent`, `description`, `prompt`, optional `sessionID`). OpenCode runs it in the background. |
 | — | `credential.switched` clears the token cache and reloads models |
 | — | `activation: "auto"` lists the inventory while any Grok Build login exists. It is not bound to one with `sourceConnection`, which would hide every model during an account switch |
 | — | `ctx.websearch.transform` publishes Exa results as `{url,title,content,time}` for OpenCode 2.x's native permission-gated `websearch` tool |
@@ -609,6 +609,14 @@ an event subscription that fails during startup does not retain that ownership.
 
 Generated-image saving uses the handle-only `cursor_image_save` tool. Stock OpenCode 2.x has no public `ask` on its tool context, so the 2.x entrypoint advertises the tool with `permission: "edit"` (agents that deny edits do not get it) and, before writing, asserts `external_directory` and `edit` on the actual target through the plugin's `ctx.permission.assert`; without that API the save is refused. The id is opaque, so the model cannot write arbitrary files.
 
+## Background task results
+
+OpenCode returns a child session ID when it starts a subagent. Grok Build receives the ID and the host's launch instructions. The child reports back automatically. A follow-up with a prompt goes to that child through the host's `subagent` tool.
+
+Grok Build can also request a status check, a timed wait or a read-only resume with an empty prompt. The provider handles these without sending a new instruction to the child. A zero timeout requests one status check. Up to 16 waits can run concurrently. While a wait is open the provider sends a heartbeat every three seconds and continues to process incoming requests. Withdrawing a wait leaves the child running.
+
+The provider verifies that the current Run received the launch receipt, that the host still permits `subagent`, and that the session still belongs to this parent. A completed wait returns the final answer and tool count for the latest child turn. The child's intermediate work stays in its own session.
+
 ## Task attachments
 
 Grok Build Task attachments reach the native `subagent` prompt as exact, quoted
@@ -655,7 +663,9 @@ Earlier polls of a background shell's terminal record, which the provider
 answers itself, need no result in history; nor does the provider's bare-status
 refusal of Grok Build's request to move a running shell or subagent to the
 background, or an AwaitShell Grok Build ran that slept its whole length or timed
-out with the shell still running.
+out with the shell still running. A drop during a poll of that same waiting
+shell can also recover. A wake, a reported exit or a separate terminal read
+still counts as new information on the interrupted step.
 An early steer or host note Grok Build took into that Run does not block the
 rebuild when host history holds it: a steer once OpenCode has added its copy,
 a note while its text is still in history.

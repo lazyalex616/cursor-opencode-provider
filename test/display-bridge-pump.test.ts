@@ -1,5 +1,8 @@
 import { describe, expect, it, afterEach } from "bun:test"
 import { childTaskReader } from "../src/opencode2/tool-results.js"
+import { awaitChildTask, childWaitRefusal, childWaitRequest } from "../src/child-task.js"
+import { writeStreamMessage } from "../src/stream-write.js"
+import { abortsPendingExec, withdrawExec } from "../src/run-cancellation.js"
 import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import fs from "node:fs"
 import path from "node:path"
@@ -195,15 +198,200 @@ describe("held Run discovery and execution", () => {
   useTempHostCache()
   afterEach(() => { sessionManager.dispose(); resetTurnStateForTests() })
 
+  // A real server does not end the turn until it has the wait reply and its close.
+  function childRun(input: Uint8Array[], writes: Uint8Array[], replies = 1): CursorSession {
+    const live = fakeSession(input, writes)
+    const next = live.frames.next.bind(live.frames)
+    let finish!: () => void
+    const replied = new Promise<void>(resolve => { finish = resolve })
+    let ended = false
+    live.frames.next = async () => {
+      const frame = await next()
+      if (!frame.done || ended) return frame
+      await replied
+      ended = true
+      return { done: false, value: { flags: 0, payload: turnEndedPayload() } }
+    }
+    live.stream.write = data => {
+      writes.push(data)
+      if (decodeMessage<any>("AgentClientMessage", data).exec_client_control_message?.stream_close && --replies === 0) finish()
+    }
+    live.openCodeSessionId = "parent"
+    live.currentTools = [{ name: "subagent" }]
+    live.childTaskIds = new Set(["ses"])
+    return live
+  }
+
+  // CLI SubagentArgs: readonly #5, resume_agent_id #6, optional parent_conversation_id #9.
+  const resumeWait = (id: number) => rawExecPayload(id, 28, Uint8Array.of(40, 1, 50, 3, 115, 101, 115, 74, 6, 112, 97, 114, 101, 110, 116))
+  const timedWait = (id: number, timeout: number) => {
+    const bytes = [10, 3, 115, 101, 115, 16]
+    writeVarint(bytes, timeout)
+    return rawExecPayload(id, 37, Uint8Array.from(bytes))
+  }
+  const waitAbort = (id: number) => Uint8Array.of(0x2a, 4, 10, 2, 8, id)
+
+  it("keeps prompts and background follow-ups on the host's launch path", () => {
+    const args = { resume_agent_id: "ses", readonly: true, prompt: "  \n" }
+    expect(childWaitRequest({ subagent_args: args })?.agentId).toBe("ses")
+    for (const change of [{ prompt: "follow up" }, { run_in_background: true }, { readonly: false }, { resume_agent_id: "" }]) {
+      expect(childWaitRequest({ subagent_args: { ...args, ...change } })).toBeUndefined()
+    }
+  })
+
+  it("checks the transmitted parent and never looks up another parent's #28 child", async () => {
+    const writes: Uint8Array[] = []
+    const live = childRun([resumeWait(62)], writes)
+    live.openCodeSessionId = "unrelated"
+    let reads = 0
+    live.readChildTask = async () => { reads++; return { state: "complete", text: "private", calls: 0 } }
+    await pump(live, undefined, { textId: "t", reasoningId: "r" })
+    expect(reads).toBe(0)
+    expect(decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message.subagent_result.error.error).toContain("No such")
+  })
+
+  it.each(["replaced", "closed", "revoked", "aborted"])("checks an already queued wait reply at drain (%s)", async mode => {
+    const writes: Uint8Array[] = []
+    const live = childRun([], writes)
+    sessionManager.registerSession(live)
+    const write = live.stream.write.bind(live.stream)
+    live.stream.write = data => data.length ? write(data) : false
+    let drain!: () => void
+    const blocked = new Promise<void>(resolve => { drain = resolve })
+    live.stream.waitForDrain = () => blocked
+    const first = writeStreamMessage(live.stream, new Uint8Array(), "barrier")
+    live.readChildTask = async () => ({ state: "complete", text: "private", calls: 0 })
+    const reply = awaitChildTask(live, 62, { agentId: "ses", timeoutMs: 0 }, () => true)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(childWaitRefusal(live, 62, { agentId: "ses" })).toEqual([])
+    if (mode === "revoked") live.permittedToolNames = new Set()
+    if (mode === "closed") sessionManager.close(live)
+    if (mode === "replaced") sessionManager.replaceStream(live, fakeSession([], writes).stream, "next")
+    if (mode === "aborted") {
+      const control = { abort: { id: 62 } }
+      expect(abortsPendingExec(live, control)).toBe(true)
+      withdrawExec(live, control, "held")
+    }
+    drain()
+    await Promise.all([first, reply])
+    expect(live.childWaits?.size).toBe(0)
+    if (mode === "replaced" || mode === "closed") expect(writes).toHaveLength(0)
+    else {
+      const frames = writes.map(data => decodeMessage<any>("AgentClientMessage", data))
+      expect(JSON.stringify(frames)).not.toContain("private")
+      expect(frames).toHaveLength(2)
+      const result = frames[0].exec_client_message.subagent_await_result
+      if (mode === "revoked") expect(result.not_found.agent_id).toBe("ses")
+      else expect(result.error.error).toContain("aborted")
+    }
+  })
+
+  it("bounds both wait forms together and releases outstanding reads when the stream closes", async () => {
+    const writes: Uint8Array[] = []
+    const live = childRun([], writes)
+    sessionManager.registerSession(live)
+    live.readChildTask = () => new Promise(() => {})
+    const pending = Array.from({ length: 16 }, (_, id) => awaitChildTask(live, id, {
+      agentId: "ses", ...(id % 2 ? { timeoutMs: 0xffffffff } : {}),
+    }, () => true))
+    try {
+      expect(live.childWaits?.size).toBe(16)
+      for (const [key, wait] of [["subagent_result", { agentId: "ses" }],
+        ["subagent_await_result", { agentId: "ses", timeoutMs: 1 }]] as const) {
+        const reply = childWaitRefusal(live, 16, wait)!
+        expect(reply).toHaveLength(2)
+        expect(decodeMessage<any>("AgentClientMessage", reply[0]!).exec_client_message[key].error.error).toContain("Too many")
+      }
+    } finally {
+      sessionManager.close(live)
+      await Promise.all(pending)
+    }
+    expect(writes).toHaveLength(0)
+    expect(live.childWaits?.size).toBe(0)
+  })
+
+  it.each(["working", "unconfirmed"])("covers a pending lookup with the requested deadline (%s)", async mode => {
+    const writes: Uint8Array[] = []
+    const live = childRun([timedWait(62, 100)], writes)
+    live.readChildTask = async () => mode === "working" ? { state: "running" } : new Promise(() => {})
+    await pump(live, undefined, { textId: "t", reasoningId: "r" })
+    const result = decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message.subagent_await_result
+    if (mode === "working") expect(result.still_running.agent_id).toBe("ses")
+    else expect(result.error.error).toContain("Unable to confirm")
+  })
+
+  it("heartbeats a read-only resume until withdrawn without starting another task", async () => {
+    const writes: Uint8Array[] = []
+    const live = childRun([], writes)
+    sessionManager.registerSession(live)
+    live.readChildTask = () => new Promise(() => {})
+    const write = live.stream.write.bind(live.stream)
+    live.stream.write = frame => {
+      if (decodeMessage<any>("AgentClientMessage", frame).exec_client_control_message?.heartbeat?.id === 71) {
+        withdrawExec(live, { abort: { id: 71 } }, "heartbeat")
+      }
+      return write(frame)
+    }
+    await awaitChildTask(live, 71, { agentId: "ses" }, () => true)
+    const frames = writes.map(data => decodeMessage<any>("AgentClientMessage", data))
+    expect(frames).toHaveLength(3)
+    expect(frames[0].exec_client_control_message.heartbeat.id).toBe(71)
+    expect(frames[1].exec_client_message.subagent_result.error.error).toContain("timed out")
+    expect(frames[2].exec_client_control_message.stream_close.id).toBe(71)
+  }, 10_000)
+
+  it("closes a Run whose asynchronous wait reply fails", async () => {
+    const live = childRun([], [])
+    sessionManager.registerSession(live)
+    live.readChildTask = async () => ({ state: "complete", text: "ready", calls: 0 })
+    live.stream.write = () => { throw new Error("write failed") }
+    await awaitChildTask(live, 70, { agentId: "ses" }, () => true)
+    expect(live.closed).toBe(true)
+    expect(live.childWaits?.size).toBe(0)
+    expect(live.closeError?.replaySafe).toBe(false)
+  })
+
+  it("reads an empty read-only #28 resume as a wait without relaunching the child", async () => {
+    const writes: Uint8Array[] = []
+    const live = childRun([resumeWait(51)], writes)
+    live.readChildTask = async () => ({ state: "complete", text: "answer", calls: 2 })
+    await pump(live, undefined, { textId: "t", reasoningId: "r" })
+    expect(decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message.subagent_result.success)
+      .toMatchObject({ agent_id: "ses", tool_call_count: 2, final_message: "answer" })
+    expect(live.pending.size).toBe(0)
+  })
+
+  it("continues reading controls and other waits while one child lookup is stuck", async () => {
+    const writes: Uint8Array[] = []
+    const live = childRun([timedWait(60, 30_000), timedWait(61, 0), waitAbort(60)], writes, 2)
+    let reads = 0
+    live.readChildTask = async () => ++reads === 1 ? new Promise(() => {}) : { state: "complete", text: "second", calls: 0 }
+    await pump(live, undefined, { textId: "t", reasoningId: "r" })
+    const results = writes.map(b => decodeMessage<any>("AgentClientMessage", b).exec_client_message).filter(Boolean)
+    expect(results.find(x => x.id === 60)?.subagent_await_result.error.error).toContain("aborted")
+    expect(results.find(x => x.id === 61)?.subagent_await_result.complete.final_message).toBe("second")
+    expect(live.childWaits?.size).toBe(0)
+  })
+
+  it("keeps the wait alive beyond the old one-second cap and resumes frame deadlines", async () => {
+    const writes: Uint8Array[] = []
+    const live = childRun([timedWait(64, 10_000)], writes)
+    let reads = 0
+    live.readChildTask = async () => ++reads < 4 ? { state: "running" } : { state: "complete", text: "done", calls: 2 }
+    live.policy = { heartbeatMs: 10, semanticIdleMs: 100, hardCapMs: 10_000 }
+    await pump(live, undefined, { textId: "t", reasoningId: "r" })
+    expect(decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message.subagent_await_result.complete.final_message).toBe("done")
+    expect(live.childWaits?.size).toBe(0)
+  })
+
   it.each(["complete", "busy", "unknown", "foreign", "failed", "resumed", "denied", "interrupted",
     "task-only", "revoked", "reparented", "malformed"])(
     "answers native SubagentAwait #37 only for a verified child (%s)", async mode => {
       const writes: Uint8Array[] = []
       // CLI SubagentAwaitArgs field 1 (string), field 2 (uint32, immediate poll).
-      const live = fakeSession([rawExecPayload(57, 37, Uint8Array.of(10, 3, 115, 101, 115, 16, 0)), turnEndedPayload()], writes)
-      live.openCodeSessionId = "parent"
-      if (mode !== "task-only") live.currentTools = [{ name: "subagent" }]
-      if (mode !== "unknown") live.childTaskIds = new Set(["ses"])
+      const live = childRun([timedWait(57, 0)], writes)
+      if (mode === "task-only") live.currentTools = [{ name: "task" }]
+      if (mode === "unknown") live.childTaskIds = undefined
       live.allowTools = mode !== "denied"
       let reads = 0
       let gets = 0

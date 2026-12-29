@@ -814,8 +814,8 @@ export function remapNativeSubagentForCatalog(
         agent: subagentType,
         description,
         prompt,
+        // OpenCode 2 always runs subagents in the background.
         ...(resumeAgentId ? { sessionID: resumeAgentId } : {}),
-        ...(parsed.args.background === true ? { background: true } : {}),
       }
     : {
         description,

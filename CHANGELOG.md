@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Grok Build can wait for several OpenCode subagents at once and cancel a wait without launching the task again. Adapted from [upstream #354](https://github.com/oakimov/cursor-opencode-provider/pull/354).
+
 ### Fixed
 
+- A dropped connection during an unfinished background shell poll can recover from completed tool history without rerunning the commands. [Upstream #355](https://github.com/oakimov/cursor-opencode-provider/issues/355)
 - Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
 - Switching projects in Desktop or the terminal now shows the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view.
