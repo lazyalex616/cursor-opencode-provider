@@ -29,6 +29,7 @@ function fixture(t) {
     },
   };
   const preferences = new Map();
+  const teamHeaders = {};
   const requests = [], activations = [], changes = [], events = [], resolved = [];
   const original = globalThis.fetch;
   const replies = {
@@ -42,6 +43,7 @@ function fixture(t) {
   };
   t.after(() => { globalThis.fetch = original; });
   const ctx = {
+    provider: { async get({ providerID }) { return { data: { headers: providerID === "cursor" ? teamHeaders : {} } }; } },
     integration: {
       async get({ integrationID }) {
         return { location: {}, data: { id: integrationID, connections: connections[integrationID] } };
@@ -73,7 +75,7 @@ function fixture(t) {
   };
   const api = create();
   return {
-    api, create, ctx, first, second, cursor, connections, logins, replies,
+    api, create, ctx, first, second, cursor, connections, logins, replies, teamHeaders,
     requests, activations, changes, events, resolved, preferences,
   };
 }
@@ -223,6 +225,88 @@ test("a Cursor row can be renamed without gaining Copilot pause controls or chan
   assert.equal(cursor.label, "Green");
   assert.equal(preferences.size, 1);
   assert.deepEqual(activations, []);
+});
+
+test("Cursor account rows use the configured provider team header and cache by it", async t => {
+  const { api, requests, teamHeaders } = fixture(t);
+  teamHeaders["X-Cursor-Team-Id"] = " 887766 ";
+  await api.open("cursor");
+  await tick();
+  assert.deepEqual(requests.map(url => url.searchParams.get("teamId")), ["887766"]);
+  assert.equal(api.snapshot("cursor").rows[0].percentText, "40.00%");
+  await api.open("cursor");
+  await tick();
+  assert.equal(requests.length, 1);
+  teamHeaders["X-Cursor-Team-Id"] = "998877";
+  await api.open("cursor");
+  await tick();
+  assert.deepEqual(requests.map(url => url.searchParams.get("teamId")), ["887766", "998877"]);
+});
+
+test("a provider override cannot change other logins or block switching to one without matching metadata", async t => {
+  const { api, ctx, connections, logins, requests, activations, replies } = fixture(t);
+  const lookups = [];
+  ctx.provider.get = async ({ providerID }) => {
+    lookups.push(providerID);
+    return { data: { headers: { "X-Cursor-Team-Id": "111" } } };
+  };
+  await api.open("cursor");
+  await tick();
+  assert.deepEqual(lookups, ["grokbuild"]);
+  assert.equal(requests[0].searchParams.get("teamId"), "111");
+
+  const other = oauth("other", "Orange");
+  connections.cursor.push(other);
+  logins.other = { type: "oauth", access: "h." + Buffer.from('{"sub":"other-user"}').toString("base64url") + ".s",
+    metadata: { teamId: 222 } };
+  replies["cursor.com"] = init => {
+    const second = init.headers.Cookie.includes("other-user");
+    if (second && requests.at(-1).searchParams.get("teamId") !== "222") return new Response("", { status: 403 });
+    return plan(second ? 7800 : 2600);
+  };
+  await api.open("cursor");
+  await tick();
+  assert.deepEqual(requests.slice(1).map(url => url.searchParams.get("teamId")).sort(), ["12", "222"]);
+  const { rows } = api.snapshot("cursor");
+  assert.equal(rows[0].name, "Orange");
+  assert.equal(rows[0].percentText, "78.00%");
+  assert.equal((await api.select("cursor", rows[0].id)).ok, true);
+  assert.deepEqual(activations, [{ credentialID: "other" }]);
+  await api.open("cursor");
+  await tick();
+  assert.equal(api.snapshot("cursor").rows[0].active, true);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(lookups, ["grokbuild"]);
+  delete logins.other.metadata;
+  replies["cursor.com"] = () => plan(3700);
+  await api.open("cursor");
+  await tick();
+  assert.equal(requests.at(-1).searchParams.has("teamId"), false);
+});
+
+test("canonical and invalid overrides do not spend additional reads against the same scope", async t => {
+  const { api, teamHeaders, requests } = fixture(t);
+  for (const header of ["12", " 0012 ", "0", "-1", "999999999999999999999", "wrong", "1e2", "0x2a", ""]) {
+    teamHeaders["x-cursor-team-id"] = header;
+    await api.open("cursor");
+    await tick();
+  }
+  assert.deepEqual(requests.map(url => url.searchParams.get("teamId")), ["12"]);
+});
+
+test("a stalled provider lookup cannot stall a row or override it after the fallback read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { api, ctx, requests } = fixture(t);
+  const registry = Promise.withResolvers();
+  ctx.provider.get = () => registry.promise;
+  await api.open("cursor");
+  await tick();
+  t.mock.timers.tick(1000);
+  await tick();
+  assert.equal(api.snapshot("cursor").loading, false);
+  registry.resolve({ data: { headers: { "x-cursor-team-id": "777" } } });
+  await tick();
+  assert.deepEqual(requests.map(url => url.searchParams.get("teamId")), ["12"]);
 });
 
 test("reuse readings for the same raw snapshot and reject a late response after provider metadata changes", async t => {

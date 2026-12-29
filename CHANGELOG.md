@@ -6,6 +6,10 @@
 
 - The repository and release branch are now `grokbuild-opencode-provider`. The npm package remains `opencode-grokbuild-provider`. New model names use `grokbuild/`. Existing `cursor/` selections and `providerOptions.cursor` remain compatible. The plugin keeps the same sign-in and plugin IDs.
 
+### Fixed
+
+- The quota panel honors `x-cursor-team-id` for a single Grok Build login. With several accounts it reads each login's own allowance. A failed refresh cannot reuse a balance from a different scope. Thanks to @aidancy for [#41](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/41).
+
 ## [0.16.4] - 2026-12-29
 
 ### Fixed

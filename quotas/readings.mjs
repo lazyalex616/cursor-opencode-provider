@@ -49,7 +49,7 @@ export function mergeReadings(previous, next, now = Date.now()) {
     const old = previous?.error ? undefined : previous?.[k];
     if (!fresh) merged[k] = old;
     else if (fresh.error) {
-      const same = fresh.accountKey && old?.accountKey === fresh.accountKey;
+      const same = fresh.accountKey && old?.accountKey === fresh.accountKey && old.scopeKey === fresh.scopeKey;
       const keep = same && !fresh.blocked && !old.error && !(old.windows ?? [old])
         .some(w => Number.isFinite(w.resetMs) && w.resetMs <= now);
       merged[k] = keep ? {

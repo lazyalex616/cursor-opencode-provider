@@ -364,6 +364,12 @@ Open the panel and select Grok Build, GitHub Copilot or ChatGPT. Pick a saved lo
 
 Within each card, unlimited accounts appear first, followed by the highest remaining percentage. Accounts without a reading appear last. Sorting leaves the active login and the order of the main cards unchanged. During a refresh, cached readings retain their colors and Desktop shows progress in the footer. Desktop follows the host's reduced motion setting when the list changes.
 
+The Grok Build card and account list read the allowance for each login. With one signed-in Grok Build account, the panel uses `providers.grokbuild.headers["x-cursor-team-id"]` when set, falling back to the legacy provider's header if absent. The value is a positive decimal ID supplied as a string. A missing or invalid value leaves the login's own selection in place.
+
+With multiple sign-ins, the panel uses each login's own saved ID or its dashboard default. A global header cannot identify which account it belongs to. If an allowance request fails, the panel can show an earlier reading only for the same login and the same allowance.
+
+The usage RPC checks the configured ID against the signed-in account before sending it with a dashboard request. If the account has no access to that ID, the RPC uses the account’s default.
+
 | Command | Action |
 | --- | --- |
 | `/quota` | Refresh the readings |
