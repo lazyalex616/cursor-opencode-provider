@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-29
+
 ### Fixed
 
 - Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds. [#46](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/46)
