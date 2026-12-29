@@ -18,6 +18,12 @@ The repository and release branch are both named `grokbuild-opencode-provider`. 
 
 ## What's new
 
+**0.18.0**
+
+- The Desktop picker now follows Grok Build's default effort for each context window and speed. Explicit choices still take precedence.
+- The bundled reader adds PDF input to 23 more models. Claude Sonnet 5.6, Grok 4.7 and Composer 2.5 can read text and scanned pages with it. See [PDF documents and pages](docs/opencode-2.md#pdf-documents-and-pages).
+- A task can choose a subagent model and wait for several results at once. After compaction, Grok Build keeps the recent messages and running jobs that OpenCode includes with the summary. See [background task results](docs/opencode-2.md#background-task-results).
+
 **0.17.1**
 
 - The model picker stays available during an account switch, including when the first refresh fails. Saved `cursor/<model>` selections work in Desktop again. Each request uses the current login.
