@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Cursor quota cards and account rows now use the team configured in `providers.cursor.headers["x-cursor-team-id"]`, so team accounts without a personal allowance show their allowance.
+
 ## [0.16.3] - 2026-12-28
 
 ### Changed

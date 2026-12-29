@@ -165,6 +165,29 @@ test("Cursor displays personal cents as dollars, never team or disabled allowanc
   }
 });
 
+test("Cursor configured team header overrides credential team metadata", async () => {
+  const urls = [];
+  const fetch = async url => { urls.push(String(url)); return Response.json(usage); };
+  const read = login => readActive({ cursor: login }, undefined, ["cursor"], fetch);
+  await read({ ...cursor, teamId: "72431134" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=72431134");
+  await read({ ...cursor, teamId: 777 });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=777");
+  await read({ ...cursor, teamId: "bad team" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=42");
+  await read({ ...cursor, teamId: "" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=42");
+  const noMetadata = await read({
+    ...cursor, teamId: "bad team", value: { ...cursor.value, metadata: undefined },
+  });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary");
+  assert.notEqual(noMetadata.cursor.blocked, true);
+  const invalidBoth = await read({
+    ...cursor, teamId: "bad team", value: { ...cursor.value, metadata: { teamID: "bad team" } },
+  });
+  assert.equal(invalidBoth.cursor.blocked, true);
+});
+
 test("Codex windows keep independent reset times, the stricter limit determines the summary", () => {
   const now = Date.UTC(2030, 0, 1);
   const r = sidebarReading(interpretOpenai({ rate_limit: {

@@ -31,6 +31,22 @@ const blocked = error => ({ error, blocked: true });
 const text = value => typeof value === "string" && /^[\x21-\x7e]+$/.test(value);
 const date = value => quotaTime(value) ? value : null;
 
+// A team header from the host provider config overrides the login metadata
+// team, which can point at a SCIM default team without an allowance.
+export async function cursorTeamId(ctx) {
+  try {
+    const headers = (await ctx.provider.get({ providerID: "cursor" }))?.data?.headers;
+    if (!headers || typeof headers !== "object") return undefined;
+    const raw = typeof headers.get === "function"
+      ? headers.get("x-cursor-team-id")
+      : Object.entries(headers).find(([name]) => name.toLowerCase() === "x-cursor-team-id")?.[1];
+    const teamId = typeof raw === "string" ? raw.trim() : "";
+    return teamId || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Native OAuth owns validation. Keep the complete subject for local identity;
 // a shortened cookie identifier or optional metadata cannot replace it.
 export function cursorSubject(value) {
@@ -173,8 +189,10 @@ async function cursor(login, fetchImpl) {
   if (!text(user)) return blocked("Unknown Cursor account");
   const expiresAt = Number.isSafeInteger(claims.exp) ? claims.exp * 1000 : null;
   if (expiresAt !== null && expiresAt <= Date.now()) return { ...blocked("Cursor login expired"), expiresAt };
-  const team = metadata?.teamID ?? metadata?.teamId;
-  if (team != null && !((typeof team === "string" && /^[\w-]+$/.test(team)) || Number.isSafeInteger(team))) {
+  const validTeam = value => (typeof value === "string" && /^[\w-]+$/.test(value)) || Number.isSafeInteger(value);
+  const team = login.teamId != null && validTeam(login.teamId)
+    ? login.teamId : metadata?.teamID ?? metadata?.teamId;
+  if (team != null && !validTeam(team)) {
     return blocked("Invalid Cursor login metadata");
   }
   const url = new URL("https://cursor.com/api/usage-summary");

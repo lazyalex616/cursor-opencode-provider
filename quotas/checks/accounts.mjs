@@ -29,6 +29,7 @@ function fixture(t) {
     },
   };
   const preferences = new Map();
+  const teamHeaders = {};
   const requests = [], activations = [], changes = [], events = [], resolved = [];
   const original = globalThis.fetch;
   const replies = {
@@ -42,6 +43,7 @@ function fixture(t) {
   };
   t.after(() => { globalThis.fetch = original; });
   const ctx = {
+    provider: { async get({ providerID }) { return { data: { headers: providerID === "cursor" ? teamHeaders : {} } }; } },
     integration: {
       async get({ integrationID }) {
         return { location: {}, data: { id: integrationID, connections: connections[integrationID] } };
@@ -73,7 +75,7 @@ function fixture(t) {
   };
   const api = create();
   return {
-    api, create, ctx, first, second, cursor, connections, logins, replies,
+    api, create, ctx, first, second, cursor, connections, logins, replies, teamHeaders,
     requests, activations, changes, events, resolved, preferences,
   };
 }
@@ -223,6 +225,22 @@ test("a Cursor row can be renamed without gaining Copilot pause controls or chan
   assert.equal(cursor.label, "Green");
   assert.equal(preferences.size, 1);
   assert.deepEqual(activations, []);
+});
+
+test("Cursor account rows use the configured provider team header and cache by it", async t => {
+  const { api, requests, teamHeaders } = fixture(t);
+  teamHeaders["X-Cursor-Team-Id"] = " 887766 ";
+  await api.open("cursor");
+  await tick();
+  assert.deepEqual(requests.map(url => url.searchParams.get("teamId")), ["887766"]);
+  assert.equal(api.snapshot("cursor").rows[0].percentText, "40.00%");
+  await api.open("cursor");
+  await tick();
+  assert.equal(requests.length, 1);
+  teamHeaders["X-Cursor-Team-Id"] = "998877";
+  await api.open("cursor");
+  await tick();
+  assert.deepEqual(requests.map(url => url.searchParams.get("teamId")), ["887766", "998877"]);
 });
 
 test("reuse readings for the same raw snapshot and reject a late response after provider metadata changes", async t => {

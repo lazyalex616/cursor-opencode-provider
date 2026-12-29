@@ -1,7 +1,7 @@
 // The host owns the connections. Clients receive short-lived row handles, never
 // credential IDs or login material. Preferences are local to this plugin.
 import { createHash, randomUUID } from "node:crypto";
-import { readActive, loginSubject } from "./providers.mjs";
+import { readActive, loginSubject, cursorTeamId } from "./providers.mjs";
 import { orderAccounts } from "../readings.mjs";
 
 export const FRESH_MS = 60_000;
@@ -240,11 +240,14 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
   // token rotation or provider-metadata change. Compare the full raw snapshot
   // only for reading freshness, never for a persistent account identity.
   async function read(host, provider, entry, previous, force, current) {
-    const value = await host.integration.connection.resolve(entry.connection);
+    const [value, teamId] = await Promise.all([
+      host.integration.connection.resolve(entry.connection),
+      provider === "cursor" ? cursorTeamId(host) : undefined,
+    ]);
     if (!current()) return;
     if (value?.type !== "oauth" || !value.access) return { blocked: true };
     const integrationID = integrations.get(provider);
-    const revision = hash(entry.connection.id, value);
+    const revision = hash(entry.connection.id, value, teamId ?? null);
     const old = previous?.cache;
     const valid = old?.revision === revision && !(old.reading?.windows ?? [old.reading])
       .some(w => Number.isFinite(w?.resetMs) && w.resetMs <= Date.now());
@@ -256,7 +259,7 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
       entry.cache = old;
       return old.pending ?? old.reading;
     }
-    const login = { id: entry.connection.id, value };
+    const login = { id: entry.connection.id, value, ...(teamId ? { teamId } : {}) };
     const cache = entry.cache = { revision };
     cache.pending = readActive({ [integrationID]: login }, undefined, [provider]).then(results => {
       cache.at = Date.now();

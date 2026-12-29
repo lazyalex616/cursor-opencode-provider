@@ -9,6 +9,7 @@ const integrations = { copilot: "github-copilot", cursor: "cursor", openai: "ope
 async function logins(ctx, keys, accounts) {
   const result = Object.create(null);
   const api = ctx.integration.connection;
+  const teamId = keys.includes("cursor") ? await providers.cursorTeamId(ctx) : undefined;
   await Promise.all(keys.map(async key => {
     const id = integrations[key];
     try {
@@ -24,7 +25,7 @@ async function logins(ctx, keys, accounts) {
         return;
       }
       const displayName = await accounts.displayName(key, connection);
-      result[id] = { id: connection.id, displayName, value };
+      result[id] = { id: connection.id, displayName, value, ...(key === "cursor" && teamId ? { teamId } : {}) };
     } catch {
       result[id] = { error: true };
     }
