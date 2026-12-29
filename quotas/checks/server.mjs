@@ -42,7 +42,7 @@ async function fixture(t, profile, emit, events) {
   return rpc;
 }
 
-async function host(t, identities = [], provider = null, overrides = {}) {
+async function host(t, identities = [], provider = null, overrides = {}, cursorIds = ["cursor"]) {
   const events = new EventEmitter();
   const updates = [];
   const hooks = {};
@@ -73,10 +73,19 @@ async function host(t, identities = [], provider = null, overrides = {}) {
     : null;
   const dispose = await plugin.setup({
     ...(providerGet ? { provider: { get: providerGet } } : {}),
-    integration: { connection: {
-      async active(id) { return logins[id] && { id, type: "credential", method: "oauth", experimental: identities.includes(id) ? { identity: "external" } : undefined }; },
-      async resolve(connection) { return logins[connection.id]; },
-    } },
+    integration: {
+      async get({ integrationID: id }) {
+        const connections = id === "cursor" ? cursorIds.map(id => ({ id, type: "credential", method: "oauth" })) : [];
+        return { data: { id, connections } };
+      },
+      connection: {
+        async active(id) {
+          const selected = id === "cursor" ? cursorIds[0] : id;
+          return logins[selected] && { id: selected, type: "credential", method: "oauth", experimental: identities.includes(id) ? { identity: "external" } : undefined };
+        },
+        async resolve(connection) { return logins[connection.id]; },
+      },
+    },
     rpc: { async register(definition, methods) {
       assert.deepEqual(Object.keys(definition.methods), ["view", "refresh", "accounts", "select", "edit", "signIn", "remove"]);
       rpc = methods;
@@ -103,13 +112,13 @@ test("Cursor quota reads x-cursor-team-id from the provider headers", async t =>
   assert.equal(last().providers[1].status, "ready");
 });
 
-test("Cursor queries only the cursor provider and header casing does not matter", async t => {
+test("Grok Build reads its own provider once and keeps the cursor credential integration", async t => {
   const queries = [];
   const { urls, last } = await host(t, [], async query => {
     queries.push(query);
     return { data: { headers: { "x-cursor-team-id": "\t 887766 \n" } } };
   }, { cursor: { type: "oauth", access: token, metadata: { teamID: 42 } } });
-  assert.deepEqual(queries, [{ providerID: "cursor" }]);
+  assert.deepEqual(queries, [{ providerID: "grokbuild" }]);
   assert.deepEqual(urls.filter(url => url.startsWith("https://cursor.com/")),
     ["https://cursor.com/api/usage-summary?teamId=887766"]);
   assert.deepEqual(last().providers.map(card => card.status), ["ready", "ready", "ready"]);
@@ -123,6 +132,8 @@ const cursorFallbackProviders = [
   ["blank", () => ({ data: { headers: { "x-cursor-team-id": "   " } } })],
   ["malformed", () => ({ data: { headers: { "x-cursor-team-id": "bad team" } } })],
   ["non-string", () => ({ data: { headers: { "x-cursor-team-id": null } } })],
+  ["duplicated", () => ({ data: { headers: { "X-Cursor-Team-Id": "111", "x-cursor-team-id": "222" } } })],
+  ["non-decimal", () => ({ data: { headers: new Headers({ "X-Cursor-Team-Id": "1e2" }) } })],
 ];
 for (const [name, provider] of cursorFallbackProviders) {
   test(`Cursor falls back to credential team metadata when the provider header is ${name}`, async t => {
@@ -134,6 +145,40 @@ for (const [name, provider] of cursorFallbackProviders) {
     assert.deepEqual(last().providers.map(card => card.status), ["ready", "ready", "ready"]);
   });
 }
+
+test("a global Grok Build header never overrides another saved connection, even after switching", async t => {
+  const ids = ["cursor", "second"];
+  const login = (sub, teamID) => ({ type: "oauth", metadata: { teamID },
+    access: "h." + Buffer.from(JSON.stringify({ sub })).toString("base64url") + ".s" });
+  const { urls, switchTo, last } = await host(t, [], { headers: { "x-cursor-team-id": "111" } },
+    { cursor: login("issuer|first", 111), second: login("issuer|second", 222) }, ids);
+  ids.reverse();
+  await switchTo("cursor");
+  await wait(425);
+  assert.deepEqual(urls.filter(url => url.startsWith("https://cursor.com/")), [
+    "https://cursor.com/api/usage-summary?teamId=111", "https://cursor.com/api/usage-summary?teamId=222",
+  ]);
+  assert.equal(last().providers[1].status, "ready");
+  assert.doesNotMatch(JSON.stringify(last()), /scopeKey|teamId|issuer/);
+});
+
+test("a failed refresh may reuse a reading only within the same effective scope", async t => {
+  const headers = new Headers({ "X-Cursor-Team-Id": "111" });
+  const { replies, rpc, last } = await host(t, [], { headers });
+  const current = () => last().providers[1];
+  assert.equal(current().meters[0].percent, 33);
+  replies["cursor.com"] = () => new Response("", { status: 500 });
+  headers.set("X-Cursor-Team-Id", "00111");
+  await rpc.refresh();
+  await tick();
+  assert.ok(current().stale);
+  assert.equal(current().meters[0].percent, 33);
+  headers.set("X-Cursor-Team-Id", "222");
+  await rpc.refresh();
+  await tick();
+  assert.notEqual(current().status, "ready");
+  assert.doesNotMatch(JSON.stringify(current()), /33\.00%/);
+});
 
 test("a slow Copilot response cannot overwrite a newer account or blank other providers", async t => {
   const { rpc, logins, replies, requests, switchTo, last, updates } = await host(t);

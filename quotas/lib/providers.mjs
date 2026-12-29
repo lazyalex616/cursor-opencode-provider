@@ -31,19 +31,31 @@ const blocked = error => ({ error, blocked: true });
 const text = value => typeof value === "string" && /^[\x21-\x7e]+$/.test(value);
 const date = value => quotaTime(value) ? value : null;
 
-// A team header from the host provider config overrides the login metadata
-// team, which may not carry an allowance.
+// DashboardService reports team IDs as positive int32 values.
+function teamNumber(value) {
+  const id = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  return Number.isInteger(id) && id > 0 && id <= 2_147_483_647 ? String(id) : undefined;
+}
+
+export function cursorScope(value, configured) {
+  const metadata = value?.metadata?.teamID ?? value?.metadata?.teamId;
+  return teamNumber(configured) ?? (metadata == null ? null : teamNumber(metadata));
+}
+
+// A provider header describes the whole provider, not an individual OAuth row.
 export async function cursorTeamId(ctx) {
-  try {
-    const headers = (await ctx.provider.get({ providerID: "cursor" }))?.data?.headers;
-    if (!headers || typeof headers !== "object") return undefined;
-    const raw = typeof headers.get === "function"
-      ? headers.get("x-cursor-team-id")
-      : Object.entries(headers).find(([name]) => name.toLowerCase() === "x-cursor-team-id")?.[1];
-    const teamId = typeof raw === "string" ? raw.trim() : "";
-    return teamId || undefined;
-  } catch {
-    return undefined;
+  if (!ctx.provider?.get) return;
+  for (const providerID of ["grokbuild", "cursor"]) {
+    try {
+      const headers = (await ctx.provider.get({ providerID }))?.data?.headers;
+      if (!headers || typeof headers !== "object") continue;
+      const name = "x-cursor-team-id";
+      const values = typeof headers.get === "function"
+        ? [headers.get(name)].filter(value => value != null)
+        : Object.entries(headers).filter(([key]) => key.toLowerCase() === name).map(([, value]) => value);
+      if (!values.length) continue;
+      return values.length === 1 && typeof values[0] === "string" ? teamNumber(values[0]) : undefined;
+    } catch { /* The host may only have the legacy provider. */ }
   }
 }
 
@@ -178,7 +190,7 @@ export function interpretCursor(body) {
 }
 
 async function cursor(login, fetchImpl) {
-  const { access, metadata } = login.value;
+  const { access } = login.value;
   if (!text(access) || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(access)) return blocked("Sign in to Cursor");
   // The dashboard cookie uses the subject suffix, which can differ from the
   // provider's user ID. The server validates the token, not this local decoder.
@@ -189,18 +201,18 @@ async function cursor(login, fetchImpl) {
   if (!text(user)) return blocked("Unknown Cursor account");
   const expiresAt = Number.isSafeInteger(claims.exp) ? claims.exp * 1000 : null;
   if (expiresAt !== null && expiresAt <= Date.now()) return { ...blocked("Cursor login expired"), expiresAt };
-  const validTeam = value => (typeof value === "string" && /^[\w-]+$/.test(value)) || Number.isSafeInteger(value);
-  const team = login.teamId != null && validTeam(login.teamId)
-    ? login.teamId : metadata?.teamID ?? metadata?.teamId;
-  if (team != null && !validTeam(team)) {
-    return blocked("Invalid Cursor login metadata");
-  }
+  const team = cursorScope(login.value, login.teamId);
+  if (team === undefined) return blocked("Invalid Cursor login metadata");
   const url = new URL("https://cursor.com/api/usage-summary");
   if (team != null) url.searchParams.set("teamId", String(team));
   const result = await request(fetchImpl, url.href, {
     Cookie: "WorkosCursorSessionToken=" + encodeURIComponent(`${user}::${access}`),
   }, interpretCursor);
-  return { unit: "USD", accountKey: accountKey(login, "cursor"), expiresAt, ...result };
+  // A 403 for the configured scope invalidates the reading, not the sign-in.
+  // Omit the binding so an old allowance cannot be reused after a denial.
+  if (result.blocked && !result.expired && teamNumber(login.teamId)) return { error: result.error, expiresAt };
+  const scopeKey = accountKey(login, "cursor", team);
+  return { unit: "USD", accountKey: accountKey(login, "cursor"), scopeKey, expiresAt, ...result };
 }
 
 function period(seconds, fallback) {

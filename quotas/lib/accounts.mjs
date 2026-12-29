@@ -1,7 +1,7 @@
 // The host owns the connections. Clients receive short-lived row handles, never
 // credential IDs or login material. Preferences are local to this plugin.
 import { createHash, randomUUID } from "node:crypto";
-import { readActive, loginSubject, cursorTeamId } from "./providers.mjs";
+import { readActive, loginSubject, cursorScope, cursorTeamId } from "./providers.mjs";
 import { orderAccounts } from "../readings.mjs";
 
 export const FRESH_MS = 60_000;
@@ -47,21 +47,43 @@ async function preferences(host, provider, connection) {
   return { alias: cleanName(saved?.alias), paused: provider === "copilot" && saved?.paused === true };
 }
 
-async function inventory(host, provider) {
+async function localConnections(host, provider) {
   const integrationID = integrations.get(provider);
   const api = host.integration;
   const info = api.get
     ? (await api.get({ integrationID })).data
     : (await api.list({})).data.find(item => item.id === integrationID);
   if (!info || info.id !== integrationID || !Array.isArray(info.connections)) throw Error();
-  const active = await api.connection.active(integrationID);
   const seen = new Set();
-  const connections = info.connections.filter(connection => {
+  return info.connections.filter(connection => {
     if (!oauth(connection) || connection.experimental?.identity || seen.has(connection.id)) return false;
     seen.add(connection.id);
     return true;
   });
+}
+
+async function inventory(host, provider) {
+  const connections = await localConnections(host, provider);
+  const active = await host.integration.connection.active(integrations.get(provider));
   return { connections, activeID: oauth(active) ? active.id : undefined };
+}
+
+// A global override is unambiguous only for a single signed-in connection.
+// In a picker the inventory is already known; a card can race a switch.
+export async function cursorOverride(host, id, connections) {
+  // An optional host lookup must not keep a row spinning after the reader returns.
+  const lookup = async () => {
+    const team = await cursorTeamId(host);
+    if (!team) return;
+    const eligible = (connections ?? await localConnections(host, "cursor"))
+      .filter(c => c.status?.status !== "needs_auth");
+    if (eligible.length === 1 && eligible[0].id === id) return team;
+  };
+  let timer;
+  try {
+    return await Promise.race([lookup(), new Promise(resolve => { timer = setTimeout(resolve, 1_000); })]);
+  } catch { /* Missing inventory leaves each login on its own scope. */ }
+  finally { clearTimeout(timer); }
 }
 
 function row(entry, zh) {
@@ -239,15 +261,15 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
   // Resolve again before reusing a cached result. A connection ID can survive a
   // token rotation or provider-metadata change. Compare the full raw snapshot
   // only for reading freshness, never for a persistent account identity.
-  async function read(host, provider, entry, previous, force, current) {
+  async function read(host, provider, entry, previous, force, current, configured) {
     const [value, teamId] = await Promise.all([
       host.integration.connection.resolve(entry.connection),
-      provider === "cursor" ? cursorTeamId(host) : undefined,
+      configured,
     ]);
     if (!current()) return;
     if (value?.type !== "oauth" || !value.access) return { blocked: true };
     const integrationID = integrations.get(provider);
-    const revision = hash(entry.connection.id, value, teamId ?? null);
+    const revision = hash(entry.connection.id, value, provider === "cursor" ? cursorScope(value, teamId) : null);
     const old = previous?.cache;
     const valid = old?.revision === revision && !(old.reading?.windows ?? [old.reading])
       .some(w => Number.isFinite(w?.resetMs) && w.resetMs <= Date.now());
@@ -307,12 +329,15 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
     const current = () => !disposed && displayed === s.items;
     changed(provider);
     const queue = displayed.filter(e => e.loading);
+    const configured = provider === "cursor" && queue.length === 1
+      ? cursorOverride(host, queue[0].connection.id, displayed.map(entry => entry.connection))
+      : undefined;
     async function worker() {
       while (current() && queue.length) {
         const entry = queue.shift();
         let result;
         try {
-          result = await read(host, provider, entry, old.get(entry.connection.id), force, current);
+          result = await read(host, provider, entry, old.get(entry.connection.id), force, current, configured);
         } catch { result = { error: true }; }
         if (!current()) return;
         entry.reading = result;

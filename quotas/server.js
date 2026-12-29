@@ -1,5 +1,5 @@
 import { createQuotaPlugin } from "./service.mjs";
-import { createAccounts } from "./lib/accounts.mjs";
+import { createAccounts, cursorOverride } from "./lib/accounts.mjs";
 import * as providers from "./lib/providers.mjs";
 
 const integrations = { copilot: "github-copilot", cursor: "cursor", openai: "openai" };
@@ -9,7 +9,6 @@ const integrations = { copilot: "github-copilot", cursor: "cursor", openai: "ope
 async function logins(ctx, keys, accounts) {
   const result = Object.create(null);
   const api = ctx.integration.connection;
-  const teamId = keys.includes("cursor") ? await providers.cursorTeamId(ctx) : undefined;
   await Promise.all(keys.map(async key => {
     const id = integrations[key];
     try {
@@ -24,8 +23,11 @@ async function logins(ctx, keys, accounts) {
         result[id] = { error: true };
         return;
       }
-      const displayName = await accounts.displayName(key, connection);
-      result[id] = { id: connection.id, displayName, value, ...(key === "cursor" && teamId ? { teamId } : {}) };
+      const [displayName, teamId] = await Promise.all([
+        accounts.displayName(key, connection),
+        key === "cursor" ? cursorOverride(ctx, connection.id) : undefined,
+      ]);
+      result[id] = { id: connection.id, displayName, value, ...(teamId ? { teamId } : {}) };
     } catch {
       result[id] = { error: true };
     }
