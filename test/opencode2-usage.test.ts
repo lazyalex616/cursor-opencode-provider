@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test"
+import { afterEach, describe, expect, it, spyOn } from "bun:test"
+import * as ui from "../src/usage-ui.js"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -60,6 +61,7 @@ interface Harness {
   provider: string
   /** Makes the credential lookup fail. */
   loadFailure?: Error
+  beforeResolve?: () => Promise<void>
   /** Makes `changed` events fail to send. */
   emitFailure?: Error
   failedEmission?: UsageState
@@ -99,6 +101,7 @@ function harness(): Harness {
       connection: {
         active: async () => state.token === undefined ? undefined : { type: "credential", id: "c1", label: "Cursor" },
         resolve: async () => {
+          if (state.beforeResolve) await state.beforeResolve()
           if (state.loadFailure) throw state.loadFailure
           return state.token === undefined ? undefined : { type: "key", key: state.token }
         },
@@ -742,6 +745,121 @@ describe("cursor.usage RPC", () => {
     await until(() => shown().length > before)
     expect(new Set(shown())).toEqual(new Set([90]))
     await service.dispose()
+  })
+
+  for (const result of ["error", "usage"] as const) it(`drops the old login's ${result} if the last display check spans a switch`, async () => {
+    const h = harness()
+    const first = h.token
+    let fetched = false
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const previous = new Headers(init?.headers).get("authorization") === `Bearer ${first}`
+      if (previous) fetched = true
+      return Response.json(String(input).endsWith("/GetPlanInfo") ? { planInfo: { planName: "Pro" } }
+        : { ...usage, planUsage: { includedSpend: previous ? 500 : 900, limit: 1000 } })
+    }) as typeof fetch
+    const service = (await registerCursorUsage(h.ctx, { cacheRoot: await root() }))!
+    const gate = Promise.withResolvers<void>()
+    const check = ui.usageUiEnabled
+    const display = spyOn(ui, "usageUiEnabled")
+    let held = false
+    try {
+      h.beforeResolve = async () => {
+        delete h.beforeResolve
+        display.mockImplementation(async options => {
+          if (!held && (result === "error" || fetched)) {
+            held = true
+            await gate.promise
+          }
+          return check(options)
+        })
+        if (result === "error") throw new Error("old login")
+      }
+      const slow = h.handlers().get({}, { signal: new AbortController().signal })
+      await until(() => held)
+      h.token = jwt("auth0|user-b")
+      service.credentialChanged()
+      await until(() => h.emitted.at(-1)?.snapshot?.lanes[0]?.usedPercent === 90)
+      gate.resolve()
+      expect(await slow).toEqual(h.emitted.at(-1))
+    } finally {
+      gate.resolve()
+      display.mockRestore()
+      await service.dispose()
+    }
+  }, 15_000)
+
+  it("does not make concurrent disconnected reads supersede each other", async () => {
+    const h = harness()
+    h.token = undefined
+    const service = (await registerCursorUsage(h.ctx, { cacheRoot: await root() }))!
+    try {
+      const answers = await Promise.all(Array.from({ length: 6 }, () => h.handlers().get({}, { signal: new AbortController().signal })))
+      for (const answer of answers) expect(answer).toEqual({ snapshot: null, error: "Connect Grok Build to see its usage" })
+    } finally { await service.dispose() }
+  })
+
+  it("stops after one retry if the replacement display check also loses its login", async () => {
+    const h = harness()
+    serveDashboard()
+    const service = (await registerCursorUsage(h.ctx, { cacheRoot: await root() }))!
+    const check = ui.usageUiEnabled
+    const display = spyOn(ui, "usageUiEnabled")
+    const get = () => h.handlers().get({}, { signal: new AbortController().signal })
+    const hold = (gate: Promise<void>) => {
+      const started = Promise.withResolvers<void>()
+      h.beforeResolve = async () => {
+        delete h.beforeResolve
+        display.mockImplementationOnce(async files => {
+          started.resolve()
+          await gate
+          return check(files)
+        })
+        throw new Error("lookup interrupted")
+      }
+      return started.promise
+    }
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    try {
+      const waiting = hold(first.promise)
+      const slow = get()
+      await waiting
+      h.token = jwt("auth0|user-b")
+      await get()
+      const retrying = hold(second.promise)
+      first.resolve()
+      await retrying
+      h.token = jwt("auth0|user-c")
+      await get()
+      second.resolve()
+      await expect(slow).rejects.toThrow("changed to another account")
+    } finally {
+      first.resolve()
+      second.resolve()
+      display.mockRestore()
+      await service.dispose()
+    }
+  })
+
+  for (const end of ["hide", "dispose"] as const) it(`starts no fetch if a login lookup outlasts ${end}`, async () => {
+    const h = harness()
+    const cacheRoot = await root()
+    const service = (await registerCursorUsage(h.ctx, { cacheRoot }))!
+    const calls = serveDashboard()
+    const gate = Promise.withResolvers<void>()
+    h.beforeResolve = async () => { delete h.beforeResolve; await gate.promise }
+    try {
+      const slow = h.handlers().get({}, { signal: new AbortController().signal })
+      await until(() => !h.beforeResolve)
+      if (end === "dispose") await service.dispose()
+      else await ui.setUsageUiEnabled(false, { cacheRoot })
+      gate.resolve()
+      expect(await slow).toEqual(end === "dispose" ? { snapshot: null } : { snapshot: null, disabled: true })
+      expect(calls).toHaveLength(0)
+    } finally {
+      gate.resolve()
+      if (!h.disposed) await service.dispose()
+    }
   })
 
   it("a lookup that resolves the previous login after a switch does not reclaim the watch", async () => {

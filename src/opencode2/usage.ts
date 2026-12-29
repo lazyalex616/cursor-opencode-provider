@@ -76,7 +76,8 @@ export async function registerCursorUsage(
   const now = options.now ?? Date.now
   let disposed = false
   let lastReadAt = Number.NEGATIVE_INFINITY
-  let watching: { readonly key: string; readonly stop: () => void } | undefined
+  // undefined during a switch, null once a lookup confirms a disconnect.
+  let watching: { readonly key: string; readonly stop: () => void } | null | undefined
   /** Bumped whenever the followed account changes; a read that ends after a bump is stale. */
   let generation = 0
   // Returning to A while B is still checking membership keeps A's watch
@@ -160,25 +161,44 @@ export async function registerCursorUsage(
     const beforeLookup = generation
     const overtaken = () => connection !== started && !disposed
     const retry = () => {
-      if (restarted) throw new UsageAccountChangedError()
+      if (restarted || disposed) throw new UsageAccountChangedError()
       return read(maxAgeMs, ignoreBackoff, true)
+    }
+    // The display check itself can span a switch. Recheck both the connection
+    // and the account/scope after it, including when returning a login error.
+    const finish = async (account: number, state: UsageState): Promise<UsageState> => {
+      if (disposed) return state
+      if (!(await usageUiEnabled(files))) return off()
+      if (disposed) return state
+      if (!enabled) return { snapshot: null, disabled: true }
+      return account === generation && !overtaken() ? state : retry()
     }
     let token: string
     try {
       token = await requireCursorAccessToken(ctx.integration)
     } catch (error) {
+      if (disposed) return { snapshot: null }
       // A failed lookup of the previous login says nothing about the current one.
-      if (overtaken() || ((beforeLookup !== generation || order < confirmed) && watching)) return retry()
-      if (error instanceof CursorAuthError && error.code === "no_credential") {
+      const disconnected = error instanceof CursorAuthError && error.code === "no_credential"
+      if (overtaken() || ((beforeLookup !== generation || order < confirmed) && !(disconnected && watching === null))) return retry()
+      if (disconnected) {
         // No account: another process's writes to the last one's usage are not news.
-        unfollow()
-        return { snapshot: null, error: "Connect Grok Build to see its usage" }
+        if (watching !== null) {
+          unfollow()
+          watching = null
+        }
+        confirmed = Math.max(confirmed, order)
+        return finish(generation, { snapshot: null, error: "Connect Grok Build to see its usage" })
       }
-      return { snapshot: null, error: errorMessage(error) }
+      return finish(generation, { snapshot: null, error: errorMessage(error) })
     }
+    if (disposed) return { snapshot: null }
     const requested = await configuredTeam(ctx.provider)
+    if (disposed) return { snapshot: null }
     if (overtaken()) return retry()
-    if (!enabled || disposed) return { snapshot: null, disabled: true }
+    if (!enabled || !(await usageUiEnabled(files))) return off()
+    if (disposed) return { snapshot: null }
+    if (overtaken()) return retry()
     let teamId: number | undefined
     if (requested !== undefined) {
       teamId = await selectTeam(token, requested, maxAgeMs)
@@ -231,13 +251,11 @@ export async function registerCursorUsage(
         },
       })
     } catch (error) {
-      if (!isUsageAccountChanged(error) || restarted || disposed) throw error
-      return read(maxAgeMs, ignoreBackoff, true)
+      if (!isUsageAccountChanged(error)) throw error
+      if (disposed) return { snapshot: null }
+      return retry()
     }
-    // A disposed service reads nothing more; nobody receives its answer.
-    if ((generation === account && connection === started) || disposed) return state
-    if (restarted) throw new UsageAccountChangedError()
-    return read(maxAgeMs, ignoreBackoff, true)
+    return finish(account, state)
   }
 
   const off = (): UsageState => {
@@ -249,11 +267,12 @@ export async function registerCursorUsage(
   /** The usage clients get: `disabled` while the display is off. */
   const serve = async (maxAgeMs: number, ignoreBackoff = false): Promise<UsageState> => {
     // Another Location or process can turn the display off or on.
-    if (!disposed) stopSwitch ??= watchUsageDirectory(followSwitch, files)
+    if (disposed) return { snapshot: null }
+    stopSwitch ??= watchUsageDirectory(followSwitch, files)
     if (!(await usageUiEnabled(files))) return off()
+    if (disposed) return { snapshot: null }
     enabled = true
-    const state = await read(maxAgeMs, ignoreBackoff)
-    return await usageUiEnabled(files) ? state : off()
+    return read(maxAgeMs, ignoreBackoff)
   }
 
   const followSwitch = async () => {
