@@ -106,6 +106,88 @@ async function host(t, identities = [], provider = null, overrides = {}, cursorI
   return { logins, replies, requests, urls, rpc, hooks, switchTo, updates, events, last: () => updates.at(-1) };
 }
 
+test("an unopened Location does not poll on a switch meant for watched projects", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_800_000_000_000 });
+  const events = new EventEmitter();
+  let reads = 0;
+  const rpc = await fixture(t, { id: "test.idle-project", locationScoped: true,
+    readers: () => ({ async readActive() { reads++; } }),
+  }, undefined, events);
+  events.emit("update", { type: "credential.switched", data: { integrationID: "cursor" } });
+  await immediate();
+  t.mock.timers.tick(400);
+  await immediate();
+  assert.equal(reads, 0);
+  await rpc.view();
+  await immediate();
+  assert.equal(reads, 1);
+});
+
+test("a Location owns its quota cards and account rows, even when another is waiting", async t => {
+  const calls = [];
+  const pending = Promise.withResolvers();
+  const original = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const scope = new URL(url).searchParams.get("teamId");
+    calls.push(scope);
+    if (scope === "111") await pending.promise;
+    const remaining = scope === "111" ? 10 : 70;
+    return Response.json({ individualUsage: { overall: { enabled: true, remaining, limit: 100 } } });
+  };
+  t.after(() => { globalThis.fetch = original; });
+  const location = async (directory, scope) => {
+    const connection = { type: "credential", method: "oauth", id: "fixture", label: "A" };
+    const updates = [];
+    let rpc;
+    t.after(await plugin.setup({
+      location: { directory },
+      provider: { get: async ({providerID}) => ({
+        data: { headers: { "x-cursor-team-id": providerID === "grokbuild" ? scope : "999" } },
+      }) },
+      integration: {
+        get: async () => ({ data: { id: "cursor", connections: [connection] } }),
+        connection: {
+          active: async id => id === "cursor" ? connection : undefined,
+          resolve: async () => ({ type: "oauth", access: token }),
+        },
+      },
+      session: { async hook() { return { async dispose() {} }; } },
+      event: { async *subscribe() {} },
+      rpc: { async register(_, methods) {
+        rpc = methods;
+        return { events: { async emit(_, value) { updates.push(value); } }, async dispose() {} };
+      } },
+    }));
+    return { rpc, updates, percent: async () => (await rpc.view()).providers.find(row => row.key === "cursor").meters[0].percent };
+  };
+
+  const a = await location("/first", "111"), b = await location("/second", "222");
+  const matching = await location("/third", "111");
+  try {
+    await a.rpc.view();
+    await immediate();
+    await Promise.all([b.rpc.view(), matching.rpc.view()]);
+    await immediate();
+    assert.deepEqual(calls, ["111", "222"]);
+    assert.equal(await b.percent(), 70);
+  } finally {
+    pending.resolve();
+    await immediate();
+  }
+  assert.equal(await a.percent(), 10);
+  assert.equal(await matching.percent(), 10);
+  assert.equal(await b.percent(), 70);
+  const left = await a.rpc.accounts({ provider: "cursor" });
+  const right = await b.rpc.accounts({ provider: "cursor" });
+  await immediate();
+  assert.notEqual(left.boot, right.boot);
+  assert.ok([left, right, ...a.updates, ...b.updates].every(u => u.locationScoped === true));
+  assert.equal(a.updates.at(-1).rows[0].percentText, "10.00%");
+  assert.equal(b.updates.at(-1).rows[0].percentText, "70.00%");
+  assert.equal((await b.rpc.select({provider: "cursor", id: left.rows[0].id})).ok, false);
+  assert.deepEqual(calls, ["111", "222", "111", "222"]);
+});
+
 test("Cursor quota reads x-cursor-team-id from the provider headers", async t => {
   const { urls, last } = await host(t, [], { headers: { "X-Cursor-Team-Id": " 887766 " } });
   assert.ok(urls.includes("https://cursor.com/api/usage-summary?teamId=887766"));

@@ -1,6 +1,6 @@
 id = "quota-sidebar"
 name = "Quota Sidebar"
-version = "0.16.0"
+version = "0.17.1"
 contract = "1.22"
 entry = "init.js"
 description = "Usage and account selection for Copilot, Grok Build and ChatGPT"

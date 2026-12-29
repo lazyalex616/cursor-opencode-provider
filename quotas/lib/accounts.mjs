@@ -283,7 +283,7 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
     }
     const login = { id: entry.connection.id, value, ...(teamId ? { teamId } : {}) };
     const cache = entry.cache = { revision };
-    cache.pending = readActive({ [integrationID]: login }, undefined, [provider]).then(results => {
+    cache.pending = readActive({ [integrationID]: login }, undefined, [provider], undefined, boot).then(results => {
       cache.at = Date.now();
       cache.reading = results[provider];
       delete cache.pending;
@@ -297,6 +297,7 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
     if (!s || disposed) return fail("unsupported");
     if (s.busy) return snapshot(provider);
     const request = ++s.request;
+    s.inventory = request;
     const host = context();
     const latest = () => !disposed && request === s.request;
     const old = new Map(s.items.map(e => [e.connection.id, e]));
@@ -322,6 +323,8 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
       if (!latest()) return snapshot(provider);
       s.error = "inventory";
       s.items = [];
+    } finally {
+      if (s.inventory === request) s.inventory = undefined;
     }
     // An overlapping inventory refresh can be dropped after an activation.
     // Keep reads for the displayed list alive until a newer list replaces it.
@@ -415,9 +418,11 @@ export function createAccounts({ ctx, emit, boot, onSelected = () => {} }) {
     nativeEvent(provider, id, switched) {
       // Refresh a previously opened picker on an external switch. Ask the
       // host again because a newer switch may have overtaken this event.
+      // While B is resolving, A may still look active. A second switch
+      // back to A must supersede the pending inventory even in that case.
       const s = lists.get(provider);
       if (switched && s?.request && !s.busy && !pending(s) &&
-          (!id || !s.items.some(e => e.active && e.connection.id === id))) void open(provider);
+          (s.inventory || !id || !s.items.some(e => e.active && e.connection.id === id))) void open(provider);
       return false; // The normal sidebar switch handler must still run.
     },
     select: (provider, id) => change(provider, id, "select"),

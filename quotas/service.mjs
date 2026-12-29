@@ -1,7 +1,5 @@
-// Server part: the only place that reads quota. One hub per service process reads
-// in-process (no child process), keeps the merged readings and the account lists,
-// and serves every location's `quota` RPC, so terminal and desktop clients share
-// one reader, one cache and one switch path.
+// Terminal and Desktop share a hub. The bundled provider reads project-local
+// settings, while a managed account store can share one hub across Locations.
 import { createHash, randomUUID } from "node:crypto";
 import { MINUTE } from "./lib/time.mjs";
 import { mergeReadings, orderAccounts, PROVIDERS } from "./readings.mjs";
@@ -87,6 +85,7 @@ function createHub(profile, symbol, localize) {
     const zh = buildView(data, now, seq, boot, refreshing, "zh");
     const views = profile.primary === "zh" ? { ...zh, en } : { ...en, zh };
     return { ...views, live: { ...liveAt },
+      ...(profile.locationScoped ? { locationScoped: true } : {}),
       ...(accounts?.signIn || profile.requiresTicket ? { accountSignIn: Boolean(accounts?.signIn) } : {}) };
   }
   const publish = () => {
@@ -181,7 +180,7 @@ function createHub(profile, symbol, localize) {
       }
       const login = logins[integration(key)];
       onCard(key, profile.display(reading, login));
-    }, keys.filter(current));
+    }, keys.filter(current), undefined, profile.locationScoped ? boot : undefined);
   }
 
   // A reading that arrived with a model reply: keep the card's identity, replace
@@ -340,6 +339,7 @@ function createHub(profile, symbol, localize) {
       if (key === "openai") openaiAuth = null;
     },
     credentialSwitched(key) {
+      if (profile.locationScoped && !lastSeen) return;
       revision += 1;
       if (key) identities.delete(key);
       else identities.clear();
@@ -389,7 +389,8 @@ export function createQuotaPlugin(profile) {
   // Custom adapters may return rows in billing order. Apply the same display
   // policy to their RPC responses and progress events without touching inventory.
   const localize = value => {
-    if (!profile.localize) return value;
+    if (!profile.localize) return profile.locationScoped && Array.isArray(value?.rows)
+      ? { ...value, locationScoped: true } : value;
     const out = profile.localize(value);
     return Array.isArray(out?.rows) ? { ...out, rows: orderAccounts(out.rows) } : out;
   };
@@ -397,12 +398,15 @@ export function createQuotaPlugin(profile) {
     id: "quota-sidebar",
     async setup(ctx) {
       if (profile.skip?.()) return;
-      const previous = globalThis[symbol];
+      // A new Location can replace another for the same directory while old
+      // requests are still in flight. Give each its own context and boot id.
+      const previous = profile.locationScoped ? undefined : globalThis[symbol];
       const revision = profile.revision?.() || profile.id;
       // Linger only helps a matching reload. Retire a superseded reader,
       // including any request that has not returned yet, before the new one runs.
       if (previous?.revision !== revision) previous?.stop?.();
-      const hub = previous?.revision === revision ? previous : (globalThis[symbol] = createHub(profile, symbol, localize));
+      const hub = previous?.revision === revision ? previous : createHub(profile, symbol, localize);
+      if (!profile.locationScoped) globalThis[symbol] = hub;
       hub.revision = revision;
       const listener = {ctx};
       const detach = hub.attach(listener);

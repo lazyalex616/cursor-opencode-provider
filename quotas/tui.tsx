@@ -52,6 +52,7 @@ export default Plugin.define({
       return raw?.[locale()] || raw
     }
     const quota = ctx.client.rpc(QUOTA_RPC)
+    const location = ctx.location ? { directory: ctx.location.directory } : undefined
     let disposed = false, picker = 0
     let signingIn: any
     const supportsSignIn = () => snapshot()?.accountSignIn && ctx.client.integration?.oauth && typeof quota.signIn === "function"
@@ -69,7 +70,7 @@ export default Plugin.define({
       ctx.ui.toast.show({ title, message, variant })
 
     const stream = clock.channel({
-      read: (method: "view" | "refresh") => quota[method]({}),
+      read: (method: "view" | "refresh") => quota[method]({}, { location }),
       view(next: any, restart: boolean) {
         if (restart) { picker++; invalidate() }
         setFailed(false)
@@ -80,8 +81,9 @@ export default Plugin.define({
       offline: () => setFailed(true),
     })
     const { acceptView, acceptList, loadView } = stream
-    const stopView = quota.events.on("updated", (event: any) => acceptView(event.data))
-    const stopLists = quota.events.on("accounts", (event: any) => acceptList(event.data))
+    const payload = (event: any) => stream.eventData(event, location?.directory, (run: () => Promise<void>) => void run())
+    const stopView = quota.events.on("updated", (event: any) => acceptView(payload(event)))
+    const stopLists = quota.events.on("accounts", (event: any) => acceptList(payload(event)))
     void loadView("view")
     const keepalive = setInterval(() => void loadView("view"), KEEPALIVE_MS)
 
@@ -110,16 +112,15 @@ export default Plugin.define({
       const row=rowOf(provider,id)
       if (!row?.canRemove || signingIn) return
       const server=ctx.client
-      const location = ctx.location ? {directory: ctx.location.directory} : undefined
       const shown = picker
       const current=()=>!disposed && shown===picker && ctx.client===server
       try {
         const result=await operations.remove({provider,row,tr,current,update:acceptList,
           confirm:(title:string,message:string,confirm:string)=>ctx.ui.dialog.confirm({title,message,label:{confirm,cancel:tr("取消","Cancel")}}),
-          call:(input:any)=>quota.remove(input),
+          call:(input:any)=>quota.remove(input, { location }),
           connections:async (integrationID:string)=>(await server.integration.get({integrationID,location})).data,
           disconnect:(credentialID:string)=>server.credential.remove({credentialID,location}),
-          reload:async ()=>{ const list=await quota.accounts({provider}); if (current()) acceptList(list) },
+          reload:async ()=>{ const list=await quota.accounts({provider}, { location }); if (current()) acceptList(list) },
         })
         if (!current()) return
         if (result.ok) toast(result.scope === "local"
@@ -136,7 +137,6 @@ export default Plugin.define({
       if (!method) return
       const server = ctx.client
       const oauth = server.integration.oauth
-      const location = ctx.location ? {directory: ctx.location.directory} : undefined
       const input = {integrationID: method.integrationID, location}
       const flow: any = {provider, target: row}
       signingIn = flow
@@ -253,7 +253,7 @@ export default Plugin.define({
     }
 
     const loadList = (provider: string, force = false) => stream.loadList(provider, async () => {
-      const next = await quota.accounts({ provider, ...(force ? { force } : {}) })
+      const next = await quota.accounts({ provider, ...(force ? { force } : {}) }, { location })
       if (force && next.ok !== false && next.error) toast(translated(next, "error"), "error")
       return next
     }, (error: any) => toast(translated(error, "error") || tr("读不了账号列表", "Could not load accounts"), "error"))
@@ -275,7 +275,7 @@ export default Plugin.define({
       const shown = picker
       toast(tr(`正在切换到 ${row.name}`, `Switching to ${row.name}`))
       let result: any
-      try { result = await quota.select({ provider, id }) } catch { result = { ok: false } }
+      try { result = await quota.select({ provider, id }, { location }) } catch { result = { ok: false } }
       if (disposed || shown !== picker) return
       if (!result.ok) { toast(translated(result, "error") || tr("切换失败", "Could not switch accounts"), "error", tr("没有切换", "Account unchanged")); return }
       const [title, message] = login.selectionNotice(provider, result, tr)
@@ -299,7 +299,7 @@ export default Plugin.define({
         toast(tr("正在保存……", "Saving…"))
       }
       let result: any
-      try { result = await quota.edit({ provider, id, action: kind, name }) } catch { result = { ok: false } }
+      try { result = await quota.edit({ provider, id, action: kind, name }, { location }) } catch { result = { ok: false } }
       if (disposed || shown !== picker || server !== ctx.client) return
       if (result.ok) toast(login.editNotice(provider, kind, row, result, tr).filter(Boolean).join("\n"), "success")
       else toast(translated(result, "error") || tr("修改失败", "Could not update account"), "error", tr("没有修改", "No changes made"))

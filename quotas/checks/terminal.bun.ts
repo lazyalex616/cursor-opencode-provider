@@ -32,7 +32,7 @@ function serve(list=()=>dialog, extra:any={}){
    keymap:{layer:f=>commands=()=>{const layer=f();return layer.mode==='global'?layer.commands:[]}},
  })
  const cmd=id=>commands().find(x=>x.slash.name===id)
- return {cmd, settings,calls,toasts,edits,stop, dialog:()=>select,send:(event,data)=>listeners.get(event)?.({data})}
+ return {cmd, settings,calls,toasts,edits,stop, dialog:()=>select,send:(event,data,directory?)=>listeners.get(event)?.({data,directory})}
 }
 for(const provider of ["copilot","cursor","openai"])test(`terminal: ${provider} sign-in confirms the original row without selecting another login`,async()=>{
   process.env.LC_ALL="en_US"
@@ -135,6 +135,26 @@ test('terminal distinguishes login reception from account details and does not s
     expect(dialogs.at(-1).options[0].description).toContain('接收登录中');expect(requests).toHaveLength(0)
     expect(t.toasts.at(-1).message).toContain('正在接收完整登录')
   } finally {t.stop()}
+})
+
+test("terminal ignores quota events from another project and confirms a changed reader", async () => {
+  const t = serve(() => dialog, { view: { locationScoped: true } })
+  try {
+    await tick()
+    t.cmd("quota-copilot").run()
+    await tick()
+    const picker = t.dialog()
+    const list = { ...dialog, locationScoped: true, version: 2, rows: [...dialog.rows].reverse() }
+    t.send("accounts", list, "other")
+    t.send("updated", { boot: "elsewhere", seq: 4, locationScoped: true }, "other")
+    expect(picker.options[0].title).toBe("Example")
+    expect(t.calls).toEqual(["view", "accounts"])
+    t.send("updated", { boot: "old", seq: 5, locationScoped: true }, "test")
+    await tick()
+    expect(t.calls).toEqual(["view", "accounts", "view"])
+    t.send("accounts", list, "test")
+    expect(picker.options[0].title).toBe("Other")
+  } finally { t.stop() }
 })
 
 test('terminal renders remote roster updates in an already open picker',async()=>{

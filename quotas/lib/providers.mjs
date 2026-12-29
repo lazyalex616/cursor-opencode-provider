@@ -271,9 +271,27 @@ const readers = {
   openai: ["openai", openai],
 };
 
+// Locations may be watching the same login. Share only an unfinished read
+// of the identical credential and allowance. A new pass in the same hub
+// (for example after switching away and back) must start its own request.
+const pending = new Map();
+async function readOnce(owner, key, login, read, fetchImpl) {
+  if (!owner) return read(login, fetchImpl);
+  const id = accountKey(login, key, login.value, login.teamId);
+  const previous = pending.get(id);
+  if (previous && !previous.owners.has(owner)) {
+    previous.owners.add(owner);
+    return previous.result;
+  }
+  const entry = { owners: new Set([owner]), result: read(login, fetchImpl) };
+  pending.set(id, entry);
+  try { return await entry.result; }
+  finally { if (pending.get(id) === entry) pending.delete(id); }
+}
+
 // Emit each card independently. Never attach credential records or upstream
 // error messages to the object returned to the caller.
-export async function readActive(logins, onCard = () => {}, keys = Object.keys(readers), fetchImpl = globalThis.fetch) {
+export async function readActive(logins, onCard = () => {}, keys = Object.keys(readers), fetchImpl = globalThis.fetch, owner) {
   const result = {};
   await Promise.all(Object.entries(readers).map(async ([key, [id, read]]) => {
     if (!keys.includes(key)) return;
@@ -282,7 +300,7 @@ export async function readActive(logins, onCard = () => {}, keys = Object.keys(r
       if (!login) result[key] = { disconnected: true };
       else if (login.error || !login.value) result[key] = blocked("Cannot identify the active login");
       else if (login.value.type !== "oauth") result[key] = blocked("OAuth sign-in required");
-      else result[key] = sidebarReading(await read(login, fetchImpl));
+      else result[key] = sidebarReading(await readOnce(owner, key, login, read, fetchImpl));
     } catch {
       result[key] = { error: "Could not read usage" };
     }

@@ -362,6 +362,8 @@ OpenCode loads the terminal, Desktop and server entries from one package. With a
 
 Open the panel and select Grok Build, GitHub Copilot or ChatGPT. Pick a saved login or follow the host's sign-in prompt. Confirm the selected account before removing it. A switch changes the active OpenCode connection on this machine. An in-flight request can still finish on its original login. API keys and ChatGPT subscription allowances are separate. The public package reads OpenCode connections locally and has no account synchronization service.
 
+Desktop follows the active project when you switch tabs. Each project reads its own quota settings. A late reply from another project or from a previous account selection cannot replace the current list. Two projects that request the same login and allowance at the same time share the pending request.
+
 Within each card, unlimited accounts appear first, followed by the highest remaining percentage. Accounts without a reading appear last. Sorting leaves the active login and the order of the main cards unchanged. During a refresh, cached readings retain their colors and Desktop shows progress in the footer. Desktop follows the host's reduced motion setting when the list changes.
 
 The Grok Build card and account list read the allowance for each login. With one signed-in Grok Build account, the panel uses `providers.grokbuild.headers["x-cursor-team-id"]` when set, falling back to the legacy provider's header if absent. The value is a positive decimal ID supplied as a string. A missing or invalid value leaves the login's own selection in place.

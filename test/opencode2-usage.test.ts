@@ -439,6 +439,41 @@ describe("cursor.usage RPC", () => {
     },
   )
 
+  it("ignores a late selection when the same login has already returned to its previous allowance", async () => {
+    const h = harness()
+    let selected = "222"
+    const provider = { get: async () => ({ data: { headers: { "x-cursor-team-id": selected } } }) }
+    const service = (await registerCursorUsage({ ...h.ctx, provider }, { cacheRoot: await root() }))!
+    const gate = Promise.withResolvers<void>()
+    let checks = 0
+    const scopes: (string | null)[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/GetTeams")) {
+        if (++checks === 2) await gate.promise
+        return Response.json({ teams: [{ id: 111 }, { id: 222 }] })
+      }
+      const id = new Headers(init?.headers).get("x-cursor-team-id")
+      scopes.push(id)
+      return Response.json({ ...usage, planUsage: { includedSpend: id === "222" ? 700 : 100, limit: 1000 } })
+    }) as typeof fetch
+    const read = () => h.handlers().get({}, { signal: new AbortController().signal }) as Promise<UsageState>
+    try {
+      const first = await read()
+      expect(first.snapshot?.lanes[0]?.usedPercent).toBe(70)
+      selected = "111"
+      const pending = read()
+      await until(() => checks === 2)
+      selected = "222"
+      expect(await read()).toEqual(first)
+      gate.resolve()
+      expect(await pending).toEqual(first)
+      expect(scopes).toEqual(["222", "222", "222"])
+    } finally {
+      gate.resolve()
+      await service.dispose()
+    }
+  })
+
   it("does not consult memberships or forward malformed or unavailable provider headers", async () => {
     const h = harness()
     const calls = serveDashboard()
@@ -689,21 +724,18 @@ describe("cursor.usage RPC", () => {
     now += 31_000
     hold = true
     service.executionEnded("s")
-    await settle()
-    expect(tokens).toHaveLength(6)
+    await until(() => tokens.length === 6)
     // The login switches meanwhile; the second account's usage is shown.
     const switched = h.emitted.length
     h.token = second
     service.credentialChanged()
-    await settle()
     const shown = () => h.emitted.slice(switched).map(used)
-    expect(shown().at(-1)).toBe(90)
+    await until(() => shown().at(-1) === 90)
 
     // The slow read ends: it is read again for the second account, never shown as the first's.
     const before = shown().length
     release()
-    await settle()
-    expect(shown().length).toBeGreaterThan(before)
+    await until(() => shown().length > before)
     expect(new Set(shown())).toEqual(new Set([90]))
     await service.dispose()
   })
@@ -741,11 +773,11 @@ describe("cursor.usage RPC", () => {
     now += 31_000
     holdLookup = true
     const slow = get()
-    await settle()
+    await until(() => !holdLookup)
     h.token = second
     const switched = h.emitted.length
     service.credentialChanged()
-    await settle()
+    await until(() => h.emitted.length > switched)
     expect(used(h.emitted.at(-1))).toBe(90)
     releaseLookup()
     expect(used(await slow)).toBe(90)
