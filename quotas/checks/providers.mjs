@@ -116,20 +116,25 @@ test("errors, rate limits and wrong accounts never echo upstream text or trigger
   assert.equal(noNetwork.openai.error, "Network error");
 });
 
-test("reading bindings ignore optional context but retain the full subject and credential revision", async () => {
+test("account identity ignores optional context while reading scopes track the actual dashboard query", async () => {
   const key = async (teamID, sub = "issuer|test-user", iat = 1) => {
     const login = credential({ access: cursorToken({ sub,iat }), metadata: { teamID } });
     const original=structuredClone(login.value);
     const result = await readActive({ cursor: login }, undefined, ["cursor"], async () => Response.json(usage));
     assert.deepEqual(login.value,original);
-    return result.cursor.accountKey;
+    return result.cursor;
   };
-  assert.ok(await key(42));
-  assert.equal(await key(42), await key("42"));
-  assert.equal(await key(42), await key(43));
-  assert.equal(await key(42), await key(undefined));
-  assert.notEqual(await key(42), await key(42, "another-issuer|test-user"));
-  assert.notEqual(await key(42), await key(42, "issuer|test-user", 2));
+  const first = await key(42);
+  assert.ok(first.accountKey && first.scopeKey);
+  assert.equal(first.accountKey, (await key("42")).accountKey);
+  assert.equal(first.scopeKey, (await key("42")).scopeKey);
+  for (const team of [43, undefined]) {
+    const next = await key(team);
+    assert.equal(first.accountKey, next.accountKey);
+    assert.notEqual(first.scopeKey, next.scopeKey);
+  }
+  assert.notEqual(first.accountKey, (await key(42, "another-issuer|test-user")).accountKey);
+  assert.notEqual(first.accountKey, (await key(42, "issuer|test-user", 2)).accountKey);
   assert.equal(cursorSubject(cursor.value),'issuer|test-user');
 });
 
@@ -163,6 +168,49 @@ test("Cursor displays personal cents as dollars, never team or disabled allowanc
   for (const invalid of [{ enabled: false }, { remaining: -1 }, { limit: 0 }, { remaining: 6000 }]) {
     assert.ok(interpretCursor({ individualUsage: { overall: { ...usage.individualUsage.overall, ...invalid } } }).error);
   }
+});
+
+test("Cursor configured team header overrides credential team metadata", async () => {
+  const urls = [];
+  const fetch = async url => { urls.push(String(url)); return Response.json(usage); };
+  const read = login => readActive({ cursor: login }, undefined, ["cursor"], fetch);
+  await read({ ...cursor, teamId: "887766" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=887766");
+  await read({ ...cursor, teamId: 777 });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=777");
+  await read({ ...cursor, teamId: "2147483647" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=2147483647");
+  await read({ ...cursor, teamId: "2147483648" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=42");
+  await read({ ...cursor, teamId: "bad team" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=42");
+  await read({ ...cursor, teamId: "" });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary?teamId=42");
+  const noMetadata = await read({
+    ...cursor, teamId: "bad team", value: { ...cursor.value, metadata: undefined },
+  });
+  assert.equal(urls.at(-1), "https://cursor.com/api/usage-summary");
+  assert.notEqual(noMetadata.cursor.blocked, true);
+  const invalidBoth = await read({
+    ...cursor, teamId: "bad team", value: { ...cursor.value, metadata: { teamID: "bad team" } },
+  });
+  assert.equal(invalidBoth.cursor.blocked, true);
+  const before = urls.length;
+  const missing = await read({ ...cursor, teamId: "887766", value: { type: "oauth", access: cursorToken({}) } });
+  assert.equal(missing.cursor.blocked, true);
+  assert.equal(urls.length, before);
+});
+
+test("a configured scope denial clears the allowance without disabling a working credential", async () => {
+  const read = async status => (await readActive({ cursor: { ...cursor, teamId: "345" } },
+    undefined, ["cursor"], async () => new Response("", { status }))).cursor;
+  const denied = await read(403);
+  assert.match(denied.error, /403/);
+  assert.equal(denied.accountKey, undefined);
+  assert.equal(denied.blocked, undefined);
+  const expired = await read(401);
+  assert.equal(expired.blocked, true);
+  assert.equal(expired.expired, true);
 });
 
 test("Codex windows keep independent reset times, the stricter limit determines the summary", () => {
