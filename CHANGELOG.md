@@ -12,6 +12,7 @@
 
 - Desktop uses each model's default variant for its context and speed. Fast selection and pricing now recognize both `speed` and `fast` parameters.
 - Models with a native 1M context now get the same local output budget as separate 1M entries.
+- After compaction, Grok Build receives the recent messages, subagent status and background jobs that OpenCode kept alongside the summary. Adapted from [upstream #356](https://github.com/oakimov/cursor-opencode-provider/pull/356) by [@oakimov](https://github.com/oakimov).
 - Video confirmation checks the contents of later messages and clips after a reconnect. A changed or ambiguous receipt leaves the answer marked unverified. [Upstream #361](https://github.com/oakimov/cursor-opencode-provider/pull/361)
 - A dropped connection during an unfinished background shell poll can recover from completed tool history without rerunning the commands. [Upstream #355](https://github.com/oakimov/cursor-opencode-provider/issues/355)
 - If writing to a replacement connection fails, the affected request now ends with a transport error instead of leaving the upload waiting or terminating the server.

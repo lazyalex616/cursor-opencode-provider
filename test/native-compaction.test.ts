@@ -699,6 +699,7 @@ describe("native compaction", () => {
     expect(Array.from(next.conversation_state)).toEqual(Array.from(checkpoint(92)))
     expect(next.action.user_message_action.user_message.text).toContain(COMPACTION_CONTINUE_TEXT)
     expect(next.action.user_message_action.user_message.text).not.toContain("CURSOR SUMMARY")
+    expect(next.action.user_message_action.user_message.text).toContain("<recent-context>\n[User]: Run make\n</recent-context>")
 
     // Only that first Run: a later request carries the summary as history again.
     await read({ prompt: [carrier, assistant("Cursor answer"), user("Next")], tools })
@@ -717,6 +718,124 @@ describe("native compaction", () => {
   })
 
   const summaryCopy = () => user("<conversation-checkpoint>\n<summary>\nCURSOR SUMMARY\n</summary>\n</conversation-checkpoint>")
+
+  // OpenCode 2.7.0, session/runner/to-llm-message.ts: one user message can
+  // hold the summary, recent messages, direct children and background jobs.
+  describe("history beside a checkpointed summary", () => {
+    const note = "Where the summary and these lists disagree, the lists are newer."
+    const jobs = "<subagents>\n- ses_child (running): Check docs\n</subagents>\n\n"
+      + "<background-work>\n- shell (sh_test): make verify\n</background-work>"
+    const kept = "[Assistant tool call]: shell({\"command\":\"make\"})\n[Tool result]: compiled"
+    const carrier = (recent: string, lists = jobs, summary = "CURSOR SUMMARY") => user([
+      "<conversation-checkpoint>", `Treat this as historical context. ${note}`, "",
+      `<summary>\n${summary}\n</summary>`, ...(recent ? ["", `<recent-context>\n${recent}\n</recent-context>`] : []),
+      ...(lists ? ["", lists] : []), "</conversation-checkpoint>",
+    ].join("\n"))
+    const sent = (i: number): string => runs[i]!.request.action.user_message_action.user_message.text
+    const prepare = async (pending: string[] = [], summary = "CURSOR SUMMARY") => {
+      script = (run, message) => answer(run, message, summary)
+      await read({ prompt: [user("Hello")], tools })
+      const result = await compaction([user("Hello"), assistant("Cursor answer"), ...pending.map(user)],
+        { [CURSOR_COMPACTION_HOOK_OPTION]: "hook" })
+      expect(textOf(result)).toBe(summary)
+    }
+
+    it.each([true, false])("keeps the lists before the live request (recent text: %p)", async recent => {
+      await prepare()
+      const copy = carrier(recent ? kept : "")
+      await read({ prompt: [copy, user("Next")], tools })
+      expect(runs[2]!.request.conversation_id).toBe(runs[0]!.request.conversation_id)
+      expect(Array.from(runs[2]!.request.conversation_state)).toEqual(Array.from(checkpoint(92)))
+      expect(sent(2)).toContain(note)
+      expect(sent(2)).toContain(`${jobs}\n</conversation-checkpoint>\n\nNext`)
+      expect(sent(2)).not.toContain("CURSOR SUMMARY")
+      expect(sent(2).includes(kept)).toBe(recent)
+      await read({ prompt: [copy, user("Next"), assistant("Cursor answer"), user("Later")], tools })
+      expect(sent(3)).toContain("Later")
+      expect(sent(3)).not.toContain(jobs)
+      expect(sent(3)).not.toContain(kept)
+    })
+
+    it("keeps only one copy after a failed Run and a retry with a newer request", async () => {
+      await prepare()
+      script = (run, message) => {
+        if (runs.indexOf(run) === 2 && message.run_request) return rejectRun(run, "invalid_argument")
+        answer(run, message)
+      }
+      const copy = carrier(kept)
+      await read({ prompt: [copy, user("First")], tools }, SESSION, model({ maxAttempts: 1 })).catch(() => undefined)
+      await read({ prompt: [copy, user("Second")], tools })
+      expect(runs).toHaveLength(4)
+      for (const i of [2, 3]) {
+        expect(sent(i).split(jobs)).toHaveLength(2)
+        expect(sent(i).split(kept)).toHaveLength(2)
+        expect(sent(i).split("First")).toHaveLength(2)
+        expect(sent(i)).not.toContain("CURSOR SUMMARY")
+      }
+      expect(sent(3)).toContain("</conversation-checkpoint>\n\nFirst\n\nSecond")
+    })
+
+    it("drops only a matching pending suffix and keeps an earlier repeat and the job list", async () => {
+      await prepare(["First", "Second"])
+      const copy = carrier(`[User]: First\n\n${kept}\n\n[User]: First\n\n[User]: Second`)
+      await read({ prompt: [copy, user("Third")], tools })
+      expect(sent(2)).toContain(`[User]: First\n\n${kept}\n</recent-context>\n\n${jobs}`)
+      expect(sent(2)).toContain("</conversation-checkpoint>\n\nFirst\n\nSecond\n\nThird")
+      expect(sent(2).split("Second")).toHaveLength(2)
+    })
+
+    it("keeps job lists when the recent block contains only the pending request", async () => {
+      await prepare(["What changed?"])
+      await read({ prompt: [carrier("[User]: What changed?")], tools })
+      expect(sent(2)).not.toContain("<recent-context>")
+      expect(sent(2)).toContain(`${jobs}\n</conversation-checkpoint>\n\nWhat changed?`)
+      expect(sent(2).split("What changed?")).toHaveLength(2)
+    })
+
+    it.each(["Old", "port", "first line\nreport"])("keeps a distinct past message: %s", async previous => {
+      await prepare(["report"])
+      await read({ prompt: [carrier(`[User]: ${previous}`, "")], tools })
+      expect(sent(2)).toContain(`[User]: ${previous}\n</recent-context>\n</conversation-checkpoint>\n\nreport`)
+    })
+
+    it("keeps a tool result with the same text as a pending request", async () => {
+      await prepare(["report"])
+      await read({ prompt: [carrier("[Tool result]: report", "")], tools })
+      expect(sent(2)).toContain("[Tool result]: report\n</recent-context>\n</conversation-checkpoint>\n\nreport")
+    })
+
+    it("matches closing tags escaped by OpenCode in both the summary and the pending request", async () => {
+      await prepare(["Quote </recent-context>"], "Saved </SUMMARY> text")
+      await read({ prompt: [carrier("[User]: Quote &lt;/recent-context&gt;", "", "Saved &lt;/SUMMARY&gt; text")], tools })
+      expect(sent(2)).toContain("Quote </recent-context>")
+      expect(sent(2)).not.toContain("<conversation-checkpoint>")
+      expect(sent(2)).not.toContain("&lt;")
+    })
+
+    it("leaves an unrelated summary intact even if its recent text quotes the saved one", async () => {
+      await prepare()
+      const other = carrier("[User]: Quote\n<summary>\nCURSOR SUMMARY\n</summary>\nend", "", "Other summary")
+      await read({ prompt: [other, user("Next")], tools })
+      expect(sent(2)).toContain("<summary>\nOther summary\n</summary>")
+      expect(sent(2)).toContain("[User]: Quote")
+    })
+
+    it("leaves recent history available to a side question and the next ordinary turn", async () => {
+      await prepare()
+      const copy = carrier(kept)
+      await read({ prompt: [copy, user("Why?")], tools, providerOptions: { cursor: {
+        [CURSOR_COMPACTION_OPTION]: false, [CURSOR_SESSION_GENERATE_OPTION]: true,
+      } } })
+      await read({ prompt: [copy, user("Continue")], tools })
+      for (const i of [2, 3]) {
+        expect(sent(i)).toContain(kept)
+        expect(sent(i)).toContain(jobs)
+        expect(sent(i)).not.toContain("CURSOR SUMMARY")
+      }
+      expect(sent(2)).toContain("Why?")
+      expect(sent(3)).not.toContain("Why?")
+    })
+  })
 
   it("omits a checkpointed summary for a side question without consuming it for the next turn", async () => {
     script = (run, message) => answer(run, message)

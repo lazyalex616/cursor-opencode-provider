@@ -87,10 +87,12 @@ conversation id, and the next turn resumes Grok Build's checkpoint.
   Grok Build has checkpointed those replies, the provider summarizes the
   conversation in place once. OpenCode does not resume the
   waiting Run after a compaction: its next request opens with the summary as a
-  `<conversation-checkpoint>` user message. If Grok Build updated its checkpoint
-  for the summary, every turn that starts on that checkpoint leaves the message
-  out and continues the task.
-  Otherwise it sends the host's summary. If the drain ends without a checkpoint
+  `<conversation-checkpoint>` user message. When the checkpoint already holds
+  the summary, the plugin skips that copy and keeps OpenCode's recent messages,
+  subagent status and background jobs. These lists can be newer than the
+  summary. A pending request appears once, after the retained history. If the
+  checkpoint lacks the summary, the plugin sends OpenCode's full message.
+  If the drain ends without a checkpoint
   covering the delivered replies, the provider imports the hook's messages.
   It remembers an incomplete checkpoint across restarts, including when the
   assistant had started replying after the tool result. If that turn never

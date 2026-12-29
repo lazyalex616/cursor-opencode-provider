@@ -123,6 +123,54 @@ function binaryDigest(this: unknown, key: string, value: unknown): unknown {
   return { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }
 }
 
+// OpenCode 2.7.0 session/runner/to-llm-message.ts escapes closing tags inside
+// the summary and recent text. Compare the encoded form; keep host bytes intact.
+function checkpointText(text: string): string {
+  return text.replace(/<\/(conversation-checkpoint|summary|recent-context|subagents|background-work)(?=[\s/>])([^>]*)>/gi,
+    "&lt;/$1$2&gt;")
+}
+
+/** A request accepted just before compaction can appear both at the end of
+ * recent text and in the pending turn. Match whole trailing user entries only. */
+function withoutPendingTail(body: string, pending: string): string {
+  const label = "[User]: "
+  let end = body.length
+  let left = pending.length
+  while (left > 0 && end > 0) {
+    const gap = body.lastIndexOf(`\n\n${label}`, end - label.length - 2)
+    const start = gap < 0 ? 0 : gap + 2
+    if (!body.startsWith(label, start)) break
+    const entry = body.slice(start + label.length, end)
+    const at = left - entry.length
+    if (!entry || !pending.endsWith(entry, left) || (at !== 0 && !pending.endsWith("\n\n", at))) break
+    left = at - 2
+    end = Math.max(0, gap)
+  }
+  return body.slice(0, end)
+}
+
+/** Undefined means this is a different message. An empty string means the
+ * matching checkpoint contains only the summary or an already pending turn. */
+export function historyBesideSummary(text: string, summary: string, pending?: string): string | undefined {
+  const close = "\n</conversation-checkpoint>"
+  if (!text.startsWith("<conversation-checkpoint>\n") || !text.endsWith(close)) return
+  const at = text.indexOf("\n<summary>\n")
+  const block = `\n<summary>\n${checkpointText(summary)}\n</summary>\n`
+  if (at < 0 || !text.startsWith(block, at)) return
+
+  let tail = text.slice(at + block.length, -close.length).trim()
+  const openRecent = "<recent-context>\n"
+  const closeRecent = "\n</recent-context>"
+  if (pending && tail.startsWith(openRecent)) {
+    const end = tail.indexOf(closeRecent, openRecent.length)
+    if (end >= 0) {
+      const recent = withoutPendingTail(tail.slice(openRecent.length, end), checkpointText(pending))
+      tail = recent ? openRecent + recent + tail.slice(end) : tail.slice(end + closeRecent.length).trimStart()
+    }
+  }
+  return tail && `${text.slice(0, at).trimEnd()}\n\n${tail}${close}`
+}
+
 /** All user messages after the last assistant/tool boundary form one live user turn. */
 export function liveUserTurn(
   prompt: LanguageModelV3CallOptions["prompt"],

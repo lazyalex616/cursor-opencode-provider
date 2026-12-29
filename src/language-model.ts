@@ -399,7 +399,7 @@ import { PDF_READ_GUIDANCE, readPdfPages } from "./native-pdf.js"
 import type { SeedHistoryMessage } from "./protocol/request.js"
 import { extractAssistantHistoryText, hostedResults } from "./protocol/history-projection.js"
 import {
-  extractPromptHistory, extractSystemPrompt, extractUserText, hostNotesBeforeUserTurn, hostTailNote,
+  extractPromptHistory, extractSystemPrompt, extractUserText, historyBesideSummary, hostNotesBeforeUserTurn, hostTailNote,
   isCompactionHostNoteText, liveTail, liveUserTurn, retryTurnKey, toolResultOutputMedia, toolResultOutputToText,
 } from "./prompt-history.js"
 import { cursorTurnEndedProviderMetadata, estimateTokens, recordTurnEndedCost, reopenAfterTurn, stepSettlement } from "./run-finish.js"
@@ -549,8 +549,8 @@ const postCompactionRebaseBySession = new Set<string>()
  * Cursor checkpoint that holds it: sessionKey → { checkpointKey, summary }.
  * OpenCode 2 opens its next request with that summary as a user message
  * (upstream 2.5.1 `session/runner/to-llm-message.ts`, `<conversation-checkpoint>`);
- * every turn that starts on that checkpoint leaves the message out, also when
- * an earlier one failed before Cursor saved a newer checkpoint. Plain data
+ * every turn on that checkpoint skips the summary but keeps newer host context,
+ * even after a failed attempt that saved no new checkpoint. Plain data
  * shared by every copy of this module, since OpenCode 2 can load one per
  * Location. Held in memory only: after a restart the next turn sends the
  * host's copy, which is redundant, not wrong.
@@ -3518,10 +3518,11 @@ async function startSession(
     && !!shellWakeNotes(prompt)?.every(note => trackedShellResult(sessionKey, note))
   const rawLiveTurn = ordinary && !resuming ? liveUserTurn(prompt) : undefined
   const hasLiveUser = rawLiveTurn && prompt.slice(rawLiveTurn.start).some(m => m.role === "user" && !hostTailNote(m))
-  const waiting = sessionKey && ordinary && !resuming && peekLostRequest(sessionKey)?.unsent
+  const pending = sessionKey && ordinary && !resuming ? peekLostRequest(sessionKey) : undefined
+  const waiting = pending?.unsent ? pending.text : undefined
   const summaryIndex = waiting ? lastSummaryIndex(prompt) : -1
   const summaryAnswered = summaryIndex >= 0 && (!rawLiveTurn || summaryIndex < rawLiveTurn.start)
-  const useWaiting = waiting && hasLiveUser && !summaryAnswered && !resetState.reset && !foreignHistory
+  const useWaiting = !!waiting && hasLiveUser && !summaryAnswered && !resetState.reset && !foreignHistory
   // Replay the helper's own question unless it already ran tools.
   const replayHelper = sideRun && recovery?.kind === "rebase" && !extractTrailingToolResults(prompt).length
   const continueInterruptedTurn = recovery?.kind === "rebase" && !isCompaction && !sessionGenerate && !replayHelper
@@ -3609,13 +3610,11 @@ async function startSession(
   // copy of that summary is a user message here, and Cursor holds it.
   const answeredSummary = (computesLiveTurn || warmGenerate) && sessionKey && !recovery && conversationState?.length
     ? checkpointedSummary(sessionKey, conversationState) : undefined
-  let omittedSummary = false
+  let keptHistory: string | undefined
   const omitSummary = (text: string) => {
-    if (!answeredSummary || omittedSummary) return false
-    omittedSummary = text.startsWith("<conversation-checkpoint>\n")
-      && text.includes(`\n<summary>\n${answeredSummary}\n</summary>\n`)
-      && text.endsWith("\n</conversation-checkpoint>")
-    return omittedSummary
+    if (!answeredSummary || keptHistory !== undefined) return false
+    keptHistory = historyBesideSummary(text, answeredSummary, useWaiting ? waiting : undefined)
+    return keptHistory !== undefined
   }
   const liveTurn = computesLiveTurn ? liveUserTurn(prompt, { omit: omitSummary }) : undefined
   // A failed first Run can lose its checkpoint. Seed the summary once, then
@@ -3626,8 +3625,8 @@ async function startSession(
     ? "Continue the interrupted turn from the conversation history above. Do not repeat completed work."
     : (liveTurn?.text || (warmGenerate && unansweredUserText(prompt, sessionKey, omitSummary))
       || extractUserText(lastUser) || ".")
-  if (omittedSummary) {
-    trace(`compaction: left the host's summary copy out of the resumed turn sessionKey=${sessionKey}`)
+  if (keptHistory !== undefined) {
+    trace(`compaction: omitted checkpointed summary, kept host context chars=${keptHistory.length} sessionKey=${sessionKey}`)
   }
   if (sessionKey && useWaiting) {
     const text = seedSummary ? liveUserTurn(prompt.slice(summaryIndex + 1))?.text || "." : userText
@@ -3659,7 +3658,10 @@ async function startSession(
   }
   // The turn held nothing but the summary copy. This text is the provider's
   // own, never a request to carry over or to import as the user's.
-  if (omittedSummary && !sessionGenerate && userText === ".") userText = COMPACTION_CONTINUE_TEXT
+  if (keptHistory !== undefined && !sessionGenerate && userText === ".") userText = COMPACTION_CONTINUE_TEXT
+  // Insert the host's newer history after tracking the user's own request, so
+  // a retry on this checkpoint can restore both without duplicating either.
+  if (keptHistory) userText = `${keptHistory}\n\n${userText}`
   // After an approved SwitchMode, inject the Cursor CLI-shaped mode reminder
   // (same <system_reminder> contract the CLI uses after flipping unifiedMode).
   const startedWithCheckpoint = !!conversationState
