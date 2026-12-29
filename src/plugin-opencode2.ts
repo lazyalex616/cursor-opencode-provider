@@ -94,7 +94,6 @@ import type { JSONValue, LanguageModelV3CallOptions } from "@ai-sdk/provider"
 import type { CreateCursorOptions } from "./index.js"
 import type {
   Cleanup,
-  ConnectionInfo,
   PluginContext,
   Plugin2,
   SessionCompaction,
