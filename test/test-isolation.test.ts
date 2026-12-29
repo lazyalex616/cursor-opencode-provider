@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import type { EventEmitter } from "node:events"
 import http2 from "node:http2"
 import net from "node:net"
@@ -136,8 +136,10 @@ describe("test run isolation (test/preload.ts)", () => {
 })
 
 /** Run one fixture file in its own `bun test`, under the same preload. */
-function runFixture(name: string, env: NodeJS.ProcessEnv = process.env): { exitCode: number; output: string; pass: number; fail: number } {
-  const child = Bun.spawnSync([process.execPath, "test", `./test/fixtures/isolation/${name}.fixture.ts`], {
+function runFixture(
+  name: string, env: NodeJS.ProcessEnv = process.env, flags: string[] = [],
+): { exitCode: number; output: string; pass: number; fail: number } {
+  const child = Bun.spawnSync([process.execPath, "test", ...flags, `./test/fixtures/isolation/${name}.fixture.ts`], {
     cwd: path.join(import.meta.dir, ".."),
     env,
     stdout: "pipe",
@@ -147,6 +149,21 @@ function runFixture(name: string, env: NodeJS.ProcessEnv = process.env): { exitC
   const count = (label: string) => Number(new RegExp(`^\\s*(\\d+) ${label}$`, "m").exec(output)?.[1])
   return { exitCode: child.exitCode, output, pass: count("pass"), fail: count("fail") }
 }
+
+it("keeps the private temp root for repeat passes and removes it when the runner exits", () => {
+  const parent = mkdtempSync(path.join(process.env.TMPDIR!, "isolated-repeat-"))
+  try {
+    const env = { ...process.env, TMPDIR: parent, TMP: parent, TEMP: parent }
+    for (const files of [[], ["./test/fixtures/isolation/progress-continuation.fixture.ts"]]) {
+      const run = runFixture("retention", env, ["--rerun-each=2", ...files])
+      expect(run.exitCode, run.output).toBe(0)
+      expect([run.pass, run.fail]).toEqual([6 * (1 + files.length), 0])
+      expect(readdirSync(parent)).toEqual([])
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+}, 30_000)
 
 describe("a test that breaks isolation", () => {
   it("ignores inherited snapshot retention while allowing an explicit test override", () => {
