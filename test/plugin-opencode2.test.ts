@@ -1993,14 +1993,14 @@ describe("opencode2 setup", () => {
           await setupPlugin(ctx)
           const id = source === "cached" ? baseModel.id : "ready-model"
           expect(inventory.models.has(`grokbuild/${id}`)).toBe(true)
-          expect(publications).toHaveLength(1)
-          expect(publications[0]).not.toHaveProperty("sourceConnection")
+          expect(publications.map(entry => entry.info.id)).toEqual(["grokbuild", "cursor"])
+          for (const entry of publications) expect(entry).not.toHaveProperty("sourceConnection")
           expect(warning).not.toHaveBeenCalled()
           expect(discoveries).toBe(source === "cached" ? 0 : 1)
           await ctx.provider.reload()
           expect(inventory.models.has(`grokbuild/${id}`)).toBe(true)
-          expect(publications).toHaveLength(2)
-          expect(publications[1]).not.toHaveProperty("sourceConnection")
+          expect(publications).toHaveLength(4)
+          for (const entry of publications.slice(2)) expect(entry).not.toHaveProperty("sourceConnection")
           // Publishing inventory without metadata must not bypass Run auth.
           const error = await requireCursorAccessToken(ctx.integration).catch((error: unknown) => error)
           expect(error).toBeInstanceOf(CursorAuthError)
