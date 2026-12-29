@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MINUTE } from "./lib/time.mjs";
 import { mergeReadings, orderAccounts, PROVIDERS } from "./readings.mjs";
-import { watchQuota } from "./refresh.mjs";
+import { scheduleQuota, watchQuota } from "./refresh.mjs";
 import { QUOTA_RPC } from "./rpc.js";
 import { cursorSubject, chatgptSubject } from "./lib/providers.mjs";
 import { buildView } from "./view.mjs";
@@ -95,7 +95,7 @@ function createHub(profile, symbol, localize) {
     clearTimeout(expiryTimer);
     const next = Math.min(...Object.values(data ?? {}).flatMap(r =>
       [r?.validUntil, r?.stale ? null : r?.freshUntil]).filter(Number.isFinite));
-    if (Number.isFinite(next)) expiryTimer = setTimeout(publish, Math.min(2147483647, Math.max(1, next - Date.now())));
+    if (Number.isFinite(next)) expiryTimer = scheduleQuota(publish, Math.min(2147483647, Math.max(1, next - Date.now())));
   };
   const wanted = () => !stopped && listeners.length > 0 && Date.now() - lastSeen < WATCH_MS;
 
@@ -116,7 +116,7 @@ function createHub(profile, symbol, localize) {
 
   function checkSelection() {
     clearTimeout(authCheck);
-    authCheck = setTimeout(async () => {
+    authCheck = scheduleQuota(async () => {
       if (!reader) return;
       const version = revision;
       try {
@@ -136,7 +136,7 @@ function createHub(profile, symbol, localize) {
         }
       } catch {
         // A transient local service outage must not blank a healthy sidebar.
-        if (reader && wanted()) authCheck = setTimeout(checkSelection, 15_000);
+        if (reader && wanted()) authCheck = scheduleQuota(checkSelection, 15_000);
       }
     }, 500);
   }
@@ -207,7 +207,7 @@ function createHub(profile, symbol, localize) {
       if (!relevant()) return;
       if (outcome.ok) {
         clearTimeout(recoveryTimer);
-        recoveryTimer = setTimeout(() => { if (relevant()) reader?.refresh(true, ["openai"]); }, 3000);
+        recoveryTimer = scheduleQuota(() => { if (relevant()) reader?.refresh(true, ["openai"]); }, 3000);
       } else {
         data = { ...data, openai: profile.display({ ...data.openai, error: outcome.text }) };
         publish();
@@ -218,7 +218,7 @@ function createHub(profile, symbol, localize) {
   // Align to the next local minute, including after sleep. Never query on a clock tick.
   const tick = () => {
     if (wanted()) publish();
-    clock = setTimeout(tick, MINUTE - Date.now() % MINUTE);
+    clock = scheduleQuota(tick, MINUTE - Date.now() % MINUTE);
   };
 
   function start() {
@@ -257,7 +257,7 @@ function createHub(profile, symbol, localize) {
       emit: snapshot => emit("accounts", localize(snapshot)),
       onSelected: key => hub.credentialSwitched(key),
     });
-    clock = setTimeout(tick, MINUTE - Date.now() % MINUTE);
+    clock = scheduleQuota(tick, MINUTE - Date.now() % MINUTE);
   }
 
   function stop() {
@@ -328,7 +328,7 @@ function createHub(profile, symbol, localize) {
       if (!cursorFirst) cursorFirst = now;
       const at = nextReadAt({ now, first: cursorFirst, lastRead: reader.readAt("cursor") });
       clearTimeout(cursorTimer);
-      cursorTimer = setTimeout(() => {
+      cursorTimer = scheduleQuota(() => {
         cursorFirst = 0;
         reader?.refresh(false, ["cursor"]);
       }, Math.max(0, at - now));
@@ -372,7 +372,7 @@ function createHub(profile, symbol, localize) {
         if (index < 0) return;
         listeners.splice(index, 1);
         if (listeners.length || stopped) return;
-        if (profile.linger) linger = setTimeout(stop, profile.linger);
+        if (profile.linger) linger = scheduleQuota(stop, profile.linger);
         else stop();
       };
     },

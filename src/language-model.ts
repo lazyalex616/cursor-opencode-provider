@@ -9101,13 +9101,12 @@ export async function decodeTrailingToolImages(
       continue
     }
     const pdfEnabled = session.nativeMedia?.pdf
-    const containsPdf = pdfEnabled && result.media?.some(isPdfPart)
+    const containsPdf = result.media?.some(isPdfPart) || (pending.toolName === "read" && readMediaKind(result.output) === "pdf")
     const requested = pending.resultMetadata?.path
     const upload = pdfEnabled && typeof requested === "string" && path.isAbsolute(requested)
       ? session.nativeMedia?.uploads.get(uploadKey(requested)) : undefined
     const pages = session.nativeMedia?.pdfPages && pending.resultField === "mcp_result" && pending.toolName === "read"
-    if (pdfEnabled && (pending.resultField === "read_result" || pages)
-      && (containsPdf || upload || readMediaKind(result.output) === "pdf")) {
+    if (pdfEnabled && (pending.resultField === "read_result" || pages) && (containsPdf || upload)) {
       let pdfData: Uint8Array
       try {
         if (pending.toolName !== "read" || result.toolName !== "read" || result.media?.length !== 1
@@ -9150,11 +9149,11 @@ export async function decodeTrailingToolImages(
       }
       continue
     }
-    if (!result.media?.length) {
+    if (!result.media?.length && !containsPdf) {
       decoded.push(result)
       continue
     }
-    const { images, hashes, omittedCount } = await extractCursorToolResultImages(result.media, {
+    const { images, hashes, omittedCount } = await extractCursorToolResultImages(result.media ?? [], {
       signal, maxBytes: remaining, maxImages: pending.resultField === "read_result" ? 1 : undefined,
     })
     remaining -= images.reduce((total, image) => total + image.data.length, 0)

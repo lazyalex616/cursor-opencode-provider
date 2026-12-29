@@ -268,7 +268,7 @@ host once per process. Native media is off for a bare factory unless
 | Variable | Description |
 |----------|-------------|
 | `CURSOR_API_KEY` | API key picked up by `/connect` |
-| `CURSOR_WEBSITE_URL` | OAuth login base (default `https://cursor.com`). For accounts without plan usage the session cookie is also sent to this origin for the [usage summary](opencode-2.md#usage-limits); use a trusted HTTPS origin (HTTP only on loopback) |
+| `CURSOR_WEBSITE_URL` | Provider OAuth login base (default `https://cursor.com`). The optional `cursor.usage` widget also uses this origin for its [usage summary](opencode-2.md#usage-limits) fallback; use a trusted HTTPS origin (HTTP only on loopback). The bundled multi-account panel uses `https://cursor.com` for its own sign-in links and readings. |
 | `CURSOR_API_BASE_URL` | Auth, models and `GetServerConfig` (default `https://api2.cursor.sh`) |
 | `CURSOR_GET_SERVER_CONFIG_TELEMETRY` | `1` / `true` opts `GetServerConfig` into telemetry |
 | `HTTPS_PROXY` / `https_proxy` | HTTP CONNECT proxy for HTTPS (`http://` only for the Run tunnel) |

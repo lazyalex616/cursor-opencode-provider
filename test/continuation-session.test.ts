@@ -467,6 +467,19 @@ describe("decodeTrailingToolImages", () => {
     expect(result?.output).toContain("PDF bytes unavailable")
   })
 
+  it.each(["read_result", "mcp_result"])("reports unavailable PDF bytes on a disabled %s instead of an empty success", async field => {
+    const live = fakeSession("pdf-disabled")
+    live.nativeMedia = nativeRunMedia({ pdf: false, video: false, generatedVideo: false }, undefined, undefined)
+    sessionManager.registerPending(1, live, field, "read")
+    for (const media of [[], [{ type: "file-data", mediaType: "application/pdf", data: "JVBERi0=" }]]) {
+      const [result] = await decodeTrailingToolImages(live, [{ sessionId: live.sessionId, toolCallId: "cursor_pdf-disabled_1",
+        execId: 1, toolName: "read", output: "PDF read successfully: /w/spec.pdf [application/pdf]", media }])
+      expect(result?.pdfData).toBeUndefined()
+      expect(result?.output).toContain("PDF bytes unavailable")
+      if (field === "read_result") expect(result?.error).toContain("PDF bytes unavailable")
+    }
+  })
+
   it("shares a byte budget across pending results and reports omitted images", async () => {
     const live = fakeSession("bounded-images")
     sessionManager.registerPending(1, live, "mcp_result", "badge_a")

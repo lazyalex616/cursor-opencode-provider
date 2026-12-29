@@ -170,6 +170,22 @@ test("Cursor displays personal cents as dollars, never team or disabled allowanc
   }
 });
 
+test("Grok Build reads the personal plan before overall, including replies without remaining cents", () => {
+  const plan = { enabled: true, used: 500, limit: 2000, totalPercentUsed: 25 };
+  const read = value => interpretCursor({ individualUsage: { plan: value } });
+  const expected = { unlimited: false, percent: 75, reset: null, total: 20, used: 5, remaining: 15 };
+  assert.deepEqual(read(plan), expected);
+  assert.deepEqual(read({ used: 500, limit: 2000 }), expected);
+  assert.deepEqual(interpretCursor({ individualUsage: { ...usage.individualUsage, plan } }), expected);
+  assert.deepEqual(interpretCursor({ individualUsage: { ...usage.individualUsage, plan: { ...plan, enabled: false } } }), interpretCursor(usage));
+  assert.deepEqual(read({ totalPercentUsed: 35 }), { unlimited: false, percent: 65, reset: null, total: null, used: null, remaining: null });
+  assert.equal(read({ ...plan, totalPercentUsed: 30 }).percent, 70);
+  for (const invalid of [{ enabled: false }, { used: -1 }, { limit: 0 }, { remaining: -1 }, { totalPercentUsed: -1 }, { used: true }]) {
+    assert.ok(read({ ...plan, ...invalid }).error);
+  }
+  assert.ok(interpretCursor({ teamUsage: { plan }, individualUsage: { onDemand: plan } }).error);
+});
+
 test("Cursor configured team header overrides credential team metadata", async () => {
   const urls = [];
   const fetch = async url => { urls.push(String(url)); return Response.json(usage); };

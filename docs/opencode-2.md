@@ -376,6 +376,8 @@ The Grok Build card and account list read the allowance for each login. With one
 
 With multiple sign-ins, the panel uses each login's own saved ID or its dashboard default. A global header cannot identify which account it belongs to. If an allowance request fails, the panel can show an earlier reading only for the same login and the same allowance.
 
+The panel reads the personal plan first, then the account's overall allowance. If Grok Build supplies only a percentage, the panel leaves the dollar fields blank. A pooled or on-demand allowance is separate from the personal balance.
+
 The usage RPC checks the configured ID against the signed-in account before sending it with a dashboard request. If the account has no access to that ID, the RPC uses the account’s default.
 
 | Command | Action |

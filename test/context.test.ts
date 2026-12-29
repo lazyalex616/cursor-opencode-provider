@@ -288,33 +288,51 @@ describe("loadMergedConfig OPENCODE_DISABLE_PROJECT_CONFIG", () => {
     }
   })
 
-  it("reads MCP servers, and only those, from OPENCODE_CONFIG_DIR", async () => {
+  it("reads the active OpenCode 2 global config and local plugins under OPENCODE_CONFIG_DIR", async () => {
     const configDir = path.join(root, "config-dir")
     const workspace = path.join(root, "config-dir-workspace")
     await mkdir(configDir, { recursive: true })
     await mkdir(workspace, { recursive: true })
     const server = (name: string) => ({ type: "local", command: [name] })
     await writeFile(path.join(configDir, "opencode.json"), JSON.stringify({
-      mcp: { servers: { "my.docs": server("dir"), shared: server("dir") } }, plugin: ["dir-plugin"],
+      mcp: { servers: { "my.docs": server("dir"), shared: server("dir") } }, plugins: [{ package: "dir-plugin" }],
     }))
     await writeFile(path.join(workspace, "opencode.json"), JSON.stringify({
-      mcp: { project: server("project"), shared: server("project") }, plugin: ["project-plugin"],
+      mcp: { servers: { project: server("project"), shared: server("project") } }, plugins: ["project-plugin"],
     }))
     const key = Symbol.for("opencode.host.path-bridge")
     const previousBridge = (globalThis as Record<PropertyKey, unknown>)[key]
+    const previousXdg = process.env.XDG_CONFIG_HOME
+    const previousDir = process.env.OPENCODE_CONFIG_DIR
     try {
+      process.env.XDG_CONFIG_HOME = path.join(root, "other-config")
+      const other = path.join(process.env.XDG_CONFIG_HOME, "opencode")
+      await mkdir(path.join(other, "plugins"), { recursive: true })
+      await writeFile(path.join(other, "plugins", "unrelated.js"), "")
+      await writeFile(path.join(other, "opencode.json"), JSON.stringify({ plugins: ["other"], mcp: { servers: { unrelated: server("other") } } }))
+      await mkdir(path.join(configDir, "plugins"), { recursive: true })
+      await writeFile(path.join(configDir, "plugins", "custom.js"), "")
+      await mkdir(path.join(workspace, ".opencode", "plugins"), { recursive: true })
+      await writeFile(path.join(workspace, ".opencode", "plugins", "project-local.js"), "")
       process.env.OPENCODE_CONFIG_DIR = configDir
       // It applies even with project config disabled.
       expect((await loadMergedConfig(workspace)).mcp).toEqual({ "my.docs": server("dir"), shared: server("dir") })
+      expect((await collectPlugins(workspace, await loadMergedConfig(workspace))).map(plugin => plugin.id))
+        .toEqual(["dir-plugin", "custom"])
       process.env.OPENCODE_DISABLE_PROJECT_CONFIG = "0"
       const merged = await loadMergedConfig(workspace)
-      expect(merged.mcp).toEqual({ "my.docs": server("dir"), shared: server("dir"), project: server("project") })
-      expect(merged.plugin).toEqual(["project-plugin"])
+      expect(merged.mcp).toEqual({ "my.docs": server("dir"), shared: server("project"), project: server("project") })
+      expect(merged.plugins).toEqual(["dir-plugin", "project-plugin"])
+      expect((await collectPlugins(workspace, merged)).map(plugin => plugin.id))
+        .toEqual(["dir-plugin", "project-plugin", "project-local", "custom"])
       // A host bridge owns the paths, so the variable is not consulted.
       ;(globalThis as Record<PropertyKey, unknown>)[key] = { projectConfigDirs: () => [], globalConfigDirs: () => [] }
       expect((await loadMergedConfig(workspace)).mcp).toEqual({ project: server("project"), shared: server("project") })
     } finally {
-      delete process.env.OPENCODE_CONFIG_DIR
+      if (previousDir === undefined) delete process.env.OPENCODE_CONFIG_DIR
+      else process.env.OPENCODE_CONFIG_DIR = previousDir
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = previousXdg
       if (previousBridge === undefined) delete (globalThis as Record<PropertyKey, unknown>)[key]
       else (globalThis as Record<PropertyKey, unknown>)[key] = previousBridge
     }

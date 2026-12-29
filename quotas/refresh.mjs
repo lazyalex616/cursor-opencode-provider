@@ -16,6 +16,13 @@ const PASS_LIMIT_MS = MINUTE;
 
 const noChange = () => 0;
 
+/** Pending sidebar work belongs to the host process and can end with it. */
+export function scheduleQuota(callback, ms) {
+  const handle = setTimeout(callback, ms);
+  handle.unref?.();
+  return handle;
+}
+
 export function watchQuota(display, {
   read, stamp = noChange, wanted = () => true, onBusy = () => {},
   onAuthChange, onSwitch, onCheck, now = () => Date.now(), pollMs = {},
@@ -66,7 +73,7 @@ export function watchQuota(display, {
       readAt[key] = 0;
       const first = !settling.has(key);
       clearTimeout(settling.get(key));
-      settling.set(key, setTimeout(() => {
+      settling.set(key, scheduleQuota(() => {
         settling.delete(key);
         refresh(true, [key]);
         notifyBusy();
@@ -79,7 +86,7 @@ export function watchQuota(display, {
     if (!fullSettle) display(null);
     cancel();
     for (const k of PROVIDERS) readAt[k] = 0;
-    fullSettle = setTimeout(() => { fullSettle = undefined; refresh(); }, SELECTION_SETTLE_MS);
+    fullSettle = scheduleQuota(() => { fullSettle = undefined; refresh(); }, SELECTION_SETTLE_MS);
     notifyBusy();
   }
 
@@ -141,7 +148,7 @@ export function watchQuota(display, {
       if (next.length) refresh(true, next);
       notifyBusy();
     };
-    pass.timer = setTimeout(() => done("查询超时"), PASS_LIMIT_MS);
+    pass.timer = scheduleQuota(() => done("查询超时"), PASS_LIMIT_MS);
     Promise.resolve()
       .then(() => current() && read((key, reading) => {
         if (!pending.has(key) || !active(key)) return;
@@ -159,6 +166,7 @@ export function watchQuota(display, {
     switched();
     onCheck?.();
   }, SELECTION_CHECK_MS);
+  for (const handle of [timer, ...extra, watcher]) handle?.unref?.();
   return {
     refresh, due, refreshDue,
     seen(key) {

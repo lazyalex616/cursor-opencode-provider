@@ -14,6 +14,9 @@
 - A dropped connection during an unfinished background shell poll can recover from completed tool history without rerunning the commands. [Upstream #355](https://github.com/oakimov/cursor-opencode-provider/issues/355)
 - If writing to a replacement connection fails, the affected request now ends with a transport error instead of leaving the upload waiting or terminating the server.
 - Switching logins cancels the old model lookup and gives the new one a full timeout. Requests and compaction use the same model settings as the project's picker if another project replaces the shared cache.
+- A PDF read that cannot deliver the document now tells the model what was missing.
+- The quota panel recognizes personal plan summaries that omit the remaining amount. Idle refresh timers no longer keep a command running after the host exits.
+- Plugin and MCP metadata follow OpenCode 2's active configuration directory. The TypeScript effort and context choices now include `none`, `minimal`, `256k` and `500k`.
 - Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
 - The optional Grok Build usage widget discards a reading or login error if you switch accounts during its last display check. [Upstream #360](https://github.com/oakimov/cursor-opencode-provider/pull/360)

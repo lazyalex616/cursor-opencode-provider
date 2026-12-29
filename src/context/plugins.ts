@@ -1,7 +1,7 @@
 import { readdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { opencodeGlobalConfigDirs, opencodeProjectConfigDirs } from "./paths.js"
-import type { OpencodeJson } from "./rules.js"
+import { isProjectConfigDisabled, type OpencodeJson } from "./rules.js"
 
 export type CollectedPlugin = {
   id: string
@@ -72,7 +72,8 @@ export async function collectPlugins(
     out.push({ id, source: "npm" })
   }
   const local: CollectedPlugin[] = []
-  for (const configDir of [...opencodeProjectConfigDirs(workspaceRoot), ...opencodeGlobalConfigDirs()]) {
+  const projects = isProjectConfigDisabled() ? [] : opencodeProjectConfigDirs(workspaceRoot)
+  for (const configDir of [...projects, ...opencodeGlobalConfigDirs()]) {
     for (const p of await listLocalPlugins(path.join(configDir, "plugins"))) {
       local.push(p)
       if (seen.has(p.id)) continue
