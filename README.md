@@ -18,6 +18,11 @@ The repository and release branch are both named `grokbuild-opencode-provider`. 
 
 ## What's new
 
+**0.17.1**
+
+- The model picker stays available during an account switch, including when the first refresh fails. Saved `cursor/<model>` selections work in Desktop again. Each request uses the current login.
+- The quota panel follows the active project. A late reply from an earlier selection can no longer replace the current reading. See [usage limits](docs/opencode-2.md#usage-limits).
+
 **0.17.0**
 
 - Use `grokbuild/<model>` for new sessions. Existing `cursor/<model>` references, saved logins and SDK options still work. See [upgrading](docs/opencode-2.md#upgrading-to-the-grokbuild-provider-id).
