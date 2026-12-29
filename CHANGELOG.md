@@ -4,11 +4,13 @@
 
 ### Changed
 
-- The repository and release branch are now `grokbuild-opencode-provider`. The npm package remains `opencode-grokbuild-provider`. New model names use `grokbuild/`. Existing `cursor/` selections and `providerOptions.cursor` remain compatible. The plugin keeps the same sign-in and plugin IDs.
+- Use `grokbuild/<model>` for new sessions. Existing `cursor/<model>` sessions and saved logins keep working. New SDK calls can use `providerOptions.grokbuild`. If both option keys are set, the new values take precedence. [#43](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/43)
+- The [repository and default branch](https://github.com/lazyalex616/grokbuild-opencode-provider) are now named `grokbuild-opencode-provider`. The npm package remains `opencode-grokbuild-provider`.
 
 ### Fixed
 
-- The quota panel honors `x-cursor-team-id` for a single Grok Build login. With several accounts it reads each login's own allowance. A failed refresh cannot reuse a balance from a different scope. Thanks to @aidancy for [#41](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/41).
+- The quota panel reads `x-cursor-team-id` for a single Grok Build login. With several logins, each row uses its own allowance. A denied read no longer makes a valid login look unavailable. Thanks to @aidancy for [#41](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/41).
+- Usage and spend follow the selected allowance after the dashboard confirms access. Switching accounts or changing the selection keeps cached readings and pending requests separate. [#44](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/44)
 
 ## [0.16.4] - 2026-12-29
 

@@ -18,6 +18,8 @@ The repository and release branch are both named `grokbuild-opencode-provider`. 
 
 ## What's new
 
+**0.17.0**
+
 - Use `grokbuild/<model>` for new sessions. Existing `cursor/<model>` references, saved logins and SDK options still work. See [upgrading](docs/opencode-2.md#upgrading-to-the-grokbuild-provider-id).
 - The quota panel now reads `x-cursor-team-id` for a single Grok Build login. With multiple logins it checks each account separately. Changing the allowance being queried clears the old reading if the new request fails. [Quota settings](docs/opencode-2.md#usage-limits)
 
