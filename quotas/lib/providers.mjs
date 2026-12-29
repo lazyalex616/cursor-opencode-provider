@@ -32,7 +32,7 @@ const text = value => typeof value === "string" && /^[\x21-\x7e]+$/.test(value);
 const date = value => quotaTime(value) ? value : null;
 
 // A team header from the host provider config overrides the login metadata
-// team, which can point at a SCIM default team without an allowance.
+// team, which may not carry an allowance.
 export async function cursorTeamId(ctx) {
   try {
     const headers = (await ctx.provider.get({ providerID: "cursor" }))?.data?.headers;
