@@ -16,7 +16,7 @@ import {
 } from "../models.js"
 import { contextSuffix, modelsToConfig, RESERVED_VARIANT_KEY } from "../model-config.js"
 import { toOpenCode2Costs, type OpenCode2ModelCost, type OpenCodeModelCost } from "../pricing.js"
-import type { ConnectionInfo, ModelVariantInfo, ProviderEditor } from "./types.js"
+import type { ModelVariantInfo, ProviderEditor } from "./types.js"
 
 /**
  * In-memory provider registration for the OpenCode 2.0 plugin.
@@ -28,6 +28,9 @@ import type { ConnectionInfo, ModelVariantInfo, ProviderEditor } from "./types.j
 
 /** Keep existing Grok Build credentials under their original integration key. */
 export const CURSOR_INTEGRATION_ID = LEGACY_PROVIDER_ID
+
+/** Non-zero, since Desktop always shows a model without a release date. */
+const LEGACY_RELEASED_AT = 1
 
 /** A file name no build of this package writes. */
 const UNVERIFIED_ENTRY = `${PACKAGE_NAME}-unverified-entry.js`
@@ -305,11 +308,15 @@ export function modelsToCatalogModelMap(models: ModelInfo[], media?: NativeMedia
  * Skip while empty (keeps the last successful inventory through a no-op
  * transform on first register), replace the definition with `editor.add`,
  * then `ctx.provider.reload()`.
+ *
+ * `activation: "auto"` lists the models while any Grok Build login exists. Do
+ * not pass `sourceConnection`: the host then hides every model from the moment
+ * the login switches until discovery for the new one succeeds. Each Run resolves
+ * the current login itself, so the previous list is safe to keep meanwhile.
  */
 export function applyCursorProviderInventory(
   editor: ProviderEditor,
   models: ModelInfo[],
-  sourceConnection?: ConnectionInfo,
   media?: NativeMediaOptions,
 ): ReadonlyMap<string, string> {
   if (models.length === 0) return new Map()
@@ -324,14 +331,16 @@ export function applyCursorProviderInventory(
         id,
         name: legacy ? "Grok Build (legacy)" : "Grok Build",
         ...(legacy ? { canonical: GROKBUILD_PROVIDER_ID } : {}),
-        activation: "enabled",
+        activation: "auto",
         package: CURSOR_AISDK_PACKAGE,
         integrationID: CURSOR_INTEGRATION_ID,
       },
+      // Desktop calls a saved `deprecated` model unavailable, and the host picks
+      // no title model from it. An old release date only collapses the duplicate
+      // rows in Desktop's model list.
       models: legacy
-        ? catalog.map(model => ({ ...model, providerID: id, status: "deprecated" as const }))
+        ? catalog.map(model => ({ ...model, providerID: id, time: { released: LEGACY_RELEASED_AT } }))
         : catalog,
-      ...(sourceConnection ? { sourceConnection } : {}),
     })
   }
   return new Map(media ? catalog.map(model => [model.id, model.modelID]) : [])

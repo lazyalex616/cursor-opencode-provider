@@ -10,7 +10,7 @@ This guide covers the `grokbuild-opencode-provider` branch. See the [changelog](
 
 ## Upgrading to the grokbuild provider ID
 
-Use `grokbuild/<model>` for new model selections, for example `grokbuild/composer-2.5`. OpenCode checks a saved selection before plugins can resolve it. Existing `cursor/<model>` sessions therefore keep a deprecated route on the same login. Clients that show deprecated models label that route **Grok Build (legacy)**.
+Use `grokbuild/<model>` for new model selections, for example `grokbuild/composer-2.5`. OpenCode checks a saved selection before plugins can resolve it. Existing `cursor/<model>` sessions therefore keep a second route on the same login, labelled **Grok Build (legacy)**. Its models stay active, because Desktop reports a saved deprecated model as unavailable. An old release date keeps them collapsed in Desktop's model list.
 
 | Setting | Value |
 | --- | --- |
@@ -42,8 +42,9 @@ login and endpoint share an in-flight request for the same cache directory.
 Changes to variants and defaults update the picker even when all model IDs stay
 the same. Unchanged results renew the interval without reloading the provider.
 If discovery fails, times out or returns an empty list, the last good list stays
-available. With a populated picker, later activity retries after a delay that
-grows from one minute to 15 minutes.
+available. After a login switch the next activity can retry after five seconds,
+with repeated failures increasing the delay to one minute. A routine refresh
+for an unchanged login backs off from one minute to 15 minutes.
 
 On OpenCode 2.1.4, session requests wait for plugin activation before resolving
 their model. With no usable cache, setup waits for authenticated discovery and
@@ -51,9 +52,9 @@ inventory publication, sharing a 10-second readiness budget. A populated cache
 publishes immediately without waiting for credential renewal or fresh discovery.
 Endpoint warmup runs separately from catalog readiness.
 
-A temporary connection-metadata lookup failure does not hide saved or discovered
-models: the inventory publishes without that optional metadata. Each Run still
-requires a usable current credential; model visibility does not authorize access.
+Switching accounts keeps the last list visible until the new list arrives.
+Each Run uses the current login. During a refresh the picker may still show
+a model the new account cannot use. Signing out of every account hides the list.
 
 Missing credentials leave `/connect` available. Authentication, network, empty
 catalog, publication and readiness-timeout failures are reported in startup
@@ -66,7 +67,7 @@ new inventory. See [startup acceptance checks](host-compat-acceptance.md#opencod
 
 You do **not** need a hand-written `providers` entry, and there is no `enabled` flag.
 
-Synced models set `time.released` to `0` (Grok Build's `AvailableModels` does not expose release dates). OpenCode 2.x's picker sorts by `released` descending, so filter by provider **Grok Build** or search for a model ID.
+Grok Build's `AvailableModels` does not expose release dates. The primary entries use `time.released: 0` and the legacy entries use `1` so Desktop can collapse them.
 
 ## Compaction on a Grok Build model
 
@@ -533,7 +534,7 @@ A prompt sent before those servers finish connecting will not see their tools. O
 | Host `todowrite` builtin | OpenCode 2.x dropped host todo tools. Plugin-owned `todowrite`/`todoread` stay **off** unless `CURSOR_OPENCODE2_TODOS=1` (or `true`). When enabled they register as **direct** catalog tools (`codemode: false` + `output` schema, in-memory per session) unless `editor.get`/`list` already owns those names. With the flag unset, no provider todo tools are registered. Grok Build TodoWrite/TodoRead mirror into them only when they are advertised. |
 | Host `task` tool | Native Grok Build Task remaps onto advertised `task`, or onto OpenCode 2.x `subagent` (`agent` / `sessionID` / `background`) when `task` is absent |
 | — | `credential.switched` clears the token cache and reloads models |
-| — | `editor.add({ sourceConnection })` binds inventory to the active Grok Build connection |
+| — | `activation: "auto"` lists the inventory while any Grok Build login exists. It is not bound to one with `sourceConnection`, which would hide every model during an account switch |
 | — | `ctx.websearch.transform` publishes Exa results as `{url,title,content,time}` for OpenCode 2.x's native permission-gated `websearch` tool |
 | Package root / `plugin` | OpenCode 2.x `Host.resolve` loads `exports["./server"]` → this entry (`{ id, setup }`); the package root default-exports the same plugin. The 1.x `./plugin` and `./plugin/v2` entries are removed. |
 

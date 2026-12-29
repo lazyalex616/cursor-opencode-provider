@@ -188,7 +188,7 @@ describe("opencode2 provider inventory", () => {
     // `aisdk:` is what selects the hook-driven path we supply the SDK through.
     expect(provider!.package.startsWith("aisdk:")).toBe(true)
     expect(provider!.integrationID).toBe("cursor")
-    expect(provider!.activation).toBe("enabled")
+    expect(provider!.activation).toBe("auto")
   })
 
   test("maps a model into the 2.0 shape", () => {
@@ -599,8 +599,9 @@ describe("opencode2 provider inventory", () => {
     expect(providers.size).toBe(2)
     expect(models.size).toBe(2)
     expect(providers.get("cursor")).toMatchObject({ canonical: "grokbuild", integrationID: "cursor" })
-    expect(models.get("cursor/claude-4.5-sonnet")?.status).toBe("deprecated")
-    expect(models.get("grokbuild/claude-4.5-sonnet")?.status).toBe("active")
+    // Desktop reports a saved deprecated model as unavailable.
+    expect(models.get("cursor/claude-4.5-sonnet")).toMatchObject({ status: "active", time: { released: 1 } })
+    expect(models.get("grokbuild/claude-4.5-sonnet")).toMatchObject({ status: "active", time: { released: 0 } })
   })
 
   test("replaces the previous inventory instead of merging", () => {
@@ -615,15 +616,15 @@ describe("opencode2 provider inventory", () => {
     expect([...models.keys()]).toEqual(["grokbuild/claude-4.5-sonnet", "cursor/claude-4.5-sonnet"])
   })
 
-  test("binds sourceConnection onto editor.add when provided", () => {
-    const seen: unknown[] = []
-    const editor: ProviderEditor = {
-      add(input) {
-        seen.push(input.sourceConnection)
-      },
+  test("does not tie the inventory to one login, which would hide it on a switch", () => {
+    const seen: Parameters<ProviderEditor["add"]>[0][] = []
+    const editor: ProviderEditor = { add(input) { seen.push(input) } }
+    applyCursorProviderInventory(editor, [baseModel])
+    expect(seen).toHaveLength(2)
+    for (const input of seen) {
+      expect(input).not.toHaveProperty("sourceConnection")
+      expect(input.info.activation).toBe("auto")
     }
-    applyCursorProviderInventory(editor, [baseModel], { type: "env", name: "CURSOR_API_KEY" })
-    expect(seen).toEqual(Array(2).fill({ type: "env", name: "CURSOR_API_KEY" }))
   })
 
   test("publishes through editor.add on a host-shaped editor", () => {
@@ -2471,6 +2472,27 @@ describe("opencode2 setup", () => {
         await until(() => inventory.models.has("grokbuild/new-model"))
         expect(requests).toBe(1)
       })
+    })
+
+    test("a failed discovery after a login switch keeps the models listed and retries within seconds", async () => {
+      let requests = 0
+      await withCatalog(() => ++requests === 1 ? new Response("unavailable", { status: 503 }) : modelResponse(),
+        async ({ bus, ctx, inventory }) => {
+          const switchedAt = Date.now()
+          setSystemTime(new Date(switchedAt))
+          ctx.integration.connection.active = async () => ({ type: "credential", id: "second", label: "Second" })
+          await bus.publish({ type: "credential.switched", data: { integrationID: "cursor" } })
+          await until(() => requests === 1)
+          await Bun.sleep(20)
+          await ctx.provider.reload()
+          expect(inventory.models.has(cachedKey)).toBe(true)
+          expect(inventory.models.has(`cursor/${baseModel.id}`)).toBe(true)
+
+          setSystemTime(new Date(switchedAt + 6_000))
+          await bus.publish(activity)
+          await until(() => inventory.models.has("grokbuild/new-model"))
+          expect(requests).toBe(2)
+        })
     })
 
     test.each([0, MODEL_CACHE_TTL_MS])("a warm recheck failure backs off and preserves a seed aged %i ms", async age => {

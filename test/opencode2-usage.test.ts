@@ -62,6 +62,7 @@ interface Harness {
   loadFailure?: Error
   /** Makes `changed` events fail to send. */
   emitFailure?: Error
+  failedEmission?: UsageState
 }
 
 function harness(): Harness {
@@ -84,7 +85,10 @@ function harness(): Harness {
           dispose: async () => { state.disposed++ },
           events: {
             emit: async (_name: string, data: Record<string, unknown>) => {
-              if (state.emitFailure) throw state.emitFailure
+              if (state.emitFailure) {
+                state.failedEmission = data as unknown as UsageState
+                throw state.emitFailure
+              }
               state.emitted.push(data as unknown as UsageState)
             },
           },
@@ -598,7 +602,7 @@ describe("cursor.usage RPC", () => {
     await h.handlers().get({}, { signal: new AbortController().signal })
     now += 31_000
     service.executionEnded("s")
-    await settle()
+    await until(() => h.failedEmission?.snapshot?.fetchedAt === now)
     expect(calls).toHaveLength(6)
     expect(h.emitted).toHaveLength(0)
     const state = await h.handlers().get({}, { signal: new AbortController().signal }) as UsageState
@@ -858,36 +862,41 @@ describe("cursor.usage RPC", () => {
     const h = harness()
     let now = 1_900_000_000_000
     const service = (await registerCursorUsage(h.ctx, { cacheRoot: await root(), now: () => now }))!
-    service.executionEnded("s")
-    service.credentialChanged()
-    await settle()
-    expect(calls).toHaveLength(0)
-    expect(h.emitted).toHaveLength(0)
+    try {
+      service.executionEnded("s")
+      service.credentialChanged()
+      await settle()
+      expect(calls).toHaveLength(0)
+      expect(h.emitted).toHaveLength(0)
 
-    await h.handlers().get({}, { signal: new AbortController().signal })
-    expect(calls).toHaveLength(3)
-    now += 31_000
-    service.executionEnded("s")
-    await settle()
-    expect(calls).toHaveLength(6)
-    expect(h.emitted.at(-1)?.snapshot).not.toBeNull()
+      await h.handlers().get({}, { signal: new AbortController().signal })
+      expect(calls).toHaveLength(3)
+      now += 31_000
+      const refreshedAt = now
+      service.executionEnded("s")
+      // A file notification from the first read can precede the new response.
+      await until(() => h.emitted.at(-1)?.snapshot?.fetchedAt === refreshedAt)
+      expect(calls).toHaveLength(6)
+      expect(h.emitted.at(-1)?.snapshot?.fetchedAt).toBe(refreshedAt)
 
-    h.provider = "anthropic"
-    now += 31_000
-    service.executionEnded("s")
-    await settle()
-    expect(calls).toHaveLength(6)
+      h.provider = "anthropic"
+      now += 31_000
+      service.executionEnded("s")
+      await settle()
+      expect(calls).toHaveLength(6)
 
-    const emitted = h.emitted.length
-    service.credentialChanged()
-    await settle()
-    expect(h.emitted.length).toBeGreaterThan(emitted)
+      const emitted = h.emitted.length
+      service.credentialChanged()
+      await until(() => h.emitted.length > emitted)
+      expect(h.emitted.at(-1)?.snapshot?.fetchedAt).toBe(refreshedAt)
 
-    now += 11 * 60_000
-    h.provider = "cursor"
-    service.executionEnded("s")
-    await settle()
-    expect(calls).toHaveLength(6)
-    await service.dispose()
-  })
+      now += 11 * 60_000
+      h.provider = "cursor"
+      service.executionEnded("s")
+      await settle()
+      expect(calls).toHaveLength(6)
+    } finally {
+      await service.dispose()
+    }
+  }, 25_000)
 })
