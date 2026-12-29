@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { PACKAGE_NAME } from "../package-identity.js"
 import { ATTACHMENT_OPTION, attachmentLimits } from "../attachment-limits.js"
 import { nativeAccess, type NativeMediaOptions } from "../native-media.js"
+import { isFastParameter } from "../model-metadata.js"
 import { GROKBUILD_PROVIDER_ID, LEGACY_PROVIDER_ID } from "../shared.js"
 import {
   CURSOR_VARIANT_PARAMETERS_KEY,
@@ -11,6 +12,8 @@ import {
   isEffortParameter,
   normalizeModelParameterValues,
   parseCursorContextLimit,
+  resolveVariantParameters,
+  sameParameterTuple,
   type ModelInfo,
   type ModelParameterValue,
 } from "../models.js"
@@ -166,6 +169,7 @@ export type CatalogModelInfo = {
     output: number
   }
   variants: ModelVariantInfo[]
+  experimental?: { defaultVariant: string }
   status: "active"
   enabled: true
   time: { released: number }
@@ -199,12 +203,10 @@ export function shortVariantAliases(
   const contextOf = (params: ModelParameterValue[]) => parseCursorContextLimit(
     params.find((parameter) => parameter.id === "context")?.value,
   ) ?? baseContext
-  const isFast = (params: ModelParameterValue[]) =>
-    params.find((parameter) => parameter.id === "fast")?.value === "true"
   // A tier/speed suffix only disambiguates something the entry actually mixes.
   const contexts = parameters.map(contextOf)
   const tiers = new Set(contexts)
-  const speeds = parameters.map(isFast)
+  const speeds = parameters.map(params => params.some(isFastParameter))
   const spansSpeeds = speeds.includes(true) && speeds.includes(false)
   const spansTiers = tiers.size > 1
 
@@ -284,11 +286,22 @@ export function modelsToCatalogModelMap(models: ModelInfo[], media?: NativeMedia
   const out: Record<string, CatalogModelInfo> = Object.create(null)
   for (const [id, entry] of Object.entries(config)) {
     const info = modelConfigEntryToInfo(id, entry as Record<string, any>)
+    const model = byWire.get(info.modelID)
+    if (model && info.variants.length) {
+      // Desktop otherwise falls back to Medium. Advertise the same tuple the SDK
+      // would send with no selection, leaving explicit effort and mode hints free.
+      const selected = normalizeModelParameterValues(info.settings?.[CURSOR_VARIANT_PARAMETERS_KEY])
+        ?? resolveVariantParameters(model)
+      const matches = info.variants.filter(variant => {
+        const params = normalizeModelParameterValues(variant.settings?.[CURSOR_VARIANT_PARAMETERS_KEY])
+        return params && sameParameterTuple(params, selected)
+      })
+      if (matches.length === 1) info.experimental = { defaultVariant: matches[0]!.id }
+    }
     const access = nativeAccess(media, info.modelID)
     if (access.pdf) info.capabilities.input.push("pdf")
     if (access.video) info.capabilities.input.push("video")
     if (media && info.capabilities.input.some(input => input !== "text")) {
-      const model = byWire.get(info.modelID)
       const { maxRequestBytes, maxAttachmentBytes, maxInlineVideoBytes } = attachmentLimits(media, model)
       info.settings = { ...info.settings, [ATTACHMENT_OPTION]: {
         maxRequestBytes, maxAttachmentBytes, ...(access.video && { maxInlineVideoBytes }),

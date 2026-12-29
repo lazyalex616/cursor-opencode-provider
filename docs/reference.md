@@ -51,6 +51,11 @@ and `Extra High` (`xhigh`) at 300k and 1M. Other models may expose a thinking
 switch, different levels or no effort control. Fast mode and window size are
 separate choices. The catalog for the selected login determines what appears.
 
+When the provider can match a single default combination for the selected
+window and speed, it sends its name to Desktop as `experimental.defaultVariant`.
+Explicit selections still take precedence. A variant can describe something
+other than reasoning: for example, Auto's `Balance` is a routing preference.
+
 Picker keys are the delta after the model name (`High`, `No Thinking Low`,
 `High 500k`), not the full display string. Fast and dedicated-tier entries also
 drop a redundant `Fast` or tier token. An empty delta is keyed `Standard`
@@ -59,7 +64,8 @@ full-name key no longer matches until it is selected again; the host rejects
 the prompt instead of running another variant.
 
 A pick from a model list that predates a newly added parameter keeps its values
-only when the new parameter cannot raise spend: `fast` becomes `false`, and a
+only when the new parameter cannot raise spend: an added speed setting selects
+the standard tier (`fast=false` or `speed=default`), and a
 missing context tier is filled only outside max mode. A pick that names its
 context tier keeps it. Any other new parameter, a changed or removed value, or
 more than one fitting variant fails until a variant is picked again. A
@@ -75,6 +81,11 @@ The output limit is `128000` on 1M entries and `32000` on base entries.
 
 A published Fast rate becomes `<id>-fast` (or `<id>-1m-fast`). Reselect a saved
 Fast choice under the new entry.
+
+Grok Build catalogs can express Fast as `fast=true`, `fast=fast` or
+`speed=fast`. The provider keeps the exact spelling the current catalog
+offers. If a saved choice uses an older spelling, it follows the same tier
+only when one entry matches all the other parameters.
 
 Context limits prefer live `AvailableModels`, then the generated docs table,
 then a `200000` fallback. Docs never invent variants the service did not

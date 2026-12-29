@@ -2,8 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- The bundled PDF reader enables attachments on 23 more tested models, including Claude Sonnet 5.6, Grok 4.7 and Composer 2.5. An explicit `pdfModels` list still takes precedence.
+
 ### Fixed
 
+- Desktop uses each model's default variant for its context and speed. Fast selection and pricing now recognize both `speed` and `fast` parameters.
+- Video confirmation checks the contents of later messages and clips after a reconnect. A changed or ambiguous receipt leaves the answer marked unverified. [Upstream #361](https://github.com/oakimov/cursor-opencode-provider/pull/361)
 - Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
 - The optional Grok Build usage widget discards a reading or login error if you switch accounts during its last display check. [Upstream #360](https://github.com/oakimov/cursor-opencode-provider/pull/360)

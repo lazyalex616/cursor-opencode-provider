@@ -41,7 +41,7 @@ import {
 } from "../src/protocol/sent-history-images.js"
 import { getTurnProvenance, resetTurnProvenanceForTests } from "../src/protocol/turn-provenance.js"
 import { sessionManager } from "../src/session.js"
-import { earlySteerRecords, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
+import { announceHostSteer, earlySteerRecords, recordEarlySteer, resetHostSteersForTests } from "../src/host-steer.js"
 import {
   CURSOR_COMPACTION_OPTION,
   CURSOR_HISTORY_REWRITE_OPTION,
@@ -361,13 +361,14 @@ describe("direct video recovery", () => {
       protobuf.Writer.create().uint32(tag * 8 + 2).bytes(Buffer.from(data)).finish()
     handler = (run, stream) => {
       const session = sessionManager.findOpenByOpenCodeSessionId(id)!
-      session.videoTurn!.followups = new Set(["note", "steer"])
+      session.videoFollowups = new Map(["note", "steer"].map(key => [key, imageContentHash(Buffer.from("text-" + key))]))
       const cp = [makeCheckpoint(100, 1000, "partial")]
       for (const messageId of [run.messageId, "note", owned ? "steer" : "another-run"]) {
         const turn = "turn-" + messageId
         setConversationBlob(run.conversationId, Buffer.from(turn), field(1, field(1, messageId)))
         const body = [field(2, messageId)]
         if (messageId === run.messageId) body.push(field(3, field(23, field(8, webm))))
+        else body.push(field(1, "text-" + messageId))
         setConversationBlob(run.conversationId, Buffer.from(messageId), Buffer.concat(body))
         cp.push(field(8, turn))
       }
@@ -378,6 +379,50 @@ describe("direct video recovery", () => {
     const answer = await runModel(id, [clip], options)
     expect(runs[0]?.videos).toBe(1)
     expect(answer.text.includes("unverified")).toBe(!owned)
+  })
+
+  it.each(["own", "foreign", "changed", "attachment"])("checks a video receipt after reconnect (steer %s)", async kind => {
+    const sessionID = "ses_video_steer"
+    const field = (tag: number, data: Uint8Array | string) =>
+      protobuf.Writer.create().uint32(tag * 8 + 2).bytes(Buffer.from(data)).finish()
+    const checkpoint = Buffer.concat([makeCheckpoint(100, 1000, "partial"), field(8, "clip"), field(8, "steer")])
+    handler = async (run, stream, waitClient) => {
+      if (run.index === 1) {
+        if (!announceHostSteer({ sessionID, inboxID: "follow", text: "Which color?" })) {
+          stream.end(endStreamError("invalid_argument", "steer was not accepted"))
+          return
+        }
+        const { conversation_action } = await waitClient() as {
+          conversation_action: { inject_context_action: {
+            injection_id: string
+            user_context: { user_message: { message_id: string; text: string } }
+          } }
+        }
+        const { injection_id, user_context: { user_message } } = conversation_action.inject_context_action
+        const save = (id: string, value: Uint8Array) => setConversationBlob(run.conversationId, Buffer.from(id), value)
+        save("clip", field(1, field(1, "user")))
+        save("user", Buffer.concat([field(2, run.messageId), field(3, field(23, field(8, webm)))]))
+        save("steer", field(1, field(1, "follow")))
+        save("follow", Buffer.concat([
+          field(1, kind === "changed" ? "Different question" : user_message.text),
+          field(2, kind === "foreign" ? "foreign" : user_message.message_id),
+          ...(kind === "attachment" ? [field(3, field(23, field(8, "replacement")))] : []),
+        ]))
+        stream.write(serverFrame({ interaction_update: { context_injection_state: {
+          injection_id, state: { delivered: { step: 1 } },
+        } } }))
+        stream.write(serverFrame({ conversation_checkpoint_update: checkpoint }))
+        stream.end(endStreamError("unavailable", "drop"))
+        return
+      }
+      stream.write(text("Blue."))
+      stream.end(ended())
+    }
+    const result = await runModel(sessionID, [clip], options)
+    expect(runs.map(run => run.videos)).toEqual([1, 0])
+    expect(runs[1]?.checkpoint).toEqual(checkpoint)
+    expect(result.text).toContain("Blue.")
+    expect(result.text.includes("unverified")).toBe(kind !== "own")
   })
 
   it.each(["continue", "repeat", "wrong clip", "wrong message", "refuse tool"])("keeps the original action on resume: %s", async mode => {

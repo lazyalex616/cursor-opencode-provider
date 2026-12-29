@@ -8,6 +8,7 @@ import { readAllFields } from "../src/protocol/struct.js"
 import { withTempHostCache } from "./host-cache.js"
 import { nativeAccess, nativeSelection, parseNativeMedia } from "../src/native-media.js"
 import { encodedVideoHashes, videoReceipt } from "../src/protocol/video-receipt.js"
+import { imageContentHash } from "../src/image-bytes.js"
 import protobuf from "protobufjs"
 
 const vendorRunRequest: {
@@ -40,10 +41,80 @@ describe("buildRunRequest", () => {
     expect(videoReceipt(checkpoint, "other", hashes, get)).toBe(false)
     expect(videoReceipt(checkpoint, "m", hashes.slice().reverse(), get)).toBe(false)
     expect(videoReceipt(cat([checkpoint, field(8, "other")]), "m", hashes, get)).toBe(false)
+    const own = new Map(["note", "steer"].map(id => [id, imageContentHash(Buffer.from("text-" + id))]))
+    const later = (id: string) => {
+      blobs.set(id, field(1, field(1, "message-" + id)))
+      blobs.set("message-" + id, cat([field(1, "text-" + id), field(2, id)]))
+      return field(8, id)
+    }
+    const followed = cat([checkpoint, later("note"), later("steer")])
+    expect(videoReceipt(followed, "m", hashes, get, own)).toBe(true)
+    expect(videoReceipt(followed, "m", hashes, get)).toBe(false)
+    expect(videoReceipt(cat([checkpoint, later("other"), later("steer")]), "m", hashes, get, own)).toBe(false)
+    expect(videoReceipt(cat([followed, later("steer")]), "m", hashes, get, own)).toBe(false)
+    expect(videoReceipt(cat([followed, field(8, "missing")]), "m", hashes, get, own)).toBe(false)
+    // CLI 2.0.31: turn oneof is agent #1 or shell #2; agent.user_message_id is #10.
+    const agent = (id: string) => field(1, cat([field(1, "message-steer"), field(10, id)]))
+    const shell = field(2, field(1, "command"))
+    for (const turn of [cat([agent("steer"), shell]), cat([shell, agent("steer")]), shell,
+      field(1, Uint8Array.of(0xff)), field(1, cat([field(1, "message-steer"), field(1, "message-steer")])),
+      field(1, cat([field(1, "message-steer"), field(10, "steer"), field(10, "steer")])), agent("foreign")]) {
+      blobs.set("steer", turn)
+      expect(videoReceipt(followed, "m", hashes, get, own)).toBe(false)
+    }
+    blobs.set("steer", agent("steer"))
+    const note = blobs.get("message-note")!
+    for (const invalid of [field(2, "note"), cat([field(1, "changed"), field(2, "note")]),
+      cat([note, field(1, "text-note")]), cat([note, field(3, field(23, field(8, "another video")))])]) {
+      blobs.set("message-note", invalid)
+      expect(videoReceipt(followed, "m", hashes, get, own)).toBe(false)
+    }
+    // UserMessage.turn_steer and timestamps: #24, #25, #26 and #1003, #1004.
+    blobs.set("message-note", cat([note, Buffer.from("c00101c80101d00102d83e01e03e02", "hex")]))
+    expect(videoReceipt(followed, "m", hashes, get, own)).toBe(true)
     blobs.set("video", Buffer.from("changed"))
+    expect(videoReceipt(followed, "m", hashes, get, own)).toBe(false)
     expect(videoReceipt(checkpoint, "m", hashes, get)).toBe(false)
     blobs.delete("video")
     expect(videoReceipt(checkpoint, "m", hashes, get)).toBe(false)
+  })
+
+  it("checks every video reference, including inline blobs, against the original bytes", () => {
+    const field = (id: number, data: Uint8Array | string) => protobuf.Writer.create().uint32(id * 8 + 2).bytes(Buffer.from(data)).finish()
+    const hash = imageContentHash(Buffer.from("clip"))
+    const verify = (video: Uint8Array, stored?: string) => {
+      const message = Buffer.concat([field(2, "m"), field(3, field(23, video))])
+      const checkpoint = field(8, field(1, field(1, message)))
+      return videoReceipt(checkpoint, "m", [hash], id => Buffer.from(id).toString() === "id" && stored ? Buffer.from(stored) : undefined)
+    }
+    const inline = field(9, Buffer.concat([field(1, "id"), field(2, "clip")]))
+    expect(verify(inline)).toBe(true)
+    expect(verify(inline, "clip")).toBe(true)
+    expect(verify(inline, "different")).toBe(false)
+    expect(verify(field(9, field(1, "id")), "clip")).toBe(true)
+    expect(verify(field(9, field(2, "clip")))).toBe(false)
+    expect(verify(field(9, Buffer.concat([field(1, "id"), field(2, "clip"), field(2, "clip")])))).toBe(false)
+    expect(verify(field(1, "clip"))).toBe(true)
+    for (const tag of [1, 8, 9, 11, 13]) {
+      expect(verify(Buffer.concat([field(8, "clip"), field(tag, "other")]))).toBe(false)
+    }
+  })
+
+  it("requires the exact later tool attachment before accepting an earlier receipt", () => {
+    const field = (id: number, data: Uint8Array | string) => protobuf.Writer.create().uint32(id * 8 + 2).bytes(Buffer.from(data)).finish()
+    const turn = (id: string, video: string) => field(8, field(1, field(1, Buffer.concat([
+      field(2, id), field(3, field(23, field(8, video))),
+    ]))))
+    const first = turn("first", "one")
+    const second = turn("second", "two")
+    const hashes = [imageContentHash(Buffer.from("one"))]
+    const later = new Map([["second", imageContentHash(Buffer.from("two"))]])
+    const check = (...turns: Uint8Array[]) => videoReceipt(Buffer.concat([first, ...turns]), "first", hashes, () => undefined, undefined, later)
+    expect(check(second)).toBe(true)
+    expect(check(turn("unknown", "two"))).toBe(false)
+    expect(check(turn("second", "replaced"))).toBe(false)
+    expect(check(second, second)).toBe(false)
+    expect(check(field(8, new Uint8Array(32)))).toBe(false)
   })
 
   it("sends Grok Build SelectedVideo field 4 only on request, preserving both original clips", () => {

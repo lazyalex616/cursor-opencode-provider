@@ -48,6 +48,7 @@ export type HostModelInfo = {
   family?: string
   capabilities: { tools: boolean; input: readonly string[]; output: readonly string[] }
   variants: readonly { id: string; settings?: Record<string, any>; headers?: Record<string, string> }[]
+  experimental?: { defaultVariant?: string }
   time: { released: number }
   cost: readonly {
     tier?: { type: "context"; size: number }

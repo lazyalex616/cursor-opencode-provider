@@ -10,6 +10,7 @@ import {
   type ModelVariant,
 } from "../src/models.js"
 import { modelsToConfig } from "../src/model-config.js"
+import { cursorPricingId } from "../src/billing.js"
 import { getCursorModelCost, wireModelIdForPricing } from "../src/pricing.js"
 import { modelsToCatalogModelMap, shortVariantAliases } from "../src/opencode2/catalog.js"
 
@@ -29,6 +30,60 @@ function variant(context: string, effort: string, fast = false): ModelVariant {
 }
 
 describe("adversarial model selection", () => {
+  it("tells Desktop the real base default without overriding an explicit request", () => {
+    const base = (value: string) => ({ displayName: value, isDefaultNonMaxConfig: value === "Extra High",
+      parameterValues: [{ id: "effort", value: value === "Extra High" ? "xhigh" : "medium" }] })
+    const models = mapAvailableModelsResponse({ models: [
+      { name: "grok-4.6", variants: [base("Medium"), base("Extra High")] },
+      { name: "router", variants: ["Cost", "Balance"].map(label => ({ displayName: label,
+        parameterValues: [{ id: "optimize_for", value: label }], isDefaultNonMaxConfig: label === "Balance" })) },
+      { name: "empty", variants: [] },
+    ] })
+    const catalog = modelsToCatalogModelMap(models)
+    expect(catalog["grok-4.6"]?.experimental?.defaultVariant).toBe("Extra High")
+    expect(catalog["grok-4.6"]?.settings?.cursorVariantParameters).toBeUndefined()
+    expect(catalog.router?.experimental?.defaultVariant).toBe("Balance")
+    expect(catalog.empty?.experimental).toBeUndefined()
+    expect(resolveVariantParameters(models[0], { reasoningEffort: "medium" })).toEqual(base("Medium").parameterValues)
+  })
+
+  it.each([["speed", "default", "fast"], ["fast", "false", "fast"], ["fast", "false", "true"]] as const)(
+    "keeps the %s=%s and %s serving tiers distinct in selection, defaults and pricing", (field, standard, fast) => {
+      const make = (speed: string, effort: string) => ({ displayName: `${effort}${speed === fast ? " Fast" : ""}`,
+        isDefaultNonMaxConfig: speed === standard && effort === "High",
+        parameterValues: [{ id: field, value: speed }, { id: "reasoning_effort", value: effort.toLowerCase() }] })
+      const [model] = mapAvailableModelsResponse({ models: [{ name: "composer-2.5",
+        variants: [fast, standard].flatMap(speed => [make(speed, "Low"), make(speed, "High")]) }] })
+      const catalog = modelsToCatalogModelMap([model!])
+      const rapid = catalog["composer-2.5-fast"]!
+      expect(rapid?.experimental?.defaultVariant).toBe("High")
+      expect(rapid.settings?.cursorVariantParameters).toEqual(make(fast, "High").parameterValues)
+      expect(catalog["composer-2.5"]?.variants.map(v => v.id)).toEqual(["Low", "High"])
+      expect(resolveVariantParameters(model, { reasoningEffort: "low" })).toEqual(make(standard, "Low").parameterValues)
+      expect(cursorPricingId(model!.id, make(fast, "Low").parameterValues)).toBe("composer-2.5-fast")
+      expect(cursorPricingId(model!.id, make(standard, "Low").parameterValues)).toBe(model!.id)
+      const mixed = { ...model!, id: "single-price" }
+      const { variants, limit } = modelsToCatalogModelMap([mixed])[mixed.id]!
+      expect(Object.fromEntries(shortVariantAliases(variants, limit.context))).toMatchObject({ low: "Low", "low-fast": "Low Fast" })
+    },
+  )
+
+  it("keeps the selected speed across a catalog rename, never guessing an unknown or conflicting tier", () => {
+    const base = [{ id: "effort", value: "high" }]
+    const withSpeed = (id: string, value: string) => [...base, { id, value }]
+    const build = (...speeds: string[]) => mapAvailableModelsResponse({ models: [{ name: "sample",
+      variants: speeds.map(value => ({ displayName: value, parameterValues: withSpeed("speed", value) })) }] })[0]!
+    const model = build("default", "fast")
+    expect(resolveVariantParameters(model, { picked: withSpeed("fast", "true") })).toEqual(withSpeed("speed", "fast"))
+    expect(resolveVariantParameters(model, { picked: withSpeed("fast", "false") })).toEqual(withSpeed("speed", "default"))
+    expect(resolveVariantParameters(model, { picked: base })).toEqual(withSpeed("speed", "default"))
+    for (const picked of [withSpeed("fast", "unknown"), [...withSpeed("fast", "false"), { id: "speed", value: "fast" }]]) {
+      expect(() => resolveVariantParameters(model, { picked })).toThrow(/stale/)
+    }
+    expect(() => resolveVariantParameters(build("fast"), { picked: base })).toThrow(/stale/)
+    expect(() => resolveVariantParameters(build("default"), { picked: withSpeed("fast", "true") })).toThrow(/stale/)
+  })
+
   it.each(["__proto__", "constructor", "toString"])(
     "preserves accepted metadata through selectable catalog keys (%s)",
     (key) => {

@@ -349,7 +349,9 @@ export type CursorSession = {
   /** Scope and byte size of the initial request, for an explicit readMaxBytes rejection. */
   mediaRequest?: { scope: string; bytes: number }
   /** The original user action owns the clip receipt across checkpoint resumes. */
-  videoTurn?: { messageId: string; hashes: readonly string[]; followups?: Set<string> }
+  videoTurn?: { messageId: string; hashes: readonly string[] }
+  /** Digests of this turn's text-only steers and notes after a video attachment. */
+  videoFollowups?: Map<string, string>
   /** Set when this Run's model receives video: what `cursor_watch_video` may attach. */
   videoInput?: { limit: number; maxSeconds: number; fps?: number }
   /** Blob graph size including clips attached since the last stored checkpoint. */

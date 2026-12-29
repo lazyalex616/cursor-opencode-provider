@@ -400,12 +400,11 @@ The plugin also forces OpenCode 2.x's `path` / `shell` tool dialect when adverti
 
 ## Native media
 
-Native media is on by default. Without a `nativeMedia` plugin option the provider uses these settings:
+Native media is on by default. The provider starts with these settings and selects the PDF models automatically:
 
 ```json
 {
   "nativeMedia": {
-    "pdfModels": ["gpt-6.3-astra*", "gemini-*"],
     "pdfPages": true,
     "imagePaths": true,
     "videoModels": ["gemini-*"],
@@ -423,6 +422,14 @@ Model lists hold upstream wire IDs. An entry may end in `*` to match every ID wi
 The settings apply only to the `grokbuild` provider; other providers' requests keep their tools and attachments. Fast and context-tier choices resolve to their upstream ID before matching. The provider publishes only models it discovers and never changes the selected model. Account-specific results still need a live check.
 
 ### PDF documents and pages
+
+The automatic PDF list includes `gpt-6.3-astra*` and `gemini-*`. When the local reader is installed and `pdfPages` is on, it also includes these tested wire IDs and their context and Fast entries:
+
+- `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-haiku-5-5`, `claude-haiku-4-5`
+- `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-5.6-sol`, `gpt-6.1-terra`, `gpt-5.6-terra`, `gpt-6-luna`, `gpt-5.6-luna`
+- `grok-4.7`, `grok-4.6`, `composer-2.5`, `muse-ember-1.1`, `muse-spark-1.3`, `muse-wonder-1.0`, `auto-smart`
+
+Each of these models read a text page and a scanned page with the reader. The PDF indicator describes this attachment path. Scan quality, the selected model and permission to read the file affect the answer. To choose your own list, set `nativeMedia.pdfModels`. A list you supply replaces both parts of the automatic list, including when it is empty.
 
 The original PDF travels as `SelectedContext.selected_documents`. Grok Build may request a copy under the provider's `uploads/` folder for subsequent reads. A native `ReadFile` can request the original bytes via `ReadSuccess.data`. The remote agent can then return just the text layer. Text-only reads cannot expose scans or figures.
 
@@ -458,6 +465,8 @@ OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for 
 
 Attach a whole MP4 or WebM directly to send the original bytes to a model with video input. A text mention of a local filename, including one in a compacted summary or tool result, does not count as an attachment or change tool permissions. A matching receipt confirms the bytes reached the conversation checkpoint. It cannot prove how the service sampled them or whether the answer is correct.
 
+If a note, a follow-up instruction or a second clip arrived after the video, the provider checks that each later message still matches what this Run sent. A missing clip, changed follow-up or conflicting reference leaves the answer marked `unverified`, including after a reconnect.
+
 By default a model can also advertise video input in the catalog. An explicit denial wins over any match. If you supply `videoModels`, only your patterns are eligible and an empty list disables video. A model name or an image-input flag alone does not establish native video support.
 
 The tool first checks `external_directory` where applicable and `read` for the actual file. With the default settings the clip then takes one of two routes:
@@ -465,15 +474,15 @@ The tool first checks `external_directory` where applicable and `read` for the a
 - **Into the current conversation**, when the calling model receives video itself, no `model` is set and the range is at most `nativeMedia.videoInjectSeconds` (default 180; 0 disables this route). The provider sends the clip as the attachment of a mid-turn message (`inject_context_action` with `selected_videos`) before the tool result, and the model answers from it. Follow-up questions need no second upload. The clip counts as context on every later turn: about 200 tokens per second on Gemini 4 Neon, measured with clips of 100 and 176 seconds.
   - Grok Build keeps a clip twice in the conversation state, as raw bytes and as base64, and its CLI does not transfer a state above 100 MiB. The provider attaches clips only while the state stays under 80 MiB, which leaves room for about 33 MiB of video per conversation. Beyond that the tool uses a separate Run.
   - Compaction, a rebuilt history or a change to a model without video drops the clip. The tool result names the path and range, so the model can call again. In a history rebuilt after a dropped connection or a restart, that result states that the clip is gone. A Run resumed from a checkpoint without the clip gets the same warning as a note.
-  - If the write fails, or Grok Build rejects, cancels or defers the clip, the model is told that it has not seen the video. With strict mode off it can request a separate Run by setting `model`. If the returned checkpoint does not confirm the clip, the answer ends with an "unverified" notice.
+  - If the write fails, or Grok Build rejects, cancels or defers the clip, the model is told that it has not seen the video. It can request a separate Run by setting `model`. If the returned checkpoint does not confirm the clip, the answer ends with an "unverified" notice.
 - **A separate Run** in every other case, with the clip as `SelectedContext.selected_videos`. The default reader is Gemini 4 Neon, else the first listed model with native video. The Run has no host session: it does not see or change the caller's conversation, runs no tools, and its bytes are released when it ends.
 
 For both routes:
 
 - Picture and sound are uploaded to Grok Build. Do not use the tool for material that must stay on the computer.
 - `videoFps` applies.
-- An MP4 or WebM within the inline limit travels unchanged. With strict mode off, any other container, a larger file or a range is re-encoded to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
-- With strict mode off, a MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
+- An MP4 or WebM within the inline limit travels unchanged. The tool re-encodes other supported containers, larger files and time ranges to H.264 with FFmpeg from `PATH`, up to 720p, in a temporary directory that is removed. At the lowest accepted quality about eleven minutes fit in one call; for a longer recording the tool asks for `start` and `end`. Playlists and remote sources are refused.
+- A MOV, MKV, AVI or similar file attached to a model with video input stays in the message as a path, and the model opens it with this tool. Attached MP4 and WebM files still travel with the prompt itself.
 - A separate Run's result names the reader, the bytes sent and the range offset. `verified: false` means the returned checkpoint did not confirm the clip. An answer without a normal finish starts with an `INCOMPLETE` notice and has `complete: false`. Grok Build's end-of-turn message has no known stop reason, so an answer the server itself shortened but ended normally cannot be detected.
 - Each call uses quota on the signed-in account. OpenCode does not add a separate Run to the session's displayed cost; the tool metadata has its token counts.
 

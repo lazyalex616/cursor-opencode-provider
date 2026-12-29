@@ -457,6 +457,7 @@ import {
   markRunInjectionDelivered,
   soleExecAbortId,
   takeAppendedInjection,
+  MAX_RUN_INJECTIONS,
   trackRunInjection,
   type ReplayToolLifecycle,
 } from "./replay-safety.js"
@@ -2755,6 +2756,7 @@ export async function pumpWithRecovery(input: {
     )
     if (recovery.kind === "resume") {
       if (heldVideos?.size) next.videoInjections = heldVideos
+      if (next.videoTurn || heldVideos?.size) next.videoFollowups = pumpedSession.videoFollowups
       for (const [key, data] of turnReadOnlyBlobs ?? []) next.blobs.set(key, data)
       next.replaySafety = {
         ...pumpedSession.replaySafety,
@@ -5853,6 +5855,16 @@ async function attachStagedVideo(
   return undefined
 }
 
+/** Reuse a digest only after checking the clip in its own top-level turn. */
+function checkVideo(session: CursorSession, checkpoint: Uint8Array | undefined) {
+  const attached = new Map<string, string>()
+  const resolve = (id: Uint8Array) => session.blobs.get(Buffer.from(id).toString("hex")) ?? getConversationBlob(session.conversationId, id)
+  for (const video of session.videoInjections?.values() ?? []) {
+    if (!video.failed) attached.set(video.messageId, video.hash)
+  }
+  return (id: string, hashes: readonly string[]) => videoReceipt(checkpoint, id, hashes, resolve, session.videoFollowups, attached)
+}
+
 /**
  * The attached clips `checkpoint` holds, for the Run that resumes it. Each other
  * clip is lost with the cut Run: add a note for the model, once.
@@ -5861,9 +5873,10 @@ function splitAttachedVideos(
   session: CursorSession, checkpoint: Uint8Array, notes: HostNoteBatch[],
 ): NonNullable<CursorSession["videoInjections"]> {
   const held: NonNullable<CursorSession["videoInjections"]> = new Map()
+  const verify = checkVideo(session, checkpoint)
   for (const [id, video] of session.videoInjections ?? []) {
     if (video.failed) continue
-    if (videoReceipt(checkpoint, video.messageId, [video.hash], blob => getConversationBlob(session.conversationId, blob), () => true)) {
+    if (verify(video.messageId, [video.hash])) {
       held.set(id, video)
       continue
     }
@@ -5879,18 +5892,16 @@ function videosConfirmed(session: CursorSession): boolean {
   const attached = [...(session.videoInjections?.values() ?? [])]
   if (!session.videoTurn && !attached.some(video => !video.failed)) return true
   const checkpoint = session.resumeCheckpoint ?? getCheckpoint(session.conversationId)
-  const resolve = (id: Uint8Array) => getConversationBlob(session.conversationId, id)
+  const verify = checkVideo(session, checkpoint)
   let confirmed = true
   if (session.videoTurn) {
     const { messageId, hashes } = session.videoTurn
-    const own = new Set(attached.map(video => video.messageId))
-    for (const id of session.videoTurn.followups ?? []) own.add(id)
-    confirmed = videoReceipt(checkpoint, messageId, hashes, resolve, id => own.has(id))
+    confirmed = verify(messageId, hashes)
     trace(`native video: checkpoint matched=${confirmed} originals=${hashes.length}`)
   }
   for (const video of attached) {
     if (video.failed) continue
-    const matched = videoReceipt(checkpoint, video.messageId, [video.hash], resolve, () => true)
+    const matched = verify(video.messageId, [video.hash])
     trace(`native video: checkpoint matched=${matched} attached=${video.messageId}`)
     confirmed &&= matched
   }
@@ -5909,12 +5920,12 @@ function applyVideoInjectionState(session: CursorSession, injectionId: string | 
 }
 
 // Cursor stores both host notes and user steers as later top-level messages.
-// The replay tracker consumes echoes, so keep only our generated IDs with
-// the video receipt across tool steps and resumes. Unknown turns still fail.
-function trackVideoFollowup(session: CursorSession, messageId: string): void {
-  if (!session.videoTurn) return
-  const ids = session.videoTurn.followups ??= new Set()
-  if (ids.size < 1024) ids.add(messageId)
+// Replay consumes the echo before TurnEnded, so retain a bounded set of
+// text digests with the video across tool steps and checkpoint resumes.
+function trackVideoFollowup(session: CursorSession, messageId: string, text: string): void {
+  if (!session.videoTurn && !session.videoInjections?.size) return
+  const hashes = session.videoFollowups ??= new Map()
+  if (hashes.size < MAX_RUN_INJECTIONS) hashes.set(messageId, imageContentHash(Buffer.from(text)))
 }
 
 /** Send a host note as Cursor SDK `Run.steer` does, and track it until checkpointed. */
@@ -5925,7 +5936,7 @@ async function writeHostNotes(session: CursorSession, notes: readonly string[], 
   const messageId = crypto.randomUUID()
   const sessionKey = session.openCodeSessionId
   if (sessionKey) trackHostNoteInjection(sessionKey, injectionId, [...notes], session, order)
-  trackVideoFollowup(session, messageId)
+  trackVideoFollowup(session, messageId, text)
   trackRunInjection(session.injections ??= [], { kind: "note", injectionId, messageId, text, notes: [...notes] })
   await writeWithBackpressure(session.stream, encodeMessage("AgentClientMessage", {
     conversation_action: {
@@ -6328,7 +6339,7 @@ function injectHostSteer(session: CursorSession, steer: HostSteer): boolean {
     return false
   }
   const messageId = crypto.randomUUID()
-  trackVideoFollowup(session, messageId)
+  trackVideoFollowup(session, messageId, steer.text)
   trackRunInjection(session.injections ??= [], { kind: "steer", injectionId, messageId, text: steer.text })
   // While it waits behind another write, the host may withdraw it, or its Run may end or be replaced.
   writeWithBackpressure(stream, encodeMessage("AgentClientMessage", {
