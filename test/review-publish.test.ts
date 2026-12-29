@@ -15,6 +15,9 @@ import { posixOnly } from "./platform.js"
 const darwinTimeout = process.platform === "darwin" ? 120_000 : undefined
 setDefaultTimeout(darwinTimeout ?? 30_000)
 const postRaceTimeout = darwinTimeout ?? 15_000
+// On a shared Mac, starting the fake review client can take longer than the
+// ordinary eight-second wait. Leave room for the remaining steps and teardown.
+const fixtureWaitMs = process.platform === "darwin" ? 30_000 : 8_000
 
 const root = path.resolve(import.meta.dir, "..")
 const SYSTEM_PATH = systemPath()
@@ -749,9 +752,9 @@ function sleep(ms: number): void {
 }
 
 function waitFor(label: string, predicate: () => boolean): void {
-  const started = Date.now()
+  const deadline = performance.now() + fixtureWaitMs
   while (!predicate()) {
-    if (Date.now() - started > 8000) throw new Error(`timed out waiting for ${label}`)
+    if (performance.now() >= deadline) throw new Error(`timed out waiting for ${label}`)
     sleep(50)
   }
 }

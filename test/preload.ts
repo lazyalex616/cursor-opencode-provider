@@ -1,4 +1,4 @@
-import { afterAll, afterEach } from "bun:test"
+import { afterAll, afterEach, beforeAll } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -68,8 +68,25 @@ delete process.env.CURSOR_PROGRESS_CONTINUATION
 /** Nothing a test does reaches Cursor or any other host (`test/network-guard.ts`). */
 installNetworkGuard()
 
-const removeRunTmp = () => fs.rmSync(runTmp, { recursive: true, force: true })
+// Bun repeats the first file's beforeAll and the last file's afterAll with
+// --rerun-each. The pairs alternate for a single file and overlap for several.
+// Check every pass, then remove the root when the last user finishes.
+let activePasses = 0
+let removed = false
+function removeRunTmp() {
+  if (removed) return
+  fs.rmSync(runTmp, { recursive: true, force: true })
+  removed = true
+}
 process.on("exit", removeRunTmp)
+beforeAll(() => {
+  activePasses++
+  if (!removed) return
+  fs.mkdirSync(runTmp)
+  removed = false
+  fs.mkdirSync(hostCacheHome)
+  fs.mkdirSync(hostDataHome)
+})
 
 /** Files under the leftover entries, so a CI failure shows what wrote them. */
 function leftoverFiles(left: string[]): string[] {
@@ -127,7 +144,7 @@ afterAll(async () => {
     return true
   })
   const files = left.length ? leftoverFiles(left) : []
-  removeRunTmp()
+  if (--activePasses === 0) removeRunTmp()
   const failures = network ? [`After the last test ended, code ${network}.`] : []
   if (left.length > 0) {
     failures.push(
