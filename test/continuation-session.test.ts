@@ -1029,6 +1029,10 @@ describe("deliverContinuationResults", () => {
     expect(live.childTaskIds?.has("ses_owned")).toBe(true)
     const frame = decodeMessageSparse<any>("AgentClientMessage", writes[0]!)
     expect(frame.exec_client_message.subagent_result.success).toMatchObject({ agent_id: "ses_owned", background_reason: 1 })
+    expect(frame.exec_client_message.subagent_result.success.final_message).toBeUndefined()
+    expect(frame.exec_client_message.hook_additional_contexts).toEqual([
+      { hook_event_name: "postToolUse", content: expect.stringContaining("You will receive a <background-result") },
+    ])
   })
 
   it("never treats printed task ids as permission to inspect a child", async () => {

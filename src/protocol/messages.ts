@@ -225,6 +225,7 @@ export function createMessageTypes(): protobuf.Root {
     { id: 5, name: "readonly", type: "bool" },
     { id: 6, name: "resume_agent_id", type: "string" },
     { id: 7, name: "run_in_background", type: "bool" },
+    { id: 9, name: "parent_conversation_id", type: "string" },
   ])
   addType(root, "SubagentSuccess", [
     { id: 1, name: "agent_id", type: "string" },

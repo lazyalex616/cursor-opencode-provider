@@ -109,8 +109,8 @@ export type ReplaySafetyState = {
   announcedCalls?: string[]
   /** Only strict inline catalog lookups qualify; spilled catalogs remain barriers. */
   catalogCalls?: Record<string, "started" | "completed">
-  /** Cursor-side AwaitShell starts and their matching completions. */
-  waitCalls?: Record<string, { args: string; completed?: true }>
+  /** AwaitShell timeout/sleep completions and waits that ended with other information. */
+  waitCalls?: Record<string, { args: string; completed?: true; ended?: true }>
   /** History cannot represent opaque interactions, unknown frames or unclaimed display work. */
   historyRebaseUnsafe?: boolean
   /**
@@ -174,7 +174,7 @@ export class AttemptReplaySafety {
   private otherBarrier = false
   private emittedOutput = false
   private readonly inherited: boolean
-  /** This attempt's execs, each such a barrier until it proves to be a spill write. */
+  /** This attempt's execs until an answer proves the model learned nothing new. */
   private readonly barrierExecs = new Set<unknown>()
 
   constructor(
@@ -209,6 +209,16 @@ export class AttemptReplaySafety {
     }
     const claimed = !!lifecycle && !!this.state.execs?.some((exec) => claimsCall(exec, lifecycle.callId))
     if (lifecycle?.kind === "completed" && claimed) {
+      // An open AwaitShell can claim its own terminal polls. A wake, match or
+      // exit conveys a result that the host's command history cannot reproduce.
+      const polled = this.state.waitCalls?.[lifecycle.callId]
+      if (polled && !polled.completed && !polled.ended) {
+        if (polled.args === lifecycle.waitArgs) polled.completed = true
+        else {
+          polled.ended = true
+          this.mark("display-tool-lifecycle", true)
+        }
+      }
       trace(`replay: display completion of claimed callId=${lifecycle.callId} sessionId=${this.sessionId}`)
       return
     }
@@ -260,6 +270,15 @@ export class AttemptReplaySafety {
     if (exec) exec.answer = answer
     // The model learns nothing from a spill write, so one after the last host result loses nothing.
     if (answer === "spill-write") this.barrierExecs.delete(id)
+  }
+
+  /** Only a poll of the shell named by the open wait is redundant. A terminal
+   * result can replace the model's completion notice, so keep it as a barrier. */
+  recordTerminalRead(id: number, showedEnd: boolean, readsShellOf: (waitArgs: string) => boolean): void {
+    this.recordProviderAnswer(id, "terminal-read")
+    const callId = this.state.execs?.find(exec => exec.sessionId === this.sessionId && exec.id === id)?.callId
+    const wait = callId === undefined ? undefined : this.state.waitCalls?.[callId]
+    if (!showedEnd && wait && !wait.completed && !wait.ended && readsShellOf(wait.args)) this.barrierExecs.delete(id)
   }
 
   /** An abort that arrived before delivery can sit in the queue until after it.

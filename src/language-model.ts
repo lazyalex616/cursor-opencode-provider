@@ -10,6 +10,7 @@ import { isOfflineFailure, retrySleep, startOfflineWait, waitOffline, type Offli
 import { ResumeText, RunDisplay } from "./narration.js"
 import { rememberBounded } from "./values.js"
 import { admitExec, answerControl } from "./run-exec.js"
+import { awaitChildTask, childWaitRefusal, childWaitRequest } from "./child-task.js"
 import { dispatchInteraction } from "./run-interaction.js"
 import { confirmExecDelivery, historyRecovery } from "./run-recovery.js"
 import { abortsPendingExec, cancelsInFlight, HOST_INTERRUPT_GRACE_MS, isOwedCursorExec, stopRun, waitUntilNotPumping, withdrawExec } from "./run-cancellation.js"
@@ -5584,6 +5585,8 @@ async function deliverContinuationResultsNow(
     }
     // A provider notice about this one result rides on it as postToolUse hook
     // context (e.g. images a read could not keep).
+    if (pending.resultField === "subagent_result" && typeof pending.resultMetadata?.hostChildID === "string"
+      && !r.error && !r.refusal && !r.interrupted && r.output) resultNotices.push(r.output)
     const hookContexts = hostNoteHookContexts([...(r.notices ?? []), ...resultNotices])
     const notedFrames = hookContexts.length > 0
       ? attachHookAdditionalContexts(frames, hookContexts)
@@ -6829,8 +6832,13 @@ async function nextFrameWithSemanticDeadline(
       timer = setTimeout(check, ms)
       timer.unref?.()
     }
-    timer = setTimeout(check, remainingMs)
-    timer.unref?.()
+    // The server may legitimately be waiting for our child reply. Keep reading
+    // controls and resume the idle deadline after the last reply drains.
+    if (session.childWaits?.size) session.resumeAfterChildWait = check
+    else {
+      timer = setTimeout(check, remainingMs)
+      timer.unref?.()
+    }
   })
   session.semanticDeadlineCancel = () => {
     rejectCancelled?.(
@@ -6846,6 +6854,7 @@ async function nextFrameWithSemanticDeadline(
     return result
   } finally {
     if (timer) clearTimeout(timer)
+    session.resumeAfterChildWait = undefined
     session.semanticDeadlineCancel = null
   }
 }
@@ -8165,13 +8174,23 @@ export async function pump(
       const control = await answerControl(session, esm, esmId, access.descriptors, (error, operation) => {
         rethrowTransportWriteFailure(error)
         return failRunProtocol(`Cursor ${operation} reply failed`, RUN_REPLY_FAILED)
-      }, !isPlanTurnEnding() && advertisedToolNameSet.has("subagent"))
+      })
       if (!control) {
         replaySafety.markBarrier("non-control-exec", esmId)
         const displayCallId = execDisplayId
         const orderedCallId = displayCallId ?? `cursor_${session.sessionId}_${esmId}`
         const disposeExecCall = () => disposeParallelCall(displayCallId
           ?? (session.stepOrder?.calls.has(orderedCallId) ? orderedCallId : undefined), true)
+        const wait = childWaitRequest(esm)
+        if (wait) {
+          const refusal = childWaitRefusal(session, esmId, wait)
+          if (refusal) await writeExecFrames(refusal, `refuse subagent wait id=${esmId}`)
+          else void awaitChildTask(session, esmId, wait, () => !isPlanTurnEnding() && advertisedToolNameSet.has("subagent"))
+          if (displayCallId) session.displayToolCalls.delete(displayCallId)
+          disposeExecCall()
+          if (closeIfParallelStepComplete()) return
+          continue
+        }
         // A refused exec is final for its announced row, on every refusal path.
         const rejectExec = async (parsed: ParsedExecRequest, reason: string, label: string, unread = false) => {
           const row = earlyRows.claim(displayCallId)
@@ -8206,13 +8225,17 @@ export async function pump(
         if (runtimeMessages) {
           // Stored or refused, and also when this reply is lost: the model learns nothing from it.
           if (isSpillWrite(esm, session.requestContext)) replaySafety.recordProviderAnswer(esmId, "spill-write")
+          // Classify even a poll whose reply never makes it back to the server.
+          const terminalRead = isTerminalRecordRead(esm, session.requestContext)
+          if (terminalRead) {
+            const polled = shellIdFromTerminalPath((esm.read_args as { path: string }).path)
+            replaySafety.recordTerminalRead(esmId, completedTerminal !== undefined,
+              wait => polled !== undefined && shellIdFromWaitArgs(wait) === polled)
+          }
           for (const message of runtimeMessages) {
             await writeWithBackpressure(session.stream, message, `runtime metadata reply id=${esmId}`)
           }
-          if (isTerminalRecordRead(esm, session.requestContext)) {
-            replaySafety.recordProviderAnswer(esmId, "terminal-read")
-            noteTerminalRead(session, completedTerminal)
-          }
+          if (terminalRead) noteTerminalRead(session, completedTerminal)
           if (displayCallId) session.displayToolCalls.delete(displayCallId)
           disposeExecCall()
           if (closeIfParallelStepComplete()) return
@@ -8821,9 +8844,10 @@ export async function pump(
     }
     } catch (e) {
       if (e instanceof CursorProviderError) {
+        const failure = finalizeFailure(e)
         settleOpenEarlyRows()
-        if (finishInterruptedTools("remote-error", e)) return
-        throw e
+        if (finishInterruptedTools("remote-error", failure)) return
+        throw failure
       }
       if (requiredChannel) {
         failRunProtocol(`Cursor ${requiredChannel} request could not be handled`, RUN_REQUEST_UNSUPPORTED)
