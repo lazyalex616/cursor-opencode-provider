@@ -85,7 +85,25 @@ function channel({ read, view, list, offline }) {
       return false
     }
   }
-  return { acceptView, acceptList, loadView, loadList, getList: provider => rows.get(provider), dispose() { disposed = true } }
+  // Shared adapters broadcast from one project on behalf of the whole server.
+  // For project-specific views only the current RPC may confirm a new reader.
+  let confirming = false
+  function eventData(event, directory, spawn) {
+    const data = event?.data?.boot ? event.data : event?.data?.data
+    if (disposed || !data?.boot) return
+    if (!data.locationScoped && !latest?.locationScoped) return data
+    const folder = event.directory ?? event.location?.directory
+    if (!directory || !folder) return boot === data.boot ? data : undefined
+    if (directory !== folder) return
+    if (!boot || boot === data.boot) return data
+    if (!confirming) {
+      confirming = true
+      spawn(async () => {
+        try { await loadView() } finally { confirming = false }
+      })
+    }
+  }
+  return { eventData, acceptView, acceptList, loadView, loadList, getList: provider => rows.get(provider), dispose() { disposed = true } }
 }
 
 export { snapshots, channel }

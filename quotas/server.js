@@ -38,6 +38,7 @@ async function logins(ctx, keys, accounts) {
 export default createQuotaPlugin({
   id: "opencode-grokbuild-provider/quotas/v1",
   independent: true,
+  locationScoped: true,
   localAccounts: true,
   logins,
   makeAccounts: createAccounts,

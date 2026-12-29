@@ -142,7 +142,7 @@ can read the session's context without running tools or replacing its checkpoint
 
 The plugin manages your model list automatically. It checks for updates on startup, reload and login changes, then on activity after ten minutes. The [reference](docs/reference.md) covers model variants, retries, image saves, environment variables and the programmatic API. See the [OpenCode 2 guide](docs/opencode-2.md) for host details.
 
-Open the quota panel in the terminal or Desktop. Select a card to choose an account. Use `/quota` to refresh, `/quota-cursor`, `/quota-copilot` or `/quota-openai` for accounts, and `/quota-language zh` or `en` to change the language. If upgrading from a [separate sidebar or widget](docs/opencode-2.md#usage-limits), remove its plugin entry to avoid duplicate panels.
+Open the quota panel in the terminal or Desktop. Select a card to choose an account. The panel follows the current project and ignores late readings from a previous selection. Use `/quota` to refresh, `/quota-cursor`, `/quota-copilot` or `/quota-openai` for accounts, and `/quota-language zh` or `en` to change the language. If upgrading from a [separate sidebar or widget](docs/opencode-2.md#usage-limits), remove its plugin entry to avoid duplicate panels.
 
 If `agents.compaction.model` points to another provider, set `CURSOR_OPENCODE2_NATIVE_COMPACTION=1` to [use native summaries for Grok Build sessions](docs/opencode-2.md#compaction-with-another-provider).
 

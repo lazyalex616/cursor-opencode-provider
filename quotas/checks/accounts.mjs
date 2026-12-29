@@ -80,6 +80,24 @@ function fixture(t) {
   };
 }
 
+test("a delayed inventory cannot undo switching back to the previously active account", async t => {
+  const { api, ctx, first, second, requests } = fixture(t);
+  await api.open("copilot");
+  await tick();
+  const pending = Promise.withResolvers();
+  ctx.integration.connection.active = () => pending.promise;
+  api.nativeEvent("copilot", second.id, true);
+  await tick();
+  ctx.integration.connection.active = async () => first;
+  api.nativeEvent("copilot", first.id, true);
+  await tick();
+  pending.resolve(second);
+  await tick();
+  const active = api.snapshot("copilot").rows.filter(row => row.active);
+  assert.deepEqual(active.map(row => row.name), ["Blue"]);
+  assert.equal(requests.length, 2);
+});
+
 test("the picker lists only native OAuth accounts and sends display fields in both languages", async t => {
   const { api, events, first, connections, resolved } = fixture(t);
   connections[github].push(first, { type: "env", name: "OTHER" },
