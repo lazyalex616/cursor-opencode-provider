@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
 ### Changed
 
 - Use `grokbuild/<model>` for new sessions. Existing `cursor/<model>` sessions and saved logins keep working. New SDK calls can use `providerOptions.grokbuild`. If both option keys are set, the new values take precedence. [#43](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/43)
