@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import {
-  CURSOR_PROVIDER_ID,
+  GROKBUILD_PROVIDER_ID,
+  isGrokBuildProvider,
   CURSOR_COMPACTION_CODE_OPTION,
   CURSOR_COMPACTION_FAILURE_OPTION,
   CURSOR_COMPACTION_HOOK_OPTION,
@@ -136,7 +137,7 @@ function prepareCursorRequest(
   event: Pick<SessionContext, "sessionID" | "model" | "messages" | "options"> & { tools?: SessionContext["tools"] },
   isCompaction: boolean,
 ): boolean {
-  if (event.model?.providerID && event.model.providerID !== CURSOR_PROVIDER_ID) {
+  if (event.model?.providerID && !isGrokBuildProvider(event.model.providerID)) {
     if (Array.isArray(event.messages)) event.messages = projectLegacyEditNotices(event.messages)
     if (event.tools && isCursorImageSaveTool(CURSOR_IMAGE_SAVE_TOOL, event.tools[CURSOR_IMAGE_SAVE_TOOL]?.description)) {
       event.tools = { ...event.tools }
@@ -255,7 +256,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       const target = attachmentTarget(event.model.id)
       if (event.agent === "compaction") return
       scopeMediaRequest(event, nativeMedia, target?.wire, primary && mediaCommands)
-      if (event.model.providerID !== CURSOR_PROVIDER_ID || !target) return
+      if (!isGrokBuildProvider(event.model.providerID) || !target) return
       const access = nativeAccess(nativeMedia, target.wire)
       if (access.pdfPages && event.tools?.read) {
         event.tools = { ...event.tools, read: pdfReadDefinition(event.tools.read) }
@@ -418,14 +419,14 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
           if (nativeCompaction) {
             const summary = event.kind === "compaction" && event.agent === "compaction"
             if (event.kind === "primary" || (event.kind === "compaction" && !summary)) {
-              if (ref.providerID === CURSOR_PROVIDER_ID) cursorPrimaries.set(event.sessionID, event)
+              if (isGrokBuildProvider(ref.providerID)) cursorPrimaries.set(event.sessionID, event)
               else cursorPrimaries.delete(event.sessionID)
-            } else if (summary && ref.providerID !== CURSOR_PROVIDER_ID) {
+            } else if (summary && !isGrokBuildProvider(ref.providerID)) {
               const primary = cursorPrimaries.get(event.sessionID)
               if (primary) event.model = { ...primary.model }
             }
           }
-          if (ref.providerID !== CURSOR_PROVIDER_ID || !ref.variant || !/^[a-z][a-z0-9.-]*$/.test(ref.variant)) return
+          if (!isGrokBuildProvider(ref.providerID) || !ref.variant || !/^[a-z][a-z0-9.-]*$/.test(ref.variant)) return
           const listed = await hostModels.list().catch((error: unknown) => {
             trace(`opencode2 variants: model lookup failed: ${String(error)}`)
             return undefined
@@ -434,7 +435,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
           if (!model) return
           const variant = shortVariantAliases(model.variants, model.limit.context).get(ref.variant)
           if (variant) event.model = { ...ref, variant }
-        }, nativeCompaction ? undefined : { providerID: CURSOR_PROVIDER_ID }))
+        }))
       } catch (error) {
         // Earlier hosts can still select the display IDs.
         trace(`opencode2 variants: model resolve hook unavailable: ${String(error)}`)
@@ -502,13 +503,13 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
 
     // ── AI SDK wiring ────────────────────────────────────────
     const createHostSdk = (providerID: string, hostOptions: Record<string, unknown>) => createSdk({
-      name: providerID || CURSOR_PROVIDER_ID,
+      name: providerID || GROKBUILD_PROVIDER_ID,
       // Per-request workspace comes from the session's directory header.
       workspaceRoot,
       cacheDir,
       ...hostOptions,
-      nativeMedia: providerID === CURSOR_PROVIDER_ID ? nativeMedia : undefined,
-      readChildTask: providerID === CURSOR_PROVIDER_ID ? childTaskReader(ctx.session) : undefined,
+      nativeMedia: isGrokBuildProvider(providerID) ? nativeMedia : undefined,
+      readChildTask: isGrokBuildProvider(providerID) ? childTaskReader(ctx.session) : undefined,
       // Resolve the current login for every Run, including during compaction.
       getAccessToken: (request) => requireCursorAccessToken(ctx.integration, request),
       defaultDialect: OPENCODE_2_TOOL_DIALECT,
@@ -524,7 +525,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
 
     await track(
       ctx.aisdk.hook("language", (event) => {
-        if (event.model.providerID !== CURSOR_PROVIDER_ID) return
+        if (!isGrokBuildProvider(event.model.providerID)) return
         if (!event.language && typeof event.sdk?.languageModel === "function") {
           // `modelID` is the Cursor wire id; `id` may be a synthetic long-context entry.
           event.language = event.sdk.languageModel(event.model.modelID || event.model.id)
@@ -556,7 +557,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     // The same effective settings and login as an ordinary step on that model.
     const openVideoReader: OpenVideoReader = async (requested, sessionID) => {
       const model = pickVideoReader((await hostModels?.list())?.data ?? [], nativeMedia ?? {}, requested)
-      const { data: provider } = await ctx.provider.get({ providerID: CURSOR_PROVIDER_ID })
+      const { data: provider } = await ctx.provider.get({ providerID: GROKBUILD_PROVIDER_ID })
       const settings = compactionModelSettings(provider.settings, model.settings, undefined)
       const headers = new Headers(provider.headers)
       for (const [name, value] of Object.entries(model.headers ?? {})) headers.set(name, value)
@@ -570,7 +571,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
           conversations.forEach(forgetConversation)
         },
         limit: attachmentTarget(model.id)?.limits.maxInlineVideoBytes ?? attachmentLimits(nativeMedia).maxInlineVideoBytes,
-        language: createHostSdk(CURSOR_PROVIDER_ID, { ...settings, headers: Object.fromEntries(headers),
+        language: createHostSdk(GROKBUILD_PROVIDER_ID, { ...settings, headers: Object.fromEntries(headers),
           onConversation: (id: string) => { conversations.add(id) } }).languageModel(model.modelID),
         call: {
           headers: { "x-opencode-directory": encodeURIComponent(directory) },
@@ -717,7 +718,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
         const context = ctx.session.context
           ? await ctx.session.context({ sessionID: event.sessionID }).catch(() => undefined)
           : undefined
-        if (isBackgroundCompaction(event.messages, context, CURSOR_PROVIDER_ID)) {
+        if (isBackgroundCompaction(event.messages, context, GROKBUILD_PROVIDER_ID)) {
           // A background precompute runs beside the live step; Cursor summarizes
           // in the background itself, as for Cursor CLI. OpenCode stops asking
           // after two declines until the next compaction.
@@ -789,7 +790,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
         refreshModelsOnContext?.()
         if (event.model && Array.isArray(event.messages)) {
           await leaveFailedMediaInHistory(event, ctx.session.context)
-          if (event.model.providerID === CURSOR_PROVIDER_ID && event.agent !== "compaction") {
+          if (isGrokBuildProvider(event.model.providerID) && event.agent !== "compaction") {
             const target = nativeMedia && attachmentTarget(event.model.id)
             await includeAttachments(ctx, event, nativeMedia, target?.wire, target?.limits)
           }
@@ -798,7 +799,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
         if (!prepareCursorRequest(event, event.agent === "compaction")) return
         event.options ??= {}
         event.options[CURSOR_HOST_AGENT_OPTION] = event.agent
-        if (event.model?.providerID === CURSOR_PROVIDER_ID) {
+        if (isGrokBuildProvider(event.model?.providerID)) {
           await awaitHostHistoryRewrite(opencodeGlobalCacheDir(), event.sessionID)
         }
         delete event.options[CURSOR_SESSION_EDITS_DENIED_OPTION]
@@ -844,6 +845,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       ctx.session.hook(
         "model.request",
         async (event) => {
+          if (!isGrokBuildProvider(event.model.providerID)) return
           const current = await ctx.session
             .get({ sessionID: event.sessionID })
             .then((info) => info.location.directory)
@@ -860,7 +862,6 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
             "x-opencode-directory": encodeURIComponent(directory),
           }
         },
-        { providerID: CURSOR_PROVIDER_ID },
       ),
     )
 
@@ -868,7 +869,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       ctx.session.hook("compaction", async (event) => {
         if (!prepareCursorRequest(event, true)) return
         await rememberSessionDirectory(event.sessionID)
-        if (event.model?.providerID !== CURSOR_PROVIDER_ID) return
+        if (!isGrokBuildProvider(event.model?.providerID)) return
         await answerCursorCompaction(event)
       }),
     )
@@ -1166,7 +1167,7 @@ function subscribeSessionActivity(
         if (event.type === "session.compaction.ended"
           && typeof event.id === "string" && typeof payload?.sessionID === "string"
           && typeof payload.model?.providerID === "string"
-          && payload.model.providerID !== CURSOR_PROVIDER_ID) {
+          && !isGrokBuildProvider(payload.model.providerID)) {
           void noteHostHistoryRewrite(opencodeGlobalCacheDir(), payload.sessionID, event.id).catch((error) => {
             trace(`host compaction: persistence failed: ${String(error)}`)
           })
@@ -1197,7 +1198,7 @@ function applySessionActivity(event: any, onCredentialSwitch?: () => void): void
     case "credential.switched":
     case "credential.updated": {
       const integrationID = payload?.integrationID
-      if (!integrationID || integrationID === CURSOR_INTEGRATION_ID || integrationID === CURSOR_PROVIDER_ID) {
+      if (!integrationID || integrationID === CURSOR_INTEGRATION_ID || integrationID === GROKBUILD_PROVIDER_ID) {
         onCredentialSwitch?.()
       }
       break

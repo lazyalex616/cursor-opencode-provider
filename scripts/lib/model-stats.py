@@ -10,7 +10,7 @@ subtotal for each label, and a final total.
     python3 scripts/lib/model-stats.py record \
       --jsonl calls.jsonl --stdout call.out \
       --script live-test --scenario pong --run 1 --role reply \
-      --model cursor/default --call reply --label major=2
+      --model grokbuild/default --call reply --label major=2
     python3 scripts/lib/model-stats.py report --jsonl calls.jsonl
 
 OpenCode 1.x and 2.x put usage on a step_finish event. Categories are input

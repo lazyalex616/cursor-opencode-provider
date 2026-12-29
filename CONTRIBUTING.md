@@ -1,4 +1,4 @@
-# Contributing to cursor-opencode-provider
+# Contributing to grokbuild-opencode-provider
 
 External contributions are welcome. Start with an idea or bug report when the change is non-trivial (see below).
 
@@ -15,7 +15,7 @@ Host-specific work for other coding agents belongs in [OCP](https://github.com/o
 Every bug issue must include:
 
 - Clear **reproduction steps** (host, plugin entrypoint, what you did, what you expected, what happened)
-- Which **model** was used (Cursor model id as shown in the host)
+- Which **model** was used (Grok Build model id as shown in the host)
 - Provider debug logs from a reproduction with `CURSOR_PROVIDER_DEBUG=1` (optional `CURSOR_PROVIDER_DEBUG_FILE`; default path is under `$TMPDIR/cursor-provider-logs-<uid>/` — see [README](./README.md))
 - Relevant **host logs** from the same reproduction
 
@@ -46,7 +46,7 @@ When opening one:
 - Keep it small and focused on one problem.
 - Explain the problem and fix in your own words; say how you verified it.
 - If the PR changes behavior or how models treat something, include **A/B testing results** (before vs after, models tried, what improved or regressed).
-- **New features must follow OpenCode's security, sandbox, and permission model.** If OpenCode does not provide acceptable footing for a Cursor capability, mimic Cursor CLI's own client-side restrictions instead — and explain that choice and the permission/sandbox path in the PR.
+- **New features must follow OpenCode's security, sandbox, and permission model.** If OpenCode does not provide acceptable footing for a Grok Build capability, mimic Grok Build CLI's own client-side restrictions instead — and explain that choice and the permission/sandbox path in the PR.
 - Link `Fixes #123` / `Closes #123` when applicable.
 - Update [CHANGELOG.md](./CHANGELOG.md) under `## [Unreleased]` for user-facing changes.
 - Update affected guides and acceptance criteria together; pure documentation corrections do not need a changelog entry. Keep released changelog sections immutable.

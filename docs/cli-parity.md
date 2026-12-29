@@ -1,4 +1,4 @@
-# Feature Parity: cursor-opencode-provider vs Cursor CLI
+# Feature Parity: grokbuild-opencode-provider vs Cursor CLI
 
 Historical CLI baseline: **2026.08.25-3e8eec8**, inspected 2026-08-30. The provider column is an implementation inventory, updated from the linked source; this is not a fresh live parity result. Runtime client version is resolved by [`src/protocol/client-version.ts`](../src/protocol/client-version.ts).
 

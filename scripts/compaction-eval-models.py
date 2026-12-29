@@ -2,7 +2,7 @@
 """Compare the model under test with the grader and the S4 import model.
 
 model_key lowercases the id, drops one provider prefix, and drops a # or @
-variant. A -fast suffix stays part of the id. cursor/default is the id
+variant. A -fast suffix stays part of the id. grokbuild/default is the id
 default. The check does not look up what that id routes to. A different
 setup is selected with the env overrides.
 """

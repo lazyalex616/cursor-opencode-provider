@@ -33,8 +33,10 @@ bridge, then native OpenCode (`$XDG_CACHE_HOME/opencode` or `~/.cache/opencode`)
 
 ## Select a model
 
+The provider ID is `grokbuild`. OpenCode resolves earlier `cursor/<model>` selections on the same login. See [upgrading](opencode-2.md#upgrading-to-the-grokbuild-provider-id) for the distinction between provider, plugin and sign-in IDs.
+
 ```bash
-opencode run --model cursor/composer-2.5 "Hello from Grok Build"
+opencode run --model grokbuild/composer-2.5 "Hello from Grok Build"
 ```
 
 ### Variants
@@ -90,7 +92,7 @@ Input images travel as bytes;
 [saving a file](#saving-images) is separate.
 
 Max mode follows the variant markers (including `*-1m` and other max tiers) or
-`providerOptions.cursor.maxMode`.
+`providerOptions.grokbuild.maxMode`.
 
 ## Retry limits
 
@@ -224,13 +226,15 @@ the model is told they did not run.
 import { createCursor } from "opencode-grokbuild-provider"
 
 const grokBuild = createCursor({
-  name: "cursor",
+  name: "grokbuild",
   accessToken: process.env.CURSOR_ACCESS_TOKEN,
   // apiBaseURL, agentBaseURL, cacheDir, telemetryEnabled, retry, continuation, nativeMedia
 })
 
 const model = grokBuild.languageModel("composer-2.5")
 ```
+
+The SDK still exports `createCursor`. Set request options under `providerOptions.grokbuild`. Options supplied only under `providerOptions.cursor` continue to apply.
 
 One credential source is used, first match wins: `getAccessToken` (renewable),
 then `accessToken` (sent as-is), then `apiKey` (`crsr_…` or `grok_…`, exchanged

@@ -6,7 +6,7 @@ understand what GitHub receives.
 Agents follow the detailed procedure in [pr-review.md](pr-review.md). Review
 criteria are in [review-rules.md](review-rules.md).
 
-Nothing in this repository starts a review automatically. You launch one Cursor
+Nothing in this repository starts a review automatically. You launch one Grok Build
 Cloud Agent (or run the publisher locally), read the preview, then approve a
 send. Approval to post is not approval to merge.
 
@@ -60,7 +60,7 @@ That path is not the untrusted-PR boundary.
 
 `bun test` exercises harness correctness with fakes — no live GitHub, no Cloud
 Agent, no model call, and (unless a test opts in under the network guard) no
-Cursor. Passing tests do **not** mean the review skill finds real defects.
+Grok Build. Passing tests do **not** mean the review skill finds real defects.
 
 | Suite | File | Focus |
 |-------|------|-------|
@@ -116,7 +116,7 @@ or uncertain writes remain pending. See
 
 ### Live OpenCode tests
 
-Unit tests never load a real OpenCode process against Cursor. The live path
+Unit tests never load a real OpenCode process against Grok Build. The live path
 does: it builds this package, writes a private OpenCode config that loads the
 checkout's plugin, and runs a non-interactive `opencode run --standalone` that
 must reply exactly `pong`.
@@ -126,13 +126,13 @@ must reply exactly `pong`.
 - Loads **OpenCode 2.x** (`opencode` → `dist/plugin-opencode2.js`). A missing
   binary fails the run.
 - Requires `CURSOR_API_KEY` (see the [API key setup guide](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key)). If unset, prints
-  `LIVE_TEST=skipped` and exits 0 — it does not call Cursor.
+  `LIVE_TEST=skipped` and exits 0 — it does not call Grok Build.
 - Uses `scripts/configure-opencode.sh` as the only config writer (default
   `.opencode-local/`; `OPENCODE_REVIEW_HOME` relocates the private roots).
 - Proves the worktree plugin from the run itself. The run must log
   `CURSOR_REVIEW_PLUGIN=<path> version=` once and
   `CURSOR_REVIEW_PLUGIN_INIT count=1 path=<path>` once. A missing, wrong, or
-  duplicate plugin fails the run. Default model is `cursor/default`
+  duplicate plugin fails the run. Default model is `grokbuild/default`
   (`OPENCODE_LIVE_MODEL` overrides it).
 - Needs a deadline command: GNU `timeout` / `gtimeout`, or `LIVE_TEST_TIMEOUT`
   naming an executable that accepts `SECONDS COMMAND...`.
@@ -165,7 +165,7 @@ executed.
 
 For narration changes, add `--live-narration` with the same trust variables.
 On a trusted local build, run
-`OPENCODE_LIVE_MODEL=cursor/default bash scripts/live-test.sh --narration`.
+`OPENCODE_LIVE_MODEL=grokbuild/default bash scripts/live-test.sh --narration`.
 Repeat with the affected model and a different model family. Each run gets a
 fresh sample file and permission to read only that file. The model must select
 it, give a specific progress update, read it once and return the random value.
@@ -177,7 +177,7 @@ printing the note or answer.
 |---|---|
 | `marked` | A thinking block with a positive marker became the visible note. |
 | `fallback` | An unmarked thinking block became the visible note. |
-| `text-control` | Cursor sent ordinary text. The display worked but promotion was untested. |
+| `text-control` | Grok Build sent ordinary text. The display worked but promotion was untested. |
 | `inconclusive` | The host output matched but the source was missing or ambiguous. |
 | `failed` | Check model compliance, read status, event order and wire evidence before attributing a defect. |
 
@@ -205,7 +205,7 @@ The model must not edit before the answer, nor in the same step as the
 question, and must edit `loader.py` after it. Whether the edit matches the
 chosen option is not checked. Reasoning parts count as hidden. The wire
 observer records the marker, a short hash and the length of each thinking
-block and text run, plus the question, which comes from Cursor's AskQuestion
+block and text run, plus the question, which comes from Grok Build's AskQuestion
 (`ask`) or a direct call to the host's question tool (`tool`). The observer
 reads the marker from the original bytes, so it also works on a build whose
 schema predates the field. The grader matches the normalized text by hash
@@ -215,7 +215,7 @@ A marked block found anywhere in a reasoning part, or a block marked
 joined it to the blocks around it. Blocks shorter than 24 characters are
 left out of that search, since they can occur in other text by chance.
 
-Defaults: `cursor/claude-opus-5-5` with variant `High`, one run.
+Defaults: `grokbuild/claude-opus-5-5` with variant `High`, one run.
 Set `OPENCODE_LIVE_MODEL` (with `OPENCODE_LIVE_VARIANT`, if needed),
 `NARRATION_QUESTION_RUNS` and, for a local run, `NARRATION_QUESTION_OUT`: a
 new or empty directory that keeps each run's transcript, wire record and
@@ -227,7 +227,7 @@ wire order, and `NARRATION_QUESTION_2` prints a count per result.
 |---|---|
 | `marked` | The visible explanation came from a thinking block with `narration: true`. Only this counts as live marker coverage. |
 | `fallback` | It came from an unmarked thinking block. |
-| `text-control` | Cursor sent it as ordinary text. Promotion was untested. |
+| `text-control` | Grok Build sent it as ordinary text. Promotion was untested. |
 | `inconclusive` | The visible text matched no single wire block, or the wire record was unreadable. |
 | `failed` | The reason says what failed. `hidden-marked` means a marked block was kept as reasoning. `no-explanation` can also be the model asking without explaining, and `question-failed` the host rejecting its question call. |
 
@@ -241,7 +241,7 @@ local equivalent, `scripts/live-compaction.sh`, plants facts, forces two
 summaries and checks that the original conversation answers the recall prompt.
 `scripts/compaction-eval.sh` additionally scores the stored summary and the
 follow-up answers. Its import scenario preserves the host transcript and
-starts Cursor with an empty checkpoint cache. Use `EVAL_COMPACTION_SCENARIOS`
+starts Grok Build with an empty checkpoint cache. Use `EVAL_COMPACTION_SCENARIOS`
 to select a space-separated subset of `s1 s2 s3 s4`. The grader has its own
 configuration, denies all tools, and reads the summary as data. Set
 `OPENCODE_REVIEW_HOME` for the live check or `OPENCODE_EVAL_HOME` for the eval
@@ -255,16 +255,16 @@ and [discussion #132](https://github.com/oakimov/cursor-opencode-provider/discus
 
 | Check | Evidence |
 |---|---|
-| OpenCode 2.x visibility and Stop | The owning session lists the Cursor-spawned shell as a native job. Cancelling it through the native job API prevents the payload from writing its completion marker. |
+| OpenCode 2.x visibility and Stop | The owning session lists the shell launched by Grok Build as a native job. Cancelling it through the native job API prevents the payload from writing its completion marker. |
 | OpenCode 2.x restart | A managed daemon handoff restores the same job and shell handles. The original session receives one completion and finishes a follow-up turn. |
 | Parallel jobs | One turn starts two background shells that finish in reverse order. Each produces exactly one notice, matched to its own shell handle. |
-| Completion during compaction | A shell finishes after Cursor's summary request starts and before it ends. Compaction completes, and the session then receives one notice after the summary and finishes a follow-up turn. |
+| Completion during compaction | A shell finishes after Grok Build's summary request starts and before it ends. Compaction completes, and the session then receives one notice after the summary and finishes a follow-up turn. |
 | OpenCode 2.x hard deadline | The deadline wrapper from the checkout's build runs through the native shell API, without a model. It exits 124 without signalling its payload. The payload ignores the group SIGTERM the host sends and is gone after the host's SIGKILL. |
 
 Run on a trusted Linux or macOS checkout with the native `opencode` binary and Python 3.9+
 available. The script uses private profiles, loopback APIs, and fixed shell
 fixtures. It skips if `CURSOR_API_KEY` is unset. The default live model is
-`cursor/composer-2.5`, which `OPENCODE_LIVE_MODEL` can override.
+`grokbuild/composer-2.5`, which `OPENCODE_LIVE_MODEL` can override.
 
 ```bash
 bun run build
@@ -296,7 +296,7 @@ controls. Interactive rendering in a client needs separate evidence.
 
 #### Incorporating a live test into a review
 
-1. Run it when the diff can break real OpenCode ↔ Cursor behavior: provider,
+1. Run it when the diff can break real OpenCode ↔ Grok Build behavior: provider,
    protocol, transport, session, entrypoints, tools, auth, or anything unit
    tests do not exercise in a live process.
 2. Skip it for docs, rules, or refactors the unit suite already covers — say
@@ -309,8 +309,8 @@ controls. Interactive rendering in a client needs separate evidence.
    detection scores.
 5. To extend coverage, tighten assertions inside `scripts/live-test.sh` /
    `scripts/live-reply.py`, or add script-level regressions under
-   `test/review-scripts.test.ts` (fake OpenCode, no Cursor). Do not add
-   `bun test` cases that require a real `CURSOR_API_KEY` or network to Cursor.
+   `test/review-scripts.test.ts` (fake OpenCode, no Grok Build). Do not add
+   `bun test` cases that require a real `CURSOR_API_KEY` or network to Grok Build.
 
 ### What evals are
 
@@ -338,7 +338,7 @@ python3 scripts/review-eval.py score --case <id> --variant <name> \
 
 **Publisher / isolation regression** — add a case to the matching
 `test/review-*.test.ts` file. Prefer the existing fake `gh` / sandbox patterns;
-do not call GitHub or Cursor from tests.
+do not call GitHub or Grok Build from tests.
 
 **New eval scenario**
 
@@ -385,7 +385,7 @@ with pull-request write access (needed for the review POST and for
 
 Set only one of `REVIEW_APP_PRIVATE_KEY` and `REVIEW_APP_PRIVATE_KEY_FILE`.
 
-**Cursor Cloud Agent:** store `REVIEW_APP_ID` and `REVIEW_APP_PRIVATE_KEY` as
+**Grok Build Cloud Agent:** store `REVIEW_APP_ID` and `REVIEW_APP_PRIVATE_KEY` as
 Runtime Secrets (and `REVIEW_APP_INSTALLATION_ID` if you use it). Cloud Agents
 bootstrap from `.cursor/environment.json` → `scripts/cloud-agent-install.sh`.
 
@@ -413,9 +413,9 @@ python3 scripts/review-publish.py post --token-env REVIEW_PAT \
 
 The named token wins over an ambient `GH_TOKEN` or `GITHUB_TOKEN`.
 
-### Optional: Cursor API key for the live plugin test
+### Optional: Grok Build API key for the live plugin test
 
-Reviews do not need a Cursor key to publish. `CURSOR_API_KEY` is only for the
+Reviews do not need a Grok Build key to publish. `CURSOR_API_KEY` is only for the
 optional live OpenCode smoke test described under
 [Live OpenCode tests](#live-opencode-tests). Without the key, `bun run live-test`
 prints `LIVE_TEST=skipped` and exits 0. For an untrusted PR, also set
@@ -439,11 +439,11 @@ first approved `post` does.
 
 1. Finish [Setup](#setup) so App Runtime Secrets (or a PAT you will pass with
    `--token-env`) are available.
-2. Launch **one** Cursor Cloud Agent on this repository.
+2. Launch **one** Grok Build Cloud Agent on this repository.
 3. Paste an instruction that names the pull request. Substitute the URL:
 
 ```text
-Review https://github.com/oakimov/cursor-opencode-provider/pull/N.
+Review https://github.com/lazyalex616/grokbuild-opencode-provider/pull/N.
 Follow .cursor/skills/review/SKILL.md and docs/pr-review.md.
 Read the diff, the files it changes, their callers, docs/review-rules.md, and the existing review threads.
 Run scripts/isolated-check.sh on that pull request.

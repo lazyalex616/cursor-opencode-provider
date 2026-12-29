@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Force one Cursor compaction on OpenCode 2.x, recall three planted tokens,
 # then force a second compaction on the same conversation.
-# OPENCODE_LIVE_MODEL overrides the model under test (default cursor/default).
+# OPENCODE_LIVE_MODEL overrides the model under test (default grokbuild/default).
 # Exit 0 with LIVE_COMPACTION=skipped when CURSOR_API_KEY is unset.
 # Never print the key.
 set -euo pipefail
@@ -335,7 +335,7 @@ live_compaction_main() {
     echo "CURSOR_API_KEY is unset, so the live compaction test did not run."
     return 0
   fi
-  local model="${OPENCODE_LIVE_MODEL:-cursor/default}"
+  local model="${OPENCODE_LIVE_MODEL:-grokbuild/default}"
   trap_compaction_exit
   local home
   if [[ -n "${OPENCODE_REVIEW_HOME:-}" ]]; then

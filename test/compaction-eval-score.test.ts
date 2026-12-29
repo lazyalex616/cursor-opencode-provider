@@ -401,7 +401,7 @@ test.skipIf(posixOnly)("the default model ids are distinct spellings", () => {
     const defaults = runEval(tmp, {})
     const defaultsOutput = `${defaults.stdout}${defaults.stderr}`
     expect(defaults.status, defaultsOutput).toBe(1)
-    expect(defaultsOutput).toContain("EVAL_COMPACTION models live=cursor/default other=cursor/composer-2.5 grader=cursor/grok-4.7")
+    expect(defaultsOutput).toContain("EVAL_COMPACTION models live=grokbuild/default other=grokbuild/composer-2.5 grader=grokbuild/grok-4.7")
     expect(defaultsOutput).not.toContain("grader=rejected")
     expect(defaultsOutput).not.toContain("other=rejected")
     expect(defaultsOutput).not.toContain("default-wire=")
@@ -422,12 +422,12 @@ test.skipIf(posixOnly)("the default model ids are distinct spellings", () => {
 
     for (const name of ["live-test.sh", "live-compaction.sh", "compaction-eval.sh"]) {
       const source = fs.readFileSync(path.join(root, "scripts", name), "utf8")
-      expect(source, name).toContain("OPENCODE_LIVE_MODEL:-cursor/default")
-      expect(source, name).not.toContain("OPENCODE_LIVE_MODEL:-cursor/composer-2.5")
+      expect(source, name).toContain("OPENCODE_LIVE_MODEL:-grokbuild/default")
+      expect(source, name).not.toContain("OPENCODE_LIVE_MODEL:-grokbuild/composer-2.5")
     }
     const evalSource = fs.readFileSync(path.join(root, "scripts/compaction-eval.sh"), "utf8")
-    expect(evalSource).toContain("OPENCODE_EVAL_OTHER_MODEL:-cursor/composer-2.5")
-    expect(evalSource).toContain("OPENCODE_COMPACTION_GRADER_MODEL:-cursor/grok-4.7")
+    expect(evalSource).toContain("OPENCODE_EVAL_OTHER_MODEL:-grokbuild/composer-2.5")
+    expect(evalSource).toContain("OPENCODE_COMPACTION_GRADER_MODEL:-grokbuild/grok-4.7")
     expect(evalSource).not.toContain("opencode/big-pickle")
     expect(evalSource).not.toContain("IMPORT_SCENARIO=unconfigured")
     expect(evalSource).not.toContain("fetch-eval-catalog")

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The repository and release branch are now `grokbuild-opencode-provider`. The npm package remains `opencode-grokbuild-provider`. New model names use `grokbuild/`. Existing `cursor/` selections and `providerOptions.cursor` remain compatible. The plugin keeps the same sign-in and plugin IDs.
+
 ## [0.16.4] - 2026-12-29
 
 ### Fixed
@@ -106,7 +110,7 @@
 
 ## [0.14.3] - 2026-12-23
 
-[Pull request #23](https://github.com/lazyalex616/cursor-opencode-provider/pull/23) by @lazyalex616
+[Pull request #23](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/23) by @lazyalex616
 
 ### Fixed
 
@@ -114,7 +118,7 @@
 
 ## [0.14.2] - 2026-12-23
 
-[Pull request #21](https://github.com/lazyalex616/cursor-opencode-provider/pull/21) by @lazyalex616
+[Pull request #21](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/21) by @lazyalex616
 
 ### Fixed
 
@@ -122,7 +126,7 @@
 
 ## [0.14.1] - 2026-12-23
 
-[Pull request #19](https://github.com/lazyalex616/cursor-opencode-provider/pull/19) by @lazyalex616
+[Pull request #19](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/19) by @lazyalex616
 
 ### Changed
 
@@ -134,7 +138,7 @@
 
 ## [0.14.0] - 2026-12-23
 
-[Pull request #18](https://github.com/lazyalex616/cursor-opencode-provider/pull/18) by @lazyalex616
+[Pull request #18](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/18) by @lazyalex616
 
 ### Added
 
@@ -147,7 +151,7 @@
 
 ## [0.13.0] - 2026-12-23
 
-[Pull request #17](https://github.com/lazyalex616/cursor-opencode-provider/pull/17) by @lazyalex616
+[Pull request #17](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/17) by @lazyalex616
 
 ### Added
 
@@ -155,7 +159,7 @@
 
 ## [0.12.3] - 2026-12-22
 
-[Pull request #16](https://github.com/lazyalex616/cursor-opencode-provider/pull/16) by @lazyalex616
+[Pull request #16](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/16) by @lazyalex616
 
 ### Fixed
 
@@ -164,7 +168,7 @@
 
 ## [0.12.2] - 2026-12-22
 
-[Pull request #15](https://github.com/lazyalex616/cursor-opencode-provider/pull/15) by @lazyalex616
+[Pull request #15](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/15) by @lazyalex616
 
 ### Fixed
 
@@ -173,7 +177,7 @@
 
 ## [0.12.1] - 2026-12-21
 
-[Pull request #14](https://github.com/lazyalex616/cursor-opencode-provider/pull/14) by @lazyalex616
+[Pull request #14](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/14) by @lazyalex616
 
 ### Fixed
 
@@ -181,7 +185,7 @@
 
 ## [0.12.0] - 2026-12-21
 
-[Pull request #13](https://github.com/lazyalex616/cursor-opencode-provider/pull/13) by @lazyalex616
+[Pull request #13](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/13) by @lazyalex616
 
 ### Added
 
@@ -209,13 +213,13 @@
 
 ### Added
 
-- Gemini Helium entries now include verified image input and published token prices for both the 300k and 1M windows ([#12](https://github.com/lazyalex616/cursor-opencode-provider/pull/12), @lazyalex616).
+- Gemini Helium entries now include verified image input and published token prices for both the 300k and 1M windows ([#12](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/12), @lazyalex616).
 
 ### Fixed
 
-- OpenCode checks Grok Build for new and removed models, effort levels and defaults on startup and reload, even with a recent cache. During use it checks again on activity after ten minutes. A failed check keeps the last good list ([#12](https://github.com/lazyalex616/cursor-opencode-provider/pull/12), @lazyalex616).
-- Grok Build's `AwaitShell` can now find background commands started directly through OpenCode's `shell` tool with `background: true` ([#11](https://github.com/lazyalex616/cursor-opencode-provider/pull/11), @lazyalex616).
-- When OpenCode refuses to save a CreatePlan file, the final notice includes the host's reason for the failed write ([#11](https://github.com/lazyalex616/cursor-opencode-provider/pull/11), @lazyalex616).
+- OpenCode checks Grok Build for new and removed models, effort levels and defaults on startup and reload, even with a recent cache. During use it checks again on activity after ten minutes. A failed check keeps the last good list ([#12](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/12), @lazyalex616).
+- Grok Build's `AwaitShell` can now find background commands started directly through OpenCode's `shell` tool with `background: true` ([#11](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/11), @lazyalex616).
+- When OpenCode refuses to save a CreatePlan file, the final notice includes the host's reason for the failed write ([#11](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/11), @lazyalex616).
 
 ## [0.11.3] - 2026-12-18
 

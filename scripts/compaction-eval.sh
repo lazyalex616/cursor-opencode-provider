@@ -2,12 +2,12 @@
 # Compaction meaning eval. Plants a fixed parser session, forces Cursor's
 # summarize_action, and scores the summary plus the answers. Not part of
 # isolated-check.
-# OPENCODE_LIVE_MODEL defaults to cursor/default (Cursor Auto).
-# OPENCODE_EVAL_OTHER_MODEL defaults to cursor/composer-2.5, so S4 runs
+# OPENCODE_LIVE_MODEL defaults to grokbuild/default (Grok Build Auto).
+# OPENCODE_EVAL_OTHER_MODEL defaults to grokbuild/composer-2.5, so S4 runs
 # without extra config. OPENCODE_COMPACTION_GRADER_MODEL defaults to
-# cursor/grok-4.7. The grader and the S4 model must not be the same id as
+# grokbuild/grok-4.7. The grader and the S4 model must not be the same id as
 # the model under test. A provider prefix or a # or @ variant is the same
-# id. cursor/default is compared as that id. OPENCODE_LIVE_MODEL,
+# id. grokbuild/default is compared as that id. OPENCODE_LIVE_MODEL,
 # OPENCODE_EVAL_OTHER_MODEL, and OPENCODE_COMPACTION_GRADER_MODEL select a
 # different setup. Exit non-zero when that id matches or a scenario fails.
 # EVAL_COMPACTION_SCENARIOS selects a space-separated subset of s1 s2 s3 s4.
@@ -22,7 +22,7 @@ GRADER_DOC="$ROOT/eval/compaction/grader.md"
 SCORER="$ROOT/scripts/compaction-eval-score.py"
 MODELS="$ROOT/scripts/compaction-eval-models.py"
 RUNS="${EVAL_COMPACTION_RUNS:-3}"
-MODEL="${OPENCODE_LIVE_MODEL:-cursor/default}"
+MODEL="${OPENCODE_LIVE_MODEL:-grokbuild/default}"
 
 seed_text() {
   python3 - "$SEED" "$1" <<'PY'
@@ -86,12 +86,12 @@ eval_main() {
   # Keep the tool catalog (an empty one is an ephemeral turn). The prompt only
   # stops the post-compact continue turn from walking the workspace.
   export OPENCODE_COMPACTION_AGENT_PROMPT="Do not call tools. Answer from the conversation in one short message."
-  # The grader and the S4 model may be cursor/ models. Each must be a
+  # The grader and the S4 model may be grokbuild/ models. Each must be a
   # different id from the model under test. A provider prefix and a # or @
-  # variant are spelling. cursor/default is that id. The env overrides select
+  # variant are spelling. grokbuild/default is that id. The env overrides select
   # a different setup. Check before any home is created.
-  local grader_model="${OPENCODE_COMPACTION_GRADER_MODEL:-cursor/grok-4.7}"
-  local other_model="${OPENCODE_EVAL_OTHER_MODEL:-cursor/composer-2.5}"
+  local grader_model="${OPENCODE_COMPACTION_GRADER_MODEL:-grokbuild/grok-4.7}"
+  local other_model="${OPENCODE_EVAL_OTHER_MODEL:-grokbuild/composer-2.5}"
   local compare_status=0
   set +e
   python3 "$MODELS" compare --live "$MODEL" --grader "$grader_model" --other "$other_model"

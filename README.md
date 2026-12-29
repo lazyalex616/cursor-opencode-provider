@@ -4,9 +4,7 @@
 
 Use your **Grok Build subscription models** in [OpenCode 2](https://opencode.ai). The plugin signs in with your Grok Build account, lists the models your plan includes, and talks to them over the **Grok Build agent protocol**, so OpenCode keeps its own tools, permissions and session history.
 
-Grok Build is the new name of Cursor: SpaceX/xAI renamed the product on 2026-11-30, and `@Cursor` became `@Build` on 2026-12-07.
-
-This project is an enhanced and fixed version of [oakimov/cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider) by Oleksiy Akimov. Sincere thanks to him and to everyone who contributed upstream: this version stands entirely on that work.
+The repository and release branch are both named `grokbuild-opencode-provider`. The npm package remains [`opencode-grokbuild-provider`](https://www.npmjs.com/package/opencode-grokbuild-provider).
 
 > [!NOTE]
 > **Derived from [oakimov/cursor-opencode-provider](https://github.com/oakimov/cursor-opencode-provider)** (base commit [`46b9ed15`](https://github.com/oakimov/cursor-opencode-provider/tree/46b9ed15e5ad940ae1978d76f951652e3ed84e18), upstream fixes pending at that commit included).
@@ -16,9 +14,11 @@ This project is an enhanced and fixed version of [oakimov/cursor-opencode-provid
 > - **Fixed:** reasoning display, isolation from other providers, image saves, history after model switches, per-request tool permissions, Windows-specific issues.
 > - **Why use this version:** media works without setup, other providers in the same OpenCode stay untouched, and long sessions survive model switches, compaction and restarts.
 >
-> Found a problem or have an idea? [Pull requests](https://github.com/lazyalex616/cursor-opencode-provider/pulls) are very welcome. Problems that also affect the original project belong in its [issue tracker](https://github.com/oakimov/cursor-opencode-provider/issues), and fixes that also apply upstream are offered back to it.
+> Found a problem or have an idea? [Pull requests](https://github.com/lazyalex616/grokbuild-opencode-provider/pulls) are very welcome. Problems that also affect the original project belong in its [issue tracker](https://github.com/oakimov/cursor-opencode-provider/issues), and fixes that also apply upstream are offered back to it.
 
 ## What's new
+
+- Use `grokbuild/<model>` for new sessions. Existing `cursor/<model>` references, saved logins and SDK options still work. See [upgrading](docs/opencode-2.md#upgrading-to-the-grokbuild-provider-id).
 
 **0.16.4**
 
@@ -125,7 +125,7 @@ Or add it to `opencode.json(c)` yourself:
 }
 ```
 
-Load either this package or the original `cursor-opencode-provider`, not both.
+This package shares the plugin ID `cursor.provider` with the original `cursor-opencode-provider`. Load one package at a time.
 
 ### Side questions and warming
 
@@ -135,7 +135,7 @@ can read the session's context without running tools or replacing its checkpoint
 ## Set up
 
 1. Restart OpenCode, run `/connect` and choose **Grok Build**. Sign in through the browser or paste an API key.
-2. Open the model picker and filter by **Grok Build**. Each effort, long-context and Fast variant has its own entry, for example `cursor/<model>#high`.
+2. Open the model picker and filter by **Grok Build**. Each effort, long-context and Fast variant has its own entry, for example `grokbuild/<model>#high`.
 
 The plugin manages your model list automatically. It checks for updates on startup, reload and login changes, then on activity after ten minutes. The [reference](docs/reference.md) covers model variants, retries, image saves, environment variables and the programmatic API. See the [OpenCode 2 guide](docs/opencode-2.md) for host details.
 
@@ -153,9 +153,11 @@ If `agents.compaction.model` points to another provider, set `CURSOR_OPENCODE2_N
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome in [lazyalex616/cursor-opencode-provider](https://github.com/lazyalex616/cursor-opencode-provider). To work on the code:
+Contributions are welcome in [lazyalex616/grokbuild-opencode-provider](https://github.com/lazyalex616/grokbuild-opencode-provider). To work on the code, start with the release branch.
 
 ```bash
+git clone --branch grokbuild-opencode-provider --single-branch https://github.com/lazyalex616/grokbuild-opencode-provider.git
+cd grokbuild-opencode-provider
 bun install --frozen-lockfile
 bun run build
 bun run build:pdf   # PDF reader; needs Rust 1.92+

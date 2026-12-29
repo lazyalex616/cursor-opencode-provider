@@ -182,7 +182,7 @@ describe("opencode2 provider inventory", () => {
     const { editor, providers } = fakeProviderEditor()
     applyCursorProviderInventory(editor, [baseModel])
 
-    const provider = providers.get("cursor")
+    const provider = providers.get("grokbuild")
     expect(provider).toBeDefined()
     expect(provider!.package).toBe(CURSOR_AISDK_PACKAGE)
     // `aisdk:` is what selects the hook-driven path we supply the SDK through.
@@ -195,7 +195,7 @@ describe("opencode2 provider inventory", () => {
     const { editor, models } = fakeProviderEditor()
     applyCursorProviderInventory(editor, [baseModel])
 
-    const model = models.get("cursor/claude-4.5-sonnet")
+    const model = models.get("grokbuild/claude-4.5-sonnet")
     expect(model).toBeDefined()
     expect(model!.name).toBe("Sonnet 4.5")
     expect(model!.modelID).toBe("claude-4.5-sonnet")
@@ -227,7 +227,7 @@ describe("opencode2 provider inventory", () => {
     ] as const
     applyCursorProviderInventory(editor, entries.map(([id]) => ({ id, variants: [] })))
     for (const [id, family] of entries) {
-      expect(models.get(`cursor/${id}`)).toMatchObject({ id, modelID: id, family })
+      expect(models.get(`grokbuild/${id}`)).toMatchObject({ id, modelID: id, family })
     }
   })
 
@@ -241,7 +241,7 @@ describe("opencode2 provider inventory", () => {
       },
     ])
 
-    const model = models.get("cursor/claude-sonnet-4-5")
+    const model = models.get("grokbuild/claude-sonnet-4-5")
     expect(model!.cost).toEqual([
       {
         input: 3,
@@ -276,7 +276,7 @@ describe("opencode2 provider inventory", () => {
       },
     ])
 
-    const long = models.get("cursor/claude-4.5-sonnet-1m")
+    const long = models.get("grokbuild/claude-4.5-sonnet-1m")
     expect(long).toBeDefined()
     // Synthetic OpenCode id, real Cursor id on the wire.
     expect(long!.id).toBe("claude-4.5-sonnet-1m")
@@ -311,7 +311,7 @@ describe("opencode2 provider inventory", () => {
       },
     ])
 
-    const fast = models.get("cursor/composer-2.5-fast")
+    const fast = models.get("grokbuild/composer-2.5-fast")
     expect(fast).toBeDefined()
     expect(fast!.id).toBe("composer-2.5-fast")
     expect(fast!.modelID).toBe("composer-2.5")
@@ -343,7 +343,7 @@ describe("opencode2 provider inventory", () => {
       },
     ])
 
-    const model = models.get("cursor/claude-4.5-sonnet")!
+    const model = models.get("grokbuild/claude-4.5-sonnet")!
     expect(Array.isArray(model.variants)).toBe(true)
     expect(model.variants).toHaveLength(1)
     expect(model.variants[0].id).toBe("Thinking")
@@ -369,7 +369,7 @@ describe("opencode2 provider inventory", () => {
 
     const { editor, models } = fakeProviderEditor()
     applyCursorProviderInventory(editor, [deepseek])
-    const model = models.get("cursor/deepseek-v41-flash-1017")!
+    const model = models.get("grokbuild/deepseek-v41-flash-1017")!
     expect(model.variants.map(({ id }) => id)).toEqual(["None", "Low", "Medium", "High", "Max"])
     expect(Object.fromEntries(shortVariantAliases(model.variants, model.limit.context))).toEqual({
       none: "None", low: "Low", medium: "Medium", high: "High", max: "Max",
@@ -596,8 +596,11 @@ describe("opencode2 provider inventory", () => {
     applyCursorProviderInventory(editor, [baseModel])
     applyCursorProviderInventory(editor, [baseModel])
 
-    expect(providers.size).toBe(1)
-    expect(models.size).toBe(1)
+    expect(providers.size).toBe(2)
+    expect(models.size).toBe(2)
+    expect(providers.get("cursor")).toMatchObject({ canonical: "grokbuild", integrationID: "cursor" })
+    expect(models.get("cursor/claude-4.5-sonnet")?.status).toBe("deprecated")
+    expect(models.get("grokbuild/claude-4.5-sonnet")?.status).toBe("active")
   })
 
   test("replaces the previous inventory instead of merging", () => {
@@ -606,10 +609,10 @@ describe("opencode2 provider inventory", () => {
       baseModel,
       { ...baseModel, id: "gpt-5", displayName: "GPT-5" },
     ])
-    expect(models.has("cursor/gpt-5")).toBe(true)
+    expect(models.has("grokbuild/gpt-5")).toBe(true)
 
     applyCursorProviderInventory(editor, [baseModel])
-    expect([...models.keys()]).toEqual(["cursor/claude-4.5-sonnet"])
+    expect([...models.keys()]).toEqual(["grokbuild/claude-4.5-sonnet", "cursor/claude-4.5-sonnet"])
   })
 
   test("binds sourceConnection onto editor.add when provided", () => {
@@ -620,16 +623,16 @@ describe("opencode2 provider inventory", () => {
       },
     }
     applyCursorProviderInventory(editor, [baseModel], { type: "env", name: "CURSOR_API_KEY" })
-    expect(seen).toEqual([{ type: "env", name: "CURSOR_API_KEY" }])
+    expect(seen).toEqual(Array(2).fill({ type: "env", name: "CURSOR_API_KEY" }))
   })
 
   test("publishes through editor.add on a host-shaped editor", () => {
     const { editor, providers, models, calls } = fakeHostProviderEditor()
     applyCursorProviderInventory(editor, [baseModel])
 
-    expect(calls).toEqual(["add"])
-    expect(providers.get("cursor")?.package.startsWith("aisdk:")).toBe(true)
-    expect(models.get("cursor/claude-4.5-sonnet")?.modelID).toBe("claude-4.5-sonnet")
+    expect(calls).toEqual(["add", "add"])
+    expect(providers.get("grokbuild")?.package.startsWith("aisdk:")).toBe(true)
+    expect(models.get("grokbuild/claude-4.5-sonnet")?.modelID).toBe("claude-4.5-sonnet")
   })
 })
 
@@ -1044,9 +1047,9 @@ describe("opencode2 setup", () => {
 
       expect(registered).toContain("provider.transform")
       expect(reloads).toEqual(["provider"])
-      expect(inventory.providers.get("cursor")?.package).toContain("aisdk:")
-      expect(inventory.providers.get("cursor")?.integrationID).toBe("cursor")
-      expect(inventory.models.get(`cursor/${baseModel.id}`)?.providerID).toBe("cursor")
+      expect(inventory.providers.get("grokbuild")?.package).toContain("aisdk:")
+      expect(inventory.providers.get("grokbuild")?.integrationID).toBe("cursor")
+      expect(inventory.models.get(`grokbuild/${baseModel.id}`)?.providerID).toBe("grokbuild")
       expect(existsSync(join(configDir, "opencode.json"))).toBe(false)
       expect(existsSync(join(configDir, "opencode.jsonc"))).toBe(false)
       await cleanup()
@@ -1102,16 +1105,18 @@ describe("opencode2 setup", () => {
       const { ctx, hooks, inventory } = fakeContext()
       const cleanup = await setupPlugin(ctx)
       try {
-        const key = `cursor/${baseModel.id}`
+        const key = `grokbuild/${baseModel.id}`
         const model = inventory.models.get(key)!
         expect(model.variants.map(({ id }) => id)).toEqual(["Max", "Extra High"])
-        const resolve = async (variant: string, providerID = "cursor") => {
+        const resolve = async (variant: string, providerID = "grokbuild") => {
           const input = { sessionID: "session", agent: "build", kind: "primary",
             model: { providerID, id: baseModel.id, variant } }
           await hooks.get("session.experimental.model.resolve")!(input)
+          expect(input.model.providerID).toBe(providerID)
           return input.model.variant
         }
         expect(await resolve("max")).toBe("Max")
+        expect(await resolve("max", "cursor")).toBe("Max")
         expect(await resolve("xhigh")).toBe("Extra High")
         expect(await resolve("Max")).toBe("Max")
         expect(await resolve("typo")).toBe("typo")
@@ -1273,7 +1278,7 @@ describe("opencode2 setup", () => {
         transforms.get("tool")!({ add: (tool: any) => { tools[tool.name] = tool } })
         for (const { id } of [baseModel, future, denied]) {
           const allowed = mode === "automatic" ? id === future.id : mode === "explicit" && id === baseModel.id
-          expect(inventory.models.get("cursor/" + id)?.capabilities.input.includes("video")).toBe(allowed)
+          expect(inventory.models.get("grokbuild/" + id)?.capabilities.input.includes("video")).toBe(allowed)
           const event = { sessionID: "watch-" + id, model: { providerID: "cursor", id }, agent: "build",
             messages: [{ id: "user", role: "user", content: [{ type: "text", text: "视频路径：D:\\录像\\demo.mp4" }] }],
             tools: { ...tools }, options: {} }
@@ -1632,7 +1637,7 @@ describe("opencode2 setup", () => {
       const kept: ModelInfo2 = {
         id: "keep-me",
         modelID: "keep-me",
-        providerID: "cursor",
+        providerID: "grokbuild",
         name: "Keep",
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         variants: [],
@@ -1643,15 +1648,15 @@ describe("opencode2 setup", () => {
         limit: { context: 1, output: 1 },
       }
       inventory.editor.add({
-        info: { id: "cursor", name: "Cursor", package: "aisdk:keep", activation: "enabled" },
+        info: { id: "grokbuild", name: "Grok Build", package: "aisdk:keep", activation: "enabled" },
         models: [kept],
       })
 
       const cleanup = await setupPlugin(ctx)
       await ctx.provider.reload()
 
-      expect(inventory.models.get("cursor/keep-me")?.name).toBe("Keep")
-      expect(inventory.providers.get("cursor")?.package).toBe("aisdk:keep")
+      expect(inventory.models.get("grokbuild/keep-me")?.name).toBe("Keep")
+      expect(inventory.providers.get("grokbuild")?.package).toBe("aisdk:keep")
       await cleanup()
     } finally {
       setHostCacheDirOverride(undefined)
@@ -1941,7 +1946,7 @@ describe("opencode2 setup", () => {
         publication.release()
         await setup
         // Host session entry points select a model only after activation.
-        expect(inventory.models.has("cursor/ready-model")).toBe(true)
+        expect(inventory.models.has("grokbuild/ready-model")).toBe(true)
       } finally {
         discovery.release(); publication.release(); await setup
       }
@@ -1953,7 +1958,7 @@ describe("opencode2 setup", () => {
       const { ctx, inventory } = connectedContext()
       ctx.integration.connection.resolve = async () => { await credentials.promise; return undefined }
       const cleanup = await setupPlugin(ctx)
-      expect(inventory.models.has(`cursor/${baseModel.id}`)).toBe(true)
+      expect(inventory.models.has(`grokbuild/${baseModel.id}`)).toBe(true)
       await cleanup()
       credentials.release()
       await Bun.sleep(10)
@@ -1987,13 +1992,13 @@ describe("opencode2 setup", () => {
         try {
           await setupPlugin(ctx)
           const id = source === "cached" ? baseModel.id : "ready-model"
-          expect(inventory.models.has(`cursor/${id}`)).toBe(true)
+          expect(inventory.models.has(`grokbuild/${id}`)).toBe(true)
           expect(publications).toHaveLength(1)
           expect(publications[0]).not.toHaveProperty("sourceConnection")
           expect(warning).not.toHaveBeenCalled()
           expect(discoveries).toBe(source === "cached" ? 0 : 1)
           await ctx.provider.reload()
-          expect(inventory.models.has(`cursor/${id}`)).toBe(true)
+          expect(inventory.models.has(`grokbuild/${id}`)).toBe(true)
           expect(publications).toHaveLength(2)
           expect(publications[1]).not.toHaveProperty("sourceConnection")
           // Publishing inventory without metadata must not bypass Run auth.
@@ -2016,7 +2021,7 @@ describe("opencode2 setup", () => {
       expect(disposed).toEqual([])
       ctx.integration.connection = connectedContext().ctx.integration.connection
       await bus.publish({ type: "credential.updated", data: { integrationID: "cursor" } })
-      await until(() => inventory.models.has("cursor/ready-model"))
+      await until(() => inventory.models.has("grokbuild/ready-model"))
     })
 
     for (const failure of ["rejected credential", "discovery authentication", "discovery unavailable", "network", "empty catalog", "publication"] as const) {
@@ -2062,7 +2067,7 @@ describe("opencode2 setup", () => {
           // A cold failure backs off briefly; past that, any activity retries.
           setSystemTime(new Date(Date.now() + 6_000))
           await bus.publish({ type: "session.updated", data: { sessionID: "retry" } })
-          await until(() => inventory.models.has("cursor/ready-model"))
+          await until(() => inventory.models.has("grokbuild/ready-model"))
         } finally { warning.mockRestore(); setSystemTime() }
       })
     }
@@ -2100,7 +2105,7 @@ describe("opencode2 setup", () => {
       globalThis.fetch = (async (input: RequestInfo | URL) => {
         if (!String(input).endsWith("/AvailableModels")) return Response.json({})
         if (++requests === 1) { await first.promise; return modelResponse("old-account") }
-        expect(inventory.models.has("cursor/old-account")).toBe(false)
+        expect(inventory.models.has("grokbuild/old-account")).toBe(false)
         return modelResponse("new-account")
       }) as typeof fetch
       const setup = setupPlugin(ctx)
@@ -2111,8 +2116,8 @@ describe("opencode2 setup", () => {
         first.release()
         await setup
         expect(requests).toBe(2)
-        expect(inventory.models.has("cursor/new-account")).toBe(true)
-        expect(inventory.models.has("cursor/old-account")).toBe(false)
+        expect(inventory.models.has("grokbuild/new-account")).toBe(true)
+        expect(inventory.models.has("grokbuild/old-account")).toBe(false)
       } finally { first.release(); await setup }
     })
 
@@ -2130,7 +2135,7 @@ describe("opencode2 setup", () => {
           publishing = true
           await publication.promise
           await reload() // a late host replay must not use the superseded candidate
-          expect(inventory.models.has("cursor/old-account")).toBe(false)
+          expect(inventory.models.has("grokbuild/old-account")).toBe(false)
           throw new Error("old-account reload failed")
         }
         await reload()
@@ -2147,8 +2152,8 @@ describe("opencode2 setup", () => {
         publication.release()
         await setup
         expect(requests).toBe(2)
-        expect(inventory.models.has("cursor/new-account")).toBe(true)
-        expect(inventory.models.has("cursor/old-account")).toBe(false)
+        expect(inventory.models.has("grokbuild/new-account")).toBe(true)
+        expect(inventory.models.has("grokbuild/old-account")).toBe(false)
       } finally { publication.release(); await setup }
     })
 
@@ -2176,8 +2181,8 @@ describe("opencode2 setup", () => {
         ctx.integration.connection.resolve = async () => ({ type: "key", key: "new.account.jwt" })
         await bus.publish({ type: "credential.switched", data: { integrationID: "cursor" } })
         const cutoff = performance.now() + 11_500
-        while (!inventory.models.has("cursor/new-account") && performance.now() < cutoff) await Bun.sleep(20)
-        expect(inventory.models.has("cursor/new-account")).toBe(true)
+        while (!inventory.models.has("grokbuild/new-account") && performance.now() < cutoff) await Bun.sleep(20)
+        expect(inventory.models.has("grokbuild/new-account")).toBe(true)
         blocked.release()
         await Bun.sleep(10)
         expect(requests).toBe(1)
@@ -2225,7 +2230,7 @@ describe("opencode2 setup", () => {
       await finished.promise
       await until(async () => (await readCache(cacheDir))?.models[0]?.id === "ready-model")
       expect(reloads.length).toBe(count)
-      expect(inventory.models.has("cursor/ready-model")).toBe(false)
+      expect(inventory.models.has("grokbuild/ready-model")).toBe(false)
     })
   })
 
@@ -2240,7 +2245,7 @@ describe("opencode2 setup", () => {
       variants: [{ display_name: "Max", parameter_values: [{ id: "effort", value: "max" }] }],
     }] })
     const activity = { type: "session.created", data: { sessionID: "catalog-session" } }
-    const cachedKey = `cursor/${baseModel.id}`
+    const cachedKey = `grokbuild/${baseModel.id}`
     const seedCache = (cacheDir: string, model: ModelInfo, fetchedAt: number) =>
       writeCache(cacheDir, { models: [model], fetchedAt, schemaVersion: MODEL_CACHE_SCHEMA_VERSION })
     const withCatalog = (
@@ -2280,7 +2285,7 @@ describe("opencode2 setup", () => {
         const discovery = deferred()
         const { ctx, inventory, hooks } = connectedContext()
         const id = "gemini-helium"
-        const key = `cursor/${id}-1m`
+        const key = `grokbuild/${id}-1m`
         const parameters = (value: string, context = "1m") => [{ id: "context", value: context }, { id: "reasoning_effort", value }]
         await seedCache(cacheDir, { ...baseModel, id, displayName: "Gemini Helium", variants: [{
           key: id, displayName: "Gemini Helium Medium", isDefaultMax: false, isDefaultNonMax: true,
@@ -2360,10 +2365,10 @@ describe("opencode2 setup", () => {
           await until(() => requests === 1)
           expect(reloads).toHaveLength(2)
           discovery.release()
-          await until(() => inventory.models.has("cursor/new-model"))
+          await until(() => inventory.models.has("grokbuild/new-model"))
           expect(inventory.models.has(cachedKey)).toBe(false)
-          expect(inventory.models.has("cursor/other-account")).toBe(false)
-          expect(inventory.models.get("cursor/new-model")?.variants.map(({ id }) => id)).toEqual(["Max"])
+          expect(inventory.models.has("grokbuild/other-account")).toBe(false)
+          expect(inventory.models.get("grokbuild/new-model")?.variants.map(({ id }) => id)).toEqual(["Max"])
           const selection = { sessionID: activity.data.sessionID, agent: "build", kind: "primary",
             model: { providerID: "cursor", id: "new-model", variant: "max" } }
           await hooks.get("session.experimental.model.resolve")!(selection)
@@ -2406,7 +2411,7 @@ describe("opencode2 setup", () => {
 
         setSystemTime(new Date(expiresAt + 180_000))
         await bus.publish(activity)
-        await until(() => inventory.models.has("cursor/new-model"))
+        await until(() => inventory.models.has("grokbuild/new-model"))
         expect(requests).toBe(3)
         expect(reloads).toHaveLength(3)
         expect((await readCache(cacheDir))?.models.map(({ id }) => id)).toEqual(["new-model"])
@@ -2437,7 +2442,7 @@ describe("opencode2 setup", () => {
             expect(requests).toBe(1)
             setSystemTime(new Date(expiresAt))
             await turn(event)
-            await until(() => inventory.models.has("cursor/new-model"))
+            await until(() => inventory.models.has("grokbuild/new-model"))
             expect(requests).toBe(2)
           } finally {
             await cleanup()
@@ -2463,7 +2468,7 @@ describe("opencode2 setup", () => {
 
         ctx.integration.connection.active = connection
         await bus.publish({ type: "credential.switched", data: { integrationID: "cursor" } })
-        await until(() => inventory.models.has("cursor/new-model"))
+        await until(() => inventory.models.has("grokbuild/new-model"))
         expect(requests).toBe(1)
       })
     })
@@ -2493,7 +2498,7 @@ describe("opencode2 setup", () => {
               expect((await readCache(cacheDir))?.fetchedAt).toBe(start - age)
               setSystemTime(new Date(start + 60_000))
               await bus.publish(activity)
-              await until(() => inventory.models.has("cursor/new-model"))
+              await until(() => inventory.models.has("grokbuild/new-model"))
               expect(requests).toBe(2)
             } finally { await cleanup() }
           })
@@ -2528,7 +2533,7 @@ describe("opencode2 setup", () => {
 
           setSystemTime(new Date(expiresAt + 60_000))
           await bus.publish(activity)
-          await until(() => inventory.models.has("cursor/new-model"))
+          await until(() => inventory.models.has("grokbuild/new-model"))
           expect(requests).toBe(1)
         } finally { credential.release() }
       })
@@ -2581,11 +2586,11 @@ describe("opencode2 setup", () => {
 
       const cleanup = await setupPlugin(ctx)
       try {
-        for (let i = 0; i < 100 && !inventory.models.has("cursor/new-account"); i++) {
+        for (let i = 0; i < 100 && !inventory.models.has("grokbuild/new-account"); i++) {
           await new Promise((resolve) => setTimeout(resolve, 5))
         }
-        expect(inventory.models.has("cursor/new-account")).toBe(true)
-        expect(inventory.models.has("cursor/old-account")).toBe(false)
+        expect(inventory.models.has("grokbuild/new-account")).toBe(true)
+        expect(inventory.models.has("grokbuild/old-account")).toBe(false)
       } finally {
         await cleanup()
       }
@@ -2731,7 +2736,7 @@ describe("opencode2 setup", () => {
       }
     }
 
-    const primary = { providerID: "cursor", id: "composer-long", variant: "High" }
+    const primary = { providerID: "grokbuild", id: "composer-long", variant: "High" }
     const foreign = { providerID: "other", id: "summary", variant: "cheap" }
 
     test.each([undefined, "0", "false", "yes"])("keeps the configured agent by default (%p)", async value => {
@@ -2763,7 +2768,9 @@ describe("opencode2 setup", () => {
     test.each(["1", "TRUE"])("uses the current primary only for that session's foreign compaction (%s)", async value => {
       const resolve = await setup(value)
       const other = { providerID: "other", id: "main" }
-      const configured = { providerID: "cursor", id: "summary" }
+      const configured = { providerID: "grokbuild", id: "summary" }
+      await resolve("legacy", { ...primary, providerID: "cursor" }, "primary", "build")
+      expect(await resolve("legacy", foreign)).toEqual({ ...primary, providerID: "cursor" })
       expect(await resolve("unknown", foreign)).toBe(foreign)
       expect(await resolve("a", primary, "primary", "plan")).toBe(primary)
       await resolve("b", other, "primary", "build")
@@ -3077,7 +3084,7 @@ describe("opencode2 setup", () => {
     expect(getSessionDirectory("s1")).toBe("/home/user/projects/my-app")
   })
 
-  const modelRequest = (sessionID: string, providerID = "cursor", headers: Record<string, string> = {}) => ({
+  const modelRequest = (sessionID: string, providerID = "grokbuild", headers: Record<string, string> = {}) => ({
     sessionID,
     agent: "build",
     model: { providerID, id: "auto" },

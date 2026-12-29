@@ -448,7 +448,7 @@ export function createQuotaPlugin(profile) {
         bindings.set(key, auth);
       }, "openai");
       await hook("experimental.ws.receive", input => hub.onOpenaiFrame(input.frame, bindings.get(socketKey(input))), "openai");
-      await hook("model.request", () => hub.onCursorTurn(), "cursor");
+      for (const provider of ["grokbuild", "cursor"]) await hook("model.request", () => hub.onCursorTurn(), provider);
       const release = () => {
         if (controller.signal.aborted) return;
         controller.abort();

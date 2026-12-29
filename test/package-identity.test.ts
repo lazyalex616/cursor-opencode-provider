@@ -14,7 +14,7 @@ import { isCursorPackage, ownEntryUrls } from "../src/plugin-core.js"
 import plugin from "../src/plugin-opencode2.js"
 import rootPlugin from "../src/index.js"
 import { processShared } from "../src/process-shared.js"
-import { CURSOR_PROVIDER_ID } from "../src/shared.js"
+import { GROKBUILD_PROVIDER_ID } from "../src/shared.js"
 import { withTempHostCache } from "./host-cache.js"
 
 const ROOT = path.resolve(import.meta.dir, "..")
@@ -26,7 +26,7 @@ describe("the aisdk packages this provider claims", () => {
   const own = new Set(["file:///checkout/dist/index.js"])
 
   it("claims the cursor provider id, this package's exact name, and this build's own entry", () => {
-    expect(isCursorPackage("anything", CURSOR_PROVIDER_ID, own)).toBe(true)
+    expect(isCursorPackage("anything", GROKBUILD_PROVIDER_ID, own)).toBe(true)
     for (const pkg of [
       PACKAGE_NAME, `aisdk:${PACKAGE_NAME}`, `${PACKAGE_NAME}@0.11.0`, `${PACKAGE_NAME}@1.2.3`, `aisdk:${PACKAGE_NAME}@latest`,
       "file:///checkout/dist/index.js", "aisdk:file:///checkout/dist/index.js",
@@ -93,13 +93,13 @@ describe("process-wide state", () => {
 })
 
 describe("plugin identity", () => {
-  it("keeps the ids users and hosts already know", () => {
+  it("uses the new model prefix and keeps plugin and RPC registrations stable", () => {
     // OpenCode 2.x activates only the first plugin with an id and rejects a
     // second one before its setup (Duplicate plugin ID), so this package and
     // the upstream one, which also uses `cursor.provider`, never both run in one Location.
     expect(plugin.id).toBe("cursor.provider")
     expect(rootPlugin).toBe(plugin)
-    expect(CURSOR_PROVIDER_ID).toBe("cursor")
+    expect(GROKBUILD_PROVIDER_ID).toBe("grokbuild")
     expect(cursorUsageRpc.id).toBe("cursor.usage")
   })
 

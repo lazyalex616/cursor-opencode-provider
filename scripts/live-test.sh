@@ -4,7 +4,7 @@
 # fails the run. OPENCODE_CONFIG_ROOT selects the checkout (default: this repo).
 # OPENCODE_REVIEW_HOME is the private OpenCode config/cache/data root.
 # Required secret: CURSOR_API_KEY. No other secrets are read.
-# Optional: OPENCODE_LIVE_MODEL (default cursor/default, Cursor Auto).
+# Optional: OPENCODE_LIVE_MODEL (default grokbuild/default, Grok Build Auto).
 # LIVE_TEST_TIMEOUT, when set, is the deadline command (SECONDS COMMAND...).
 # Otherwise GNU timeout or gtimeout is required. The script exits 1 if neither
 # exists. LIVE_TEST_PYTHON, when set, is the interpreter used to read logs.
@@ -259,7 +259,7 @@ run_live() {
   init_line="CURSOR_REVIEW_PLUGIN_INIT count=1 path=${CURSOR_REVIEW_PLUGIN_PATH}"
 
   cd "$TREE"
-  model="${OPENCODE_LIVE_MODEL:-cursor/default}"
+  model="${OPENCODE_LIVE_MODEL:-grokbuild/default}"
   prompt='Reply with exactly the word pong and nothing else.'
   local evidence="$owned_tmp/wire-2"
   if [[ "$scenario" == narration ]]; then

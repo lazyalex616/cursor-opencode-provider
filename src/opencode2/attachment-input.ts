@@ -6,7 +6,7 @@ import { sniffImageMime } from "../image-bytes.js"
 import { canForwardCursorImages } from "../model-metadata.js"
 import { attachmentLimits, HOST_INLINE_BYTES, MAX_RUN_BYTES, USER_ATTACHMENTS } from "../attachment-limits.js"
 import { isPdf, nativeAccess, rejectMedia, userBatchStart, type NativeMediaOptions } from "../native-media.js"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isGrokBuildProvider } from "../shared.js"
 import { asRecord } from "../values.js"
 import type { PluginContext, SessionContext, SessionPrompt, ToolDraft } from "./types.js"
 
@@ -134,7 +134,7 @@ export async function admitAttachments(ctx: PluginContext, event: SessionPrompt,
   if (!files.length && !Array.isArray(desktop)) return
   const session = await ctx.session.get({ sessionID: event.sessionID })
   const selected = session.model
-  if (selected?.providerID !== CURSOR_PROVIDER_ID || session.id !== event.sessionID) return
+  if (!selected || !isGrokBuildProvider(selected.providerID) || session.id !== event.sessionID) return
   const target = resolve(selected.id)
   if (!target) return
   const { wire, limits } = target
@@ -373,7 +373,7 @@ export function registerAttachedPdfRead(draft: ToolDraft, ctx: PluginContext, op
         if (!localPath(file)) throw error
         const { sessionID, messageID } = run
         const session = await ctx.session.get({ sessionID })
-        if (!messageID || session.id !== sessionID || session.model?.providerID !== CURSOR_PROVIDER_ID
+        if (!messageID || session.id !== sessionID || !session.model || !isGrokBuildProvider(session.model.providerID)
           || path.relative(dir, session.location.directory)) throw error
         const target = resolve(session.model.id)
         if (!target || !nativeAccess(options, target.wire).pdfPages) throw error

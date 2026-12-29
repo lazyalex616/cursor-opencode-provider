@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review a cursor-opencode-provider pull request by tracing changed behavior and challenging its contracts with counterexamples, then corroborating findings with isolated checks. Apply .cursor/rules and distinguish fixture evidence from affected live behavior.
+description: Review a grokbuild-opencode-provider pull request by tracing changed behavior and challenging its contracts with counterexamples, then corroborating findings with isolated checks. Apply .cursor/rules and distinguish fixture evidence from affected live behavior.
 ---
 
 # Review a pull request
@@ -488,7 +488,7 @@ Passing the checks is not permission to pass `CURSOR_API_KEY`. Set `CURSOR_REVIE
 CURSOR_REVIEW_TRUST=1 CURSOR_REVIEW_TRUST_SHA=<commit> scripts/isolated-check.sh <pr-number-or-url> --live
 ```
 
-On your own checkout, `bun run live-test` does the same against the current build. It prints `LIVE_TEST=skipped` and exits 0 when `CURSOR_API_KEY` is unset. The live model is `cursor/default` unless `OPENCODE_LIVE_MODEL` is set. The assistant reply must be exactly `pong`.
+On your own checkout, `bun run live-test` does the same against the current build. It prints `LIVE_TEST=skipped` and exits 0 when `CURSOR_API_KEY` is unset. The live model is `grokbuild/default` unless `OPENCODE_LIVE_MODEL` is set. The assistant reply must be exactly `pong`.
 
 For narration changes, add `--live-narration` and compare both hosts on the
 affected model and a different family using `OPENCODE_LIVE_MODEL`. Record

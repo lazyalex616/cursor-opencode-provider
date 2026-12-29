@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { CURSOR_API_HOST, CURSOR_PROVIDER_ID, CURSOR_WEBSITE_HOST } from "./shared.js"
+import { CURSOR_API_HOST, GROKBUILD_PROVIDER_ID, isGrokBuildProvider, CURSOR_WEBSITE_HOST } from "./shared.js"
 import { createCursorLanguageModel } from "./language-model.js"
 import { CURSOR_AISDK_PACKAGE } from "./opencode2/catalog.js"
 import { PACKAGE_NAME } from "./package-identity.js"
@@ -20,7 +20,7 @@ export type CursorSdk = {
 }
 
 export function createSdk(options: CreateCursorOptions): CursorSdk {
-  const providerId = options.name || CURSOR_PROVIDER_ID
+  const providerId = options.name || GROKBUILD_PROVIDER_ID
   return {
     languageModel(modelId: string) {
       return createCursorLanguageModel(modelId, providerId, options)
@@ -59,7 +59,7 @@ export function isCursorPackage(
   providerID: string,
   ownEntries: ReadonlySet<string> = OWN_ENTRIES,
 ): boolean {
-  if (providerID === CURSOR_PROVIDER_ID) return true
+  if (isGrokBuildProvider(providerID)) return true
   const spec = pkg.startsWith("aisdk:") ? pkg.slice("aisdk:".length) : pkg
   if (spec === PACKAGE_NAME) return true
   if (spec.startsWith(`${PACKAGE_NAME}@`) && /^[^/\\@\s]+$/.test(spec.slice(PACKAGE_NAME.length + 1))) return true

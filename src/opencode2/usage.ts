@@ -12,7 +12,7 @@
 import { CursorAuthError, isRejectedCredentialError } from "../errors.js"
 import { errorMessage, trace } from "../debug.js"
 import { cursorApiBaseURL, cursorWebsiteURL } from "../plugin-core.js"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isGrokBuildProvider } from "../shared.js"
 import {
   readUsage,
   usageAccountKey,
@@ -221,7 +221,7 @@ export async function registerCursorUsage(
       if (!watched()) return
       void ctx.session.get({ sessionID })
         .then(async (info) => {
-          if (info.model?.providerID !== CURSOR_PROVIDER_ID) return
+          if (!isGrokBuildProvider(info.model?.providerID)) return
           emit(await serve(USAGE_FRESH_MS))
         })
         .catch((error: unknown) => trace(`opencode2 usage: turn-end refresh failed: ${errorMessage(error)}`))
