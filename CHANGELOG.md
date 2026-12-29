@@ -6,6 +6,7 @@
 
 - Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
+- The optional Grok Build usage widget discards a reading or login error if you switch accounts during its last display check. [Upstream #360](https://github.com/oakimov/cursor-opencode-provider/pull/360)
 - Switching projects in Desktop or the terminal now shows the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view.
 - Switching back to the original selection before a lookup finishes now keeps the right account and allowance. Concurrent reads of the same allowance across projects share one request.
 

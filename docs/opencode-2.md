@@ -386,6 +386,8 @@ Clients using `./rpc` can subscribe to `quota` events or call `view({inspect: tr
 
 The old Grok Build composer widget in `dist/gui-experimental` remains available for installations with a custom server-only wrapper. It uses the separate `cursor.usage` RPC. The bundled multi-account panel uses `quota`; settings for the old widget do not hide or refresh the new panel.
 
+If the login or allowance changes during a refresh, the widget checks the new selection once before returning a reading or login error. A second switch ends that read. Hiding the widget during login lookup stops the pending dashboard request from starting.
+
 ## Workspace directory
 
 OpenCode 2.x's long-lived daemon often starts from `$HOME` (or another spawn cwd), so `process.cwd()` is not the active project. The provider resolves the session workspace in this order:
