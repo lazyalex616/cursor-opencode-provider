@@ -462,6 +462,8 @@ OpenCode's `read` refuses video files. `cursor_watch_video` closes that gap for 
 
 Attach a whole MP4 or WebM directly to send the original bytes to a model with video input. A text mention of a local filename, including one in a compacted summary or tool result, does not count as an attachment or change tool permissions. A matching receipt confirms the bytes reached the conversation checkpoint. It cannot prove how the service sampled them or whether the answer is correct.
 
+If a note, a follow-up instruction or a second clip arrived after the video, the provider checks that each later message still matches what this Run sent. A missing clip, changed follow-up or conflicting reference leaves the answer marked `unverified`, including after a reconnect.
+
 By default a model can also advertise video input in the catalog. An explicit denial wins over any match. If you supply `videoModels`, only your patterns are eligible and an empty list disables video. A model name or an image-input flag alone does not establish native video support.
 
 The tool first checks `external_directory` where applicable and `read` for the actual file. With the default settings the clip then takes one of two routes:

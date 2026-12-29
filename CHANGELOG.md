@@ -9,6 +9,7 @@
 ### Fixed
 
 - Desktop uses each model's default variant for its context and speed. Fast selection and pricing now recognize both `speed` and `fast` parameters.
+- Video confirmation checks the contents of later messages and clips after a reconnect. A changed or ambiguous receipt leaves the answer marked unverified. [Upstream #361](https://github.com/oakimov/cursor-opencode-provider/pull/361)
 - Switching Grok Build accounts no longer empties the model list. The previous list stays until the new account's models load, and a failed load is retried within seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
 - Switching projects in Desktop or the terminal now shows the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view.

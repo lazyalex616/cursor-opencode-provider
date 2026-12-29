@@ -469,7 +469,8 @@ describe("echoes of the Run's own injections", () => {
 
   it("reads the message id and text of an echo, with or without Cursor's metadata", () => {
     expect(describeFrameLayout(echo(userMessage()), 4)).toBe("1:2{6:2{1:2{1:2,2:2,24:0,25:0,26:0}}}")
-    for (const body of [userMessage(), userMessage("steer", "m-1", [])]) {
+    for (const body of [userMessage(), userMessage("steer", "m-1", []),
+      userMessage("steer", "m-1", [...varint(1003 << 3), 1, ...varint(1004 << 3), 2])]) {
       expect(analyze(echo(body))).toEqual({
         barrier: "stateful-interaction", appendedUserMessage: { messageId: "m-1", text: "steer" },
       })
@@ -483,6 +484,8 @@ describe("echoes of the Run's own injections", () => {
       [...userMessage(), ...lengthDelimited(3)], // selected_context
       [...userMessage(), ...lengthDelimited(1, utf8("again"))],
       [...userMessage(), ...varint(24 << 3), 0],
+      [...userMessage(), ...varint(1003 << 3), 1, ...varint(1003 << 3), 2],
+      [...userMessage(), ...lengthDelimited(1004)],
       [...lengthDelimited(1, utf8("steer")), ...lengthDelimited(2, utf8("m-1")), ...lengthDelimited(24)],
       [...lengthDelimited(1, utf8("steer")), ...metadata],
       [...lengthDelimited(2, utf8("m-1")), ...metadata],

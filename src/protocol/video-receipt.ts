@@ -1,10 +1,13 @@
 import { imageContentHash } from "../image-bytes.js"
 import type { NativeVideo } from "../native-media.js"
+import { isBlobIdHash } from "./blob-store.js"
+import { injectionEcho } from "./injection-echo.js"
 import { readAllFieldsStrict } from "./struct.js"
 
 const fields = (data: Uint8Array | undefined) => data && readAllFieldsStrict(data)
 function bytes(data: Uint8Array | undefined, id: number) {
-  return fields(data)?.find(p => p.fn === id)?.bytes
+  const matches = fields(data)?.filter(p => p.fn === id)
+  return matches?.length === 1 ? matches[0]?.bytes : undefined
 }
 
 /** Verify the encoded AgentClientMessage, before compression. Keep only
@@ -28,31 +31,66 @@ export function encodedVideoHashes(request: Uint8Array, expected: readonly Nativ
   return hashes
 }
 
-/** Check the clips of the returned checkpoint's top-level turn whose user
- * message is `messageId`. It must be the most recent turn, except for later
- * messages that `mayFollow` accepts: an attachment sent mid-run is a turn of its
- * own. A matching byte string elsewhere in the blob store proves nothing. */
+/** A checkpoint can end with steers, notes or other clips attached by this
+ * Run. Verify the contents of each intervening turn before accepting a clip. */
 export function videoReceipt(checkpoint: Uint8Array | undefined, messageId: string,
   expected: readonly string[], resolve: (id: Uint8Array) => Uint8Array | undefined,
-  mayFollow: (messageId: string) => boolean = () => false): boolean {
-  if (!messageId) return false
-  const lookup = (id?: Uint8Array) => id?.length ? resolve(id) : undefined
-  let user: Uint8Array | undefined
-  for (const turn of (fields(checkpoint)?.filter(p => p.fn === 8) ?? []).reverse()) {
-    const message = lookup(bytes(bytes(lookup(turn.bytes), 1), 1))
-    const id = bytes(message, 2)
-    const text = id ? Buffer.from(id).toString() : ""
-    if (text === messageId) { user = message; break }
-    if (!mayFollow(text)) return false
+  followups?: ReadonlyMap<string, string>, attached?: ReadonlyMap<string, string>): boolean {
+  if (!messageId || !expected.length) return false
+  // The KV channel can use the content itself as an ID. A missing binary
+  // digest is a missing blob, even when the digest looks like wire data.
+  const lookup = (id?: Uint8Array) => id?.length ? resolve(id) ?? (isBlobIdHash(id) ? undefined : id) : undefined
+  const matches = (user: Uint8Array, hashes: readonly string[]) => {
+    const clips = fields(bytes(user, 3))?.filter(p => p.fn === 23) ?? []
+    return clips.length === hashes.length && clips.every((clip, i) => {
+      const parts = fields(clip.bytes)
+      if (!parts || parts.some(p => p.fn === 12 && p.varint !== 0n)) return false
+      // SelectedVideo.data_or_blob_id also includes signed_url (#11) and
+      // prompt_upload_ref (#13). A second case supersedes the first.
+      const refs = parts.filter(p => [1, 8, 9, 11, 13].includes(p.fn))
+      const ref = refs[0]
+      if (refs.length !== 1 || !ref?.bytes) return false
+      let data: Uint8Array | undefined
+      if (ref.fn === 8) data = ref.bytes
+      if (ref.fn === 1) data = lookup(ref.bytes)
+      if (ref.fn === 9) {
+        const id = bytes(ref.bytes, 1)
+        if (!id?.length) return false
+        const stored = resolve(id)
+        const payloads = fields(ref.bytes)?.filter(p => p.fn === 2)
+        if (!payloads || payloads.length > 1 || (payloads.length && !payloads[0]?.bytes)) return false
+        const inline = payloads[0]?.bytes
+        if (stored && inline && !Buffer.from(stored).equals(inline)) return false
+        data = inline ?? stored
+      }
+      return !!data && imageContentHash(data) === hashes[i]
+    })
   }
-  if (!user) return false
-  const clips = fields(bytes(user, 3))?.filter(p => p.fn === 23) ?? []
-  return expected.length > 0 && clips.length === expected.length && clips.every((clip, i) => {
-    const parts = fields(clip.bytes)
-    if (!parts || parts.some(p => p.fn === 12 && p.varint !== 0n)) return false
-    const ref = parts.find(p => p.fn === 1 || p.fn === 8 || p.fn === 9)
-    if (!ref) return false
-    const data = ref.fn === 8 ? ref.bytes : lookup(ref.fn === 1 ? ref.bytes : bytes(ref.bytes, 1))
-    return !!data && imageContentHash(data) === expected[i]
-  })
+  const seen = new Set<string>()
+  const turns = fields(checkpoint)?.filter(p => p.fn === 8) ?? []
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = fields(lookup(turns[i]?.bytes))?.filter(p => p.fn === 1 || p.fn === 2)
+    if (turn?.length !== 1 || turn[0]?.fn !== 1) return false
+    const agent = fields(turn[0].bytes)
+    const users = agent?.filter(p => p.fn === 1)
+    if (!agent || users?.length !== 1) return false
+    const user = lookup(users[0]?.bytes)
+    const message = bytes(user, 2)
+    if (!user || !message?.length) return false
+    const ids = agent.filter(p => p.fn === 10)
+    if (ids.length > 1 || ids.some(p => !p.bytes || !Buffer.from(p.bytes).equals(message))) return false
+    const id = Buffer.from(message).toString()
+    if (seen.has(id)) return false
+    if (id === messageId) return matches(user, expected)
+    seen.add(id)
+    const clip = attached?.get(id)
+    if (clip) {
+      if (!matches(user, [clip])) return false
+    } else {
+      const hash = followups?.get(id)
+      const echo = hash && injectionEcho(fields(user))
+      if (!echo || imageContentHash(echo.text) !== hash) return false
+    }
+  }
+  return false
 }
