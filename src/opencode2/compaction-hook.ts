@@ -1,3 +1,4 @@
+import { isGrokBuildProvider } from "../shared.js"
 /**
  * OpenCode 2 compaction through the session `compaction` hook.
  *
@@ -123,9 +124,10 @@ export function isBackgroundCompaction(
   sessionMessages: readonly unknown[] | undefined,
   providerID: string,
 ): boolean | undefined {
+  const matches = isGrokBuildProvider(providerID) ? isGrokBuildProvider : (id: unknown) => id === providerID
   const anchor = [...(sessionMessages ?? [])].reverse().map(rec).find((message) =>
     message?.type === "assistant"
-    && rec(message.model)?.providerID === providerID
+    && matches(rec(message.model)?.providerID)
     && !message.error
     && promptTokens(message.tokens) > 0)
   if (typeof anchor?.id !== "string") return undefined

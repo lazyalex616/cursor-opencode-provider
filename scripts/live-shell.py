@@ -507,9 +507,9 @@ def main():
         print("LIVE_SHELL=skipped (CURSOR_API_KEY is unset)")
         return 0
     tree = Path(os.environ.get("OPENCODE_CONFIG_ROOT") or SCRIPTS.parent).resolve()
-    model = os.environ.get("OPENCODE_LIVE_MODEL") or "cursor/composer-2.5"
-    if not re.fullmatch(r"cursor/[\w.-]+", model):
-        print("LIVE_SHELL=failed (select a Cursor model)", flush=True)
+    model = os.environ.get("OPENCODE_LIVE_MODEL") or "grokbuild/composer-2.5"
+    if not re.fullmatch(r"(?:grokbuild|cursor)/[\w.-]+", model):
+        print("LIVE_SHELL=failed (select a Grok Build model)", flush=True)
         return 1
     failed = False
     records = []

@@ -226,7 +226,7 @@ if (!modelConfigEntryToInfo) {
           { id: "high", settings: { cursorVariantParameters: configured } },
           ...effective.variants.filter(choice => choice.id !== "high"),
         ]
-        const event = { model: { providerID: "cursor", id: modelId, variant } }
+        const event = { model: { providerID: effective.providerID, id: modelId, variant } }
         await resolveModel?.(event)
         const selected = effective.variants.find(choice => choice.id === event.model.variant)
         const actual = selected?.settings?.cursorVariantParameters

@@ -368,9 +368,9 @@ fails(lambda: native.answer("ses_a", {"id": "frm_c", "fields": [{"key": "note", 
     })
   }
 
-  it.skipIf(posixOnly)("rejects a non-Cursor model or an unusable run count before starting a host", () => {
+  it.skipIf(posixOnly)("rejects a non-Grok Build model or an unusable run count before starting a host", () => {
     for (const [name, value, message] of [
-      ["OPENCODE_LIVE_MODEL", "openai/gpt", "NARRATION_QUESTION=failed (select a Cursor model)"],
+      ["OPENCODE_LIVE_MODEL", "openai/gpt", "NARRATION_QUESTION=failed (select a Grok Build model)"],
       ["NARRATION_QUESTION_RUNS", "0", "NARRATION_QUESTION=failed (NARRATION_QUESTION_RUNS must be a positive integer)"],
       ["NARRATION_QUESTION_RUNS", "²", "NARRATION_QUESTION=failed (NARRATION_QUESTION_RUNS must be a positive integer)"],
     ]) {
@@ -593,7 +593,7 @@ describe.skipIf(posixOnly)("configure opencode", () => {
       expect(config.permission.bash["*"]).toBe("deny")
       expect(config.permission.bash["git *"]).toBeUndefined()
       expect(config.permission.read.env).toBe("deny")
-      expect(config.agents.explore.model.providerID).toBe("cursor")
+      expect(config.agents.explore.model.providerID).toBe("grokbuild")
       expect(config.mcp).toBeUndefined()
       expect(config.provider).toBeUndefined()
       expect(config.compaction).toBeUndefined()

@@ -36,8 +36,8 @@ print(f"CURSOR_REVIEW_PLUGIN={plugin} version=fixture", file=sys.stderr)
 print(f"CURSOR_REVIEW_PLUGIN_INIT count=1 path={plugin}", file=sys.stderr)
 call_log = Path(os.environ["COMP_FAKE_CALLS"])
 with call_log.open("a") as log:
-    print("grade" if model == "cursor/grok-4.7" else prompt.split()[0], file=log)
-if model == "cursor/grok-4.7":
+    print("grade" if model in ("cursor/grok-4.7", "grokbuild/grok-4.7") else prompt.split()[0], file=log)
+if model in ("cursor/grok-4.7", "grokbuild/grok-4.7"):
     grade_agent = config["agents"]["build"]
     assert Path.cwd().name == "work" and Path.cwd().parent.name.startswith("grader-")
     assert config["permission"] == {"*": "deny"}

@@ -47,6 +47,7 @@ export type ProviderInfo = {
   package: string
   activation: "auto" | "enabled" | "disabled"
   integrationID?: string
+  canonical?: string
   settings?: Record<string, unknown>
   headers?: Record<string, string>
 }
@@ -74,7 +75,7 @@ export type ModelInfo2 = {
     output: number
     cache: { read: number; write: number }
   }[]
-  status: "active"
+  status: "active" | "deprecated"
   enabled: boolean
   limit: { context: number; input?: number; output: number }
   settings?: Record<string, any>

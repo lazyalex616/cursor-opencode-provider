@@ -1,8 +1,8 @@
 # Cache aggressiveness — approval list
 
 Status: **approved & implemented**  
-Repo: `cursor-opencode-provider`  
-CLI evidence: decompiled Cursor CLI 2026.09.28 (local evidence retained privately)
+Repo: `grokbuild-opencode-provider`<br>
+CLI evidence: decompiled Grok Build CLI 2026.09.28 (local evidence retained privately)
 Related: [`cache-log-runbook.md`](./cache-log-runbook.md)
 
 ## Checklist

@@ -141,7 +141,7 @@ config = {
     "lsp": False,
     "permission": permission,
     "agents": {
-        "explore": {"mode": "subagent", "model": {"providerID": "cursor", "model": "default"}},
+        "explore": {"mode": "subagent", "model": {"providerID": "grokbuild", "model": "default"}},
     },
     "plugins": [str(plug_dir)],
 }

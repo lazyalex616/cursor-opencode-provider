@@ -1,4 +1,4 @@
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isGrokBuildProvider } from "../shared.js"
 import { USER_ATTACHMENTS } from "../attachment-limits.js"
 import { isCursorImagePathTool, isCursorImageSaveTool } from "../image-save-tool.js"
 import { isArtifactSaver } from "../native-output.js"
@@ -26,7 +26,7 @@ export async function registerMediaCommands(ctx: PluginContext, media: NativeMed
         async execute({ sessionID, prompt: input }) {
           const session = await ctx.session.get({ sessionID })
           const role = cursorModeRole(getActiveCursorMode(sessionID))
-          if (session.model?.providerID !== CURSOR_PROVIDER_ID || sessionRulesDenyEdits(session.permissions)
+          if (!isGrokBuildProvider(session.model?.providerID) || sessionRulesDenyEdits(session.permissions)
             || session.agent === "plan" || session.agent === "ask" || role === "plan" || role === "read-only") {
             throw new Error("Select a writable Grok Build session to request native generation.")
           }
@@ -90,7 +90,7 @@ function activeUserBatch(event: SessionContext) {
 
 export async function leaveFailedMediaInHistory(event: SessionContext, context: PluginContext["session"]["context"]) {
   if (!context || event.agent === "compaction") return
-  const cursor = event.model.providerID === CURSOR_PROVIDER_ID
+  const cursor = isGrokBuildProvider(event.model.providerID)
   const tail = activeUserBatch(event).batch.filter(m => typeof m.id === "string")
   if (tail.length < 2) return
   // A queued command can be refused after a provider switch. Its metadata
@@ -128,7 +128,7 @@ export function scopeMediaRequest(event: SessionContext, options: NativeMediaOpt
   const requests = commands ? batch.map(m => asRecord(m.metadata)?.[GENERATION_OPTION])
     .filter(kind => kind === "image" || kind === "video") : []
   const kind = requests[0]
-  if (event.model.providerID !== CURSOR_PROVIDER_ID) {
+  if (!isGrokBuildProvider(event.model.providerID)) {
     if (kind) rejectMedia("The queued native generation requires Grok Build.")
     return
   }

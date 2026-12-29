@@ -4,7 +4,7 @@ name: CI
 
 on:
   push:
-    branches: [main, Opencode-GrokBuild-Provider]
+    branches: [main, grokbuild-opencode-provider]
   pull_request:
 
 permissions:
@@ -220,7 +220,7 @@ jobs:
   # Read the bot's PR result without checking out or running any PR code.
   mac-result:
     name: Verify Grok Cloud Mac result
-    if: github.event_name == 'pull_request' && github.repository == 'lazyalex616/cursor-opencode-provider' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.repository_id == '1497289343' && github.event.pull_request.head.repo.full_name == github.repository
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 36

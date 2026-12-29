@@ -205,6 +205,9 @@ describe("cursor_watch_video", () => {
     const entry = (id: string, modelID = id, providerID = "cursor") => ({ id, modelID, providerID })
     const list = [entry("claude-opus-5-6-1m", "claude-opus-5-6"), entry("gemini-3.8-flash"), entry("gemini-4-neon", "gemini-4-neon", "other"),
       entry("gemini-4-neon-1m", "gemini-4-neon")]
+    const current = { ...list[3]!, providerID: "grokbuild" }
+    expect(pickVideoReader([...list, current], options, "grokbuild/gemini-4-neon-1m")).toBe(current)
+    expect(pickVideoReader([...list, current], options, "cursor/gemini-4-neon-1m")).toBe(current)
     expect(pickVideoReader(list, options)).toBe(list[3]!)
     expect(pickVideoReader(list.slice(0, 2), options)).toBe(list[1]!)
     expect(pickVideoReader(list, options, "cursor/gemini-3.8-flash")).toBe(list[1]!)

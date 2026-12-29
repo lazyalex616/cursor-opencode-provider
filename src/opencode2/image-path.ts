@@ -12,7 +12,7 @@ import { discardPendingCursorImage, stageCursorImage, takeCursorImageSaveReceipt
 import { cursorModeRole } from "../protocol/cursor-mode.js"
 import { sessionRulesDenyEdits } from "../protocol/session-edits.js"
 import { getActiveCursorMode } from "../protocol/switch-mode.js"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isGrokBuildProvider } from "../shared.js"
 import { asRecord } from "../values.js"
 import type { PluginContext, ToolExecutionContext } from "./types.js"
 
@@ -114,7 +114,7 @@ export async function executeImagePath(input: unknown, host: Pick<PluginContext,
   if (!sessionID || sessionID !== save.sessionID || !save.ask || !host.session.context) throw new Error("Missing image owner")
   const info = await host.session.get({ sessionID })
   const role = cursorModeRole(getActiveCursorMode(sessionID))
-  if (info.id !== sessionID || info.model?.providerID !== CURSOR_PROVIDER_ID || role === "plan" || role === "read-only"
+  if (info.id !== sessionID || !isGrokBuildProvider(info.model?.providerID) || role === "plan" || role === "read-only"
     || [context.agent, info.agent].some(a => a === "plan" || a === "ask") || sessionRulesDenyEdits(info.permissions)
     || path.resolve(info.location.directory) !== path.resolve(save.directory)) throw new Error("A writable Cursor session is required")
   const selected = attachment(await host.session.context({ sessionID }), sessionID, context.messageID, index)

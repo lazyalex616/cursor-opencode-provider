@@ -1,8 +1,8 @@
-# Grok Build PDF reader for the Grok Build provider
+# Grok Build PDF reader
 
 Source: [xai-org/grok-build at 2bdd1d6](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8). The original [read_file/pdf.rs](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/read_file/pdf.rs) has Git blob ID `3413a0ffef451e0f769a1912ff2cf42f67cb5238`. The [tool's input contract](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/grok_build/read_file/mod.rs#L131-L165) specifies `pages` and `format`. See [LICENSE](LICENSE) for the upstream Apache-2.0 terms. This directory is a locally modified distribution. The provider outside this directory retains its own license.
 
-This port uses the published Rust read module and the `pdf_oxide` version and rendering feature from its workspace. The release binary also names `pdf_oxide-0.3.74` and the same options. There is no verified source tag for the exact Windows agent build. Keep the stock Cursor host's original PDF handling and this page-reading path distinguishable when comparing results.
+This port uses the published Rust read module and the `pdf_oxide` version and rendering feature from its workspace. The release binary also names `pdf_oxide-0.3.74` and the same options. There is no verified source tag for the exact Windows agent build. Keep the stock Grok Build host's original PDF handling and this page-reading path distinguishable when comparing results.
 
 The executable reads already-authorized bytes from stdin. The host owns file resolution, permissions, cancellation and the deadline. The reader has no file-path argument, login or network client. It writes structured page results to a private stdout pipe. The provider feeds real image items back through the OpenCode read tool without writing out page files.
 

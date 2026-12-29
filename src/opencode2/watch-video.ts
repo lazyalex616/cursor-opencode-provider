@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { MAX_INLINE_VIDEO_BYTES } from "../attachment-limits.js"
 import { isMp4, nativeAccess, VIDEO_UNVERIFIED_NOTICE, type NativeMediaOptions } from "../native-media.js"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { GROKBUILD_PROVIDER_ID, isGrokBuildProvider } from "../shared.js"
 import { runFile } from "../subprocess.js"
 import {
   DEFAULT_VIDEO_INJECT_SECONDS, isWatchVideoTool, stageVideo, videoAttachedText, videoOffer, WATCH_VIDEO_INTRO, WATCH_VIDEO_TOOL,
@@ -57,8 +57,13 @@ type Clip = { data: Uint8Array; mediaType: "video/mp4" | "video/webm"; converted
 export function pickVideoReader<T extends { providerID: string; id: string; modelID: string }>(
   models: readonly T[], options: NativeMediaOptions, requested?: string,
 ): T {
-  const able = models.filter(m => m.providerID === CURSOR_PROVIDER_ID && nativeAccess(options, m.modelID).video)
-  const wanted = requested?.replace(/^cursor\//, "")
+  const unique = new Map<string, T>()
+  for (const model of models) {
+    if (!isGrokBuildProvider(model.providerID) || !nativeAccess(options, model.modelID).video) continue
+    if (!unique.has(model.id) || model.providerID === GROKBUILD_PROVIDER_ID) unique.set(model.id, model)
+  }
+  const able = [...unique.values()]
+  const wanted = requested?.replace(/^(?:grokbuild|cursor)\//, "")
   const model = wanted ? able.find(m => m.id === wanted || m.modelID === wanted)
     : able.find(m => m.modelID === PREFERRED_READER) ?? able[0]
   if (!model) {

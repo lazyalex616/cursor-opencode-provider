@@ -1236,6 +1236,15 @@ export function createCursorLanguageModel(
   // Credential resolution and session setup can fail before a stream exists.
   // Both public entrypoints must project those failures just like pump errors.
   const doStream = async (callOptions: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> => {
+    // Keep the wire adapter's existing namespace for saved options. Explicit
+    // Grok Build settings take precedence when both namespaces are present.
+    const settings = callOptions.providerOptions
+    if (settings?.grokbuild) {
+      callOptions = {
+        ...callOptions,
+        providerOptions: { ...settings, cursor: { ...settings.cursor, ...settings.grokbuild } },
+      }
+    }
     callOptions = restoreSelectedVideos(callOptions,
       resolveCursorWireModelId(callOptions.providerOptions?.cursor, modelId), options.nativeMedia)
     const retryPolicy = resolveRetryPolicy(options.retry)

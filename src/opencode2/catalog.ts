@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { PACKAGE_NAME } from "../package-identity.js"
 import { ATTACHMENT_OPTION, attachmentLimits } from "../attachment-limits.js"
 import { nativeAccess, type NativeMediaOptions } from "../native-media.js"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { GROKBUILD_PROVIDER_ID, LEGACY_PROVIDER_ID } from "../shared.js"
 import {
   CURSOR_VARIANT_PARAMETERS_KEY,
   CURSOR_WIRE_MODEL_ID_KEY,
@@ -26,8 +26,8 @@ import type { ConnectionInfo, ModelVariantInfo, ProviderEditor } from "./types.j
  * `Model.Info` shape, so every surface exposes an identical model list.
  */
 
-/** Integration id owning Cursor credentials. Matches the provider id. */
-export const CURSOR_INTEGRATION_ID = CURSOR_PROVIDER_ID
+/** Keep existing Grok Build credentials under their original integration key. */
+export const CURSOR_INTEGRATION_ID = LEGACY_PROVIDER_ID
 
 /** A file name no build of this package writes. */
 const UNVERIFIED_ENTRY = `${PACKAGE_NAME}-unverified-entry.js`
@@ -252,7 +252,7 @@ export function modelConfigEntryToInfo(id: string, entry: Record<string, any>): 
   const info: CatalogModelInfo = {
     id,
     modelID: wireId,
-    providerID: CURSOR_PROVIDER_ID,
+    providerID: GROKBUILD_PROVIDER_ID,
     name: entry.name ?? id,
     capabilities: {
       tools: entry.tool_call !== false,
@@ -315,16 +315,24 @@ export function applyCursorProviderInventory(
   if (models.length === 0) return new Map()
   const catalog = Object.values(modelsToCatalogModelMap(models, media))
 
-  editor.add({
-    info: {
-      id: CURSOR_PROVIDER_ID,
-      name: "Grok Build",
-      activation: "enabled",
-      package: CURSOR_AISDK_PACKAGE,
-      integrationID: CURSOR_INTEGRATION_ID,
-    },
-    models: catalog,
-    ...(sourceConnection ? { sourceConnection } : {}),
-  })
+  // OpenCode 2.7 selects the saved provider before experimental.model.resolve
+  // and only allows redirects within it. Keep the old route on the same login.
+  for (const id of [GROKBUILD_PROVIDER_ID, LEGACY_PROVIDER_ID]) {
+    const legacy = id === LEGACY_PROVIDER_ID
+    editor.add({
+      info: {
+        id,
+        name: legacy ? "Grok Build (legacy)" : "Grok Build",
+        ...(legacy ? { canonical: GROKBUILD_PROVIDER_ID } : {}),
+        activation: "enabled",
+        package: CURSOR_AISDK_PACKAGE,
+        integrationID: CURSOR_INTEGRATION_ID,
+      },
+      models: legacy
+        ? catalog.map(model => ({ ...model, providerID: id, status: "deprecated" as const }))
+        : catalog,
+      ...(sourceConnection ? { sourceConnection } : {}),
+    })
+  }
   return new Map(media ? catalog.map(model => [model.id, model.modelID]) : [])
 }

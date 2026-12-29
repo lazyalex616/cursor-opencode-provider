@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { attachmentLimits, HOST_INLINE_BYTES, USER_ATTACHMENTS } from "../attachment-limits.js"
 import { MAX_INLINE_VIDEOS, readVideoPart, rejectMedia, userBatchStart, VIDEO_OPTION } from "../native-media.js"
 import { canForwardCursorImages, cursorModelReadsImages } from "../model-metadata.js"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isGrokBuildProvider } from "../shared.js"
 import { hostTailNote } from "../prompt-history.js"
 import { asRecord } from "../values.js"
 import type { SessionContext } from "./types.js"
@@ -14,7 +14,7 @@ import type { SessionContext } from "./types.js"
  * Never put file data in text, config, request headers or a process-wide store.
  */
 export function selectTurnVideos(event: SessionContext, model: string, limits = attachmentLimits(), video = true, pdf = false): void {
-  if (event.model.providerID !== CURSOR_PROVIDER_ID) return
+  if (!isGrokBuildProvider(event.model.providerID)) return
   const files: { slot: string; mediaType: string; filename: string; data: string }[] = []
   let remaining = limits.maxAttachmentBytes
   let videos = 0

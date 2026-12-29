@@ -201,7 +201,7 @@ async function checkCompactionRetries() {
   await scenario("opencode2-foreground-hook", async ({ sessionKey, root, runs, read }) => {
     await read([user("Check the build")], { compact: false })
     const { default: plugin } = await load("plugin-opencode2")
-    const providerID = shared.CURSOR_PROVIDER_ID
+    const providerID = shared.GROKBUILD_PROVIDER_ID
     const model = {
       providerID, id: "composer-long", modelID: "composer-2.5",
       settings: { reasoningEffort: "low" },

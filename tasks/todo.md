@@ -7,5 +7,5 @@
   [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/plugin/src/promise/plugin.ts).
   When a release adds a stop call or a kill-on-timeout option, use it in
   `prepareCursorShellArgs` (`src/shell-timeout.ts`). Done when the process is
-  gone at Cursor's deadline on a live host, Cursor gets `timeout`, and the
+  gone at Grok Build's deadline on a live host, Grok Build gets `timeout`, and the
   wrapper and its tests are removed.

@@ -177,7 +177,7 @@ await check("opencode2-entrypoint", async () => {
       context: async () => [{
         id: "latest-answer",
         type: "assistant",
-        model: { providerID: shared.CURSOR_PROVIDER_ID },
+        model: { providerID: shared.GROKBUILD_PROVIDER_ID },
         tokens: { input: 1 },
       }],
     },
@@ -192,7 +192,7 @@ await check("opencode2-entrypoint", async () => {
     const event = {
       sessionID: "contract-session",
       agent: "compaction",
-      model: { providerID: shared.CURSOR_PROVIDER_ID, id: "composer-2.5", modelID: "composer-2.5" },
+      model: { providerID: shared.GROKBUILD_PROVIDER_ID, id: "composer-2.5", modelID: "composer-2.5" },
       system: [],
       messages: [{ role: "user", content: [{ type: "text", text: "Hello from the contract" }] }],
       options: {},

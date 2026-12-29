@@ -2,29 +2,29 @@
 
 Use this runbook when diagnosing prompt caching, context totals, conversation
 continuity, restart recovery, or compaction in a live OpenCode session using the
-Cursor provider. It describes the provider's debug log, not OpenCode's own
+Grok Build provider. It describes the provider's debug log, not OpenCode's own
 application log.
 
 ## What the log can and cannot prove
 
-Cursor sends one set of cache counters in `TurnEnded` for the complete held-open
+Grok Build sends one set of cache counters in `TurnEnded` for the complete held-open
 agent Run. A Run may span several OpenCode `doStream` calls and tool executions.
-Cursor does **not** expose cache-read/cache-write counters for each internal model
+Grok Build does **not** expose cache-read/cache-write counters for each internal model
 call. Other providers often report one request at a time, so their displayed
-cache percentage is not necessarily comparable to Cursor's aggregate percentage.
+cache percentage is not necessarily comparable to Grok Build's aggregate percentage.
 
 The log can prove:
 
-- whether the Run started from a prior Cursor checkpoint;
-- whether the Cursor conversation and stable conversation group survived;
+- whether the Run started from a prior Grok Build checkpoint;
+- whether the Grok Build conversation and stable conversation group survived;
 - whether the encoded RequestContext stayed byte-identical;
 - whether a Run started a new system context (seed/rebase) or resumed the checkpoint;
-- Cursor's exact aggregate input, output, cache-read, and cache-write counters;
-- Cursor's checkpoint-derived context total and category breakdown;
+- Grok Build's exact aggregate input, output, cache-read, and cache-write counters;
+- Grok Build's checkpoint-derived context total and category breakdown;
 - how many checkpoint, protocol-step, tool, and exec events occurred;
 - whether the usage sent to OpenCode is internally consistent.
 
-The log cannot prove which internal model call missed the cache or how Cursor's
+The log cannot prove which internal model call missed the cache or how Grok Build's
 backend selected its cache boundary. `perModelCallCache=unavailable` is
 intentional. Do not infer per-call accounting from protocol-step counts.
 
@@ -75,7 +75,7 @@ rebuilt billing implementation.
 Record these facts with every reproduction:
 
 - OpenCode session id (`ses_…`);
-- selected Cursor model and variant;
+- selected Grok Build model and variant;
 - whether OpenCode or only the provider was restarted;
 - whether automatic or manual compaction occurred;
 - the exact user turns that delimit the observation;
@@ -198,9 +198,9 @@ analyze:
 | Field | Meaning |
 |---|---|
 | `sessionKey` | Stable OpenCode session id. Use this to select the user's chat. |
-| `conversationId` | Cursor conversation carrying the checkpoint. It stays stable across ordinary turns, provider restarts, and an in-place summary (`summarize: done` on that same id). It rotates for a history import, a foreign-history reseed, a history rewrite, and a restored post-compaction rebase. |
-| `conversationGroupId` | Stable group derived from the OpenCode session. It should survive Cursor conversation-id rotation. |
-| `model` | Cursor wire model used for this Run. Compare cache ratios only within the same model/tier. |
+| `conversationId` | Grok Build conversation carrying the checkpoint. It stays stable across ordinary turns, provider restarts, and an in-place summary (`summarize: done` on that same id). It rotates for a history import, a foreign-history reseed, a history rewrite, and a restored post-compaction rebase. |
+| `conversationGroupId` | Stable group derived from the OpenCode session. It should survive Grok Build conversation-id rotation. |
+| `model` | Grok Build wire model used for this Run. Compare cache ratios only within the same model/tier. |
 | `continuity=warm` | A checkpoint with prior token details was supplied to this Run. This is the normal cacheable continuation case. |
 | `continuity=cold` | No checkpoint was supplied. `coldReason` says why: a `conversation reset:` reason (`interrupted-run`, `foreign-history:…`, `checkpoint-unusable`, …), `ephemeral` (title/lifecycle Run), or `no-checkpoint` (first turn, or no restart snapshot). A rebuilt conversation still reads the cached system/tools/rules prefix; a cold Run with `rawCacheRead=0` on a large prefix deserves a look. |
 | `continuity=checkpoint-without-token-details` | A checkpoint was supplied, but it lacked a decodable prior token snapshot. Transport continuity may exist, but prior-context coverage cannot be computed. |
@@ -209,7 +209,7 @@ Also inspect the outbound flags:
 
 - `reset=false`, `resume=false`, and `checkpointLen>0` describe an ordinary
   checkpoint continuation.
-- `reset=true` or a `conversation reset:` line explains a new Cursor identity.
+- `reset=true` or a `conversation reset:` line explains a new Grok Build identity.
 - `resume=true` follows an interrupted Run and reuses the latest eligible
   checkpoint.
 - `continuation: … interrupted trailing tool result(s) […] heldRun=<reason>`
@@ -223,17 +223,17 @@ Also inspect the outbound flags:
   subagents) is probably missing from the model's prompt. Compare the Run's
   `checkpoint: stored … categories=` with the conversation's earlier ones and
   check that nothing wrote `root_prompt_messages_json`.
-- In-place summarization keeps the Cursor conversation id and logs
+- In-place summarization keeps the Grok Build conversation id and logs
   `summarize: done conversationId=`. A history import, a foreign-history
   reseed, a history rewrite, and a restored `post-compaction-rebase` still
   rotate that id.
 - `conversation reset: reason=foreign-history:foreign-assistant` means the
   host's latest assistant turn was not produced by this provider (another
   provider or a local model answered), so the Run reseeds the full history with
-  every tool result. Expect one cold turn per return to Cursor. A direct switch
-  between Cursor models resumes the same conversation and never resets.
+  every tool result. Expect one cold turn per return to Grok Build. A direct switch
+  between Grok Build models resumes the same conversation and never resets.
 - `conversation reset: reason=checkpoint-unusable` follows a `checkpoint
-  unusable:` trace: Cursor asked for a blob hash this client does not hold and
+  unusable:` trace: Grok Build asked for a blob hash this client does not hold and
   the resumed Run failed before any non-control frame, so it reseeds instead of
   surfacing a retry-unsafe error. `found=false echoed=true` KV reads are inline
   content echoed back and are normal; only `found=false echoed=false` is a miss.
@@ -282,7 +282,7 @@ Every completed Run emits `turn usage validation:`. Begin with `status`:
   category breakdown is internally consistent when present. A self-consistent
   older breakdown is marked `breakdownMatch=stale`; it is not current category
   evidence and is omitted from display metadata and cache comparisons.
-- `status=mismatch` means a usage partition/total check failed or Cursor's
+- `status=mismatch` means a usage partition/total check failed or Grok Build's
   category sum disagreed with its own breakdown total. Inspect the individual
   checks before attributing it to provider accounting. Occupancy finishes
   (tool-call and TurnEnded/stop) validate against
@@ -313,7 +313,7 @@ Important fields:
 `finish:` is a compact duplicate of the usage sent to OpenCode (`v3*`) and of
 the counters behind it, labelled by where they come from:
 
-- `raw*` (only with `reason=stop`): Cursor's `TurnEnded` counters for the whole
+- `raw*` (only with `reason=stop`): Grok Build's `TurnEnded` counters for the whole
   held Run, plus `occupancyPrefixCache` (the prior turn's context).
 - `occupancy*` (tool-call boundaries with a snapshot,
   `source=occupancy-checkpoint-*`): `occupancyIn` is current `usedTokens - reported output` (zero for an empty snapshot),
@@ -345,7 +345,7 @@ prefix was recorded:
 | `sessionRealUsd` / `sessionBilledUsd` | Confirmed catalog-priced cost and accepted host charges for the OpenCode session (in memory, since provider start). |
 | `sessionEstimatedUsd` | Unconfirmed charges owned by Runs that have not supplied terminal counters. Only the matching Run's counters replace its estimates; interrupted Runs do not create credits against later Runs. |
 | `stepOutput` | Output accepted by this finish: a characters / 4 estimate on tool steps, or outstanding measured output at turn-end, bounded to occupancy with a one-token display minimum. Reasoning is estimated separately and reconciled within its owning Run. |
-| `sessionRealOutput` / `sessionReportedOutput` | Cursor's measured output and output accepted by host finishes. Estimates or the display minimum can make reported output higher; that surplus never reduces a later Run's output. |
+| `sessionRealOutput` / `sessionReportedOutput` | Grok Build's measured output and output accepted by host finishes. Estimates or the display minimum can make reported output higher; that surplus never reduces a later Run's output. |
 | `delivered` | Whether the stream consumer accepted the finish; ledger totals contain accepted finishes only. |
 | `pricing=unpriced` | The provider has no uniform rate for that catalog id and reports zero cost. This includes Auto (`default`), whose price can depend on the route and plan. |
 
@@ -360,7 +360,7 @@ overestimates cannot be retracted. Reasoning that no remaining output can carry
 is not attributed to later Runs, and the reported totals still describe only
 what was actually delivered. Output balances share the cost ledger's process
 lifetime and bounded session retention. Per-step output and tok/s remain
-approximate; `*Raw` retains Cursor's exact Run counters.
+approximate; `*Raw` retains Grok Build's exact Run counters.
 
 The ledger's `real` label refers to counters priced at catalog rates, not a
 reported invoice amount. Aggregate counters cannot identify per-call pricing
@@ -377,7 +377,7 @@ rawReadRatio = rawCacheRead / rawInput
 rawWriteRatio = rawCacheWrite / rawInput
 ```
 
-Captured Cursor Runs commonly report `rawCacheWrite=0`. This is an upstream
+Captured Grok Build Runs commonly report `rawCacheWrite=0`. This is an upstream
 value, not evidence that the provider dropped writes: the provider decodes
 `TurnEnded` field 4 (`turn_ended raw wire fields: … f4:wt0=`), and some models
 report it (gpt-5.6-luna sent `f4=8201` on a cold call). Where writes are 0,
@@ -387,7 +387,7 @@ internal model calls can process uncached text more than once.
 
 | Field | Interpretation |
 |---|---|
-| `priorContext` | Cursor `usedTokens` decoded from the checkpoint supplied at Run start. For a checkpoint reporting `usedTokens=0` after a cancelled plan handoff, usage retains the conversation's last measured occupancy, saved separately in the restart snapshot. The Run still sends the original checkpoint bytes. |
+| `priorContext` | Grok Build `usedTokens` decoded from the checkpoint supplied at Run start. For a checkpoint reporting `usedTokens=0` after a cancelled plan handoff, usage retains the conversation's last measured occupancy, saved separately in the restart snapshot. The Run still sends the original checkpoint bytes. |
 | `turnEnded=unavailable` | The Run ended without TurnEnded, so every `raw*` field reads `unavailable` and `rawReadVsPriorContext=n/a`. Continuity and context fields still describe the Run. A plan-handoff cancellation is the common case. |
 | `currentContext` | Latest known checkpoint `usedTokens` at Run end. |
 | `contextDelta` | Current minus prior occupancy. Negative values are possible after summarization/compaction; positive values include new user/tool/output context. |
@@ -398,17 +398,17 @@ internal model calls can process uncached text more than once.
 | `checkpointUpdates` | All non-empty checkpoints seen during this held Run. |
 | `tokenDetailUpdates` | Those checkpoints that included decodable token details. Zero explains a stale `checkpoint-previous-turn` source. |
 | `pumpPasses` | Number of provider pump invocations over the held Run. More than one is normal across tool continuations; it is not a model-call count. |
-| `steps=started/completed` | Cursor protocol step events. Useful activity evidence, but **not** a proven model-call count. |
-| `displayToolCalls` | Cursor display tool-start events. |
-| `execRequests` | Cursor exec/control requests, including provider-handled probes and host-tool requests. |
-| `perModelCallCache=unavailable` | Cursor did not expose a per-call cache split. This must remain unavailable unless the wire protocol supplies it. |
+| `steps=started/completed` | Grok Build protocol step events. Useful activity evidence, but **not** a proven model-call count. |
+| `displayToolCalls` | Grok Build display tool-start events. |
+| `execRequests` | Grok Build exec/control requests, including provider-handled probes and host-tool requests. |
+| `perModelCallCache=unavailable` | Grok Build did not expose a per-call cache split. This must remain unavailable unless the wire protocol supplies it. |
 
 Each `checkpoint: stored` line includes `context=used/max`, a compact
-`categories={...}` object of token counts and `characters={...}` with Cursor's
+`categories={...}` object of token counts and `characters={...}` with Grok Build's
 character count per category. Read these in timestamp order to locate the step
 where context composition changed. A token jump without matching character
 growth is the unexplained shape the [confirmation policy](checkpoint-occupancy.md)
-holds. Category names come from Cursor and can evolve.
+holds. Category names come from Grok Build and can evolve.
 
 ## Recognize common patterns
 
@@ -421,7 +421,7 @@ holds. Category names come from Cursor and can evolve.
 - fresh token details and `status=ok`;
 - non-zero cache read.
 
-The cache percentage can still be lower than another provider because Cursor's
+The cache percentage can still be lower than another provider because Grok Build's
 line aggregates the entire agent Run.
 
 ### Stable client prefix, low upstream reuse
@@ -432,7 +432,7 @@ line aggregates the entire agent Run.
 - low `rawReadRatio` and low `rawReadVsPriorContext`.
 
 This is the strongest evidence that the provider kept its observable prefix
-stable but Cursor's backend reported little reuse. The log cannot identify the
+stable but Grok Build's backend reported little reuse. The log cannot identify the
 backend cache key or the internal call that missed.
 
 Also check for `superseded-by-new-run` with `pending>0` immediately before the
@@ -472,7 +472,7 @@ percentage of a plan turn is billed uncached.
 - An approved SwitchMode, or a plan approval that changes the host's primary
   agent, cancels its Run: `host-agent-mode: cancelling Run for plan handoff`,
   then `connect error: code=canceled` and `Run cancellation acknowledged`.
-- Cursor sends no TurnEnded. That Run's `cache diagnosis:` line carries
+- Grok Build sends no TurnEnded. That Run's `cache diagnosis:` line carries
   `turnEnded=unavailable`. It has no measured cache ratio, and a missing ratio
   is not a miss.
 - The cancellation's last checkpoint reports `context=0/…` and

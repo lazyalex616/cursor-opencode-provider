@@ -20,7 +20,7 @@ can reconstruct exact context size from aggregate counters.
 
 ## Selection policy
 
-Keep Cursor's complete checkpoint byte-for-byte. Separately retain the last
+Keep Grok Build's complete checkpoint byte-for-byte. Separately retain the last
 accepted positive token-details field, as the existing restart snapshot already
 does for zero-token terminal checkpoints.
 
@@ -55,7 +55,7 @@ media changes bypass confirmation for the next positive reading only; a
 zero-token checkpoint, or one without token details, carries that reset forward
 on the conversation, so a Run resumed after a dropped connection still applies it. Media counts from the first
 measured checkpoint that arrives after the prompt or tool result carrying it,
-once Cursor has completed every delivered result. A checkpoint queued while the
+once Grok Build has completed every delivered result. A checkpoint queued while the
 tool ran cannot hold the image and does not consume the reset.
 For prompt images, the receipt boundary is captured before opening the Run;
 checkpoints received while its request waits for upload drain remain eligible.

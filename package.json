@@ -1,7 +1,7 @@
 {
   "name": "opencode-grokbuild-provider",
   "version": "0.16.4",
-  "description": "Use Grok Build (formerly Cursor) subscription models in OpenCode 2",
+  "description": "Use Grok Build subscription models in OpenCode 2",
   "type": "module",
   "license": "MIT",
   "author": "oakimov",
@@ -10,13 +10,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lazyalex616/cursor-opencode-provider.git"
+    "url": "git+https://github.com/lazyalex616/grokbuild-opencode-provider.git"
   },
-  "homepage": "https://github.com/lazyalex616/cursor-opencode-provider/tree/Opencode-GrokBuild-Provider#readme",
+  "homepage": "https://github.com/lazyalex616/grokbuild-opencode-provider/tree/grokbuild-opencode-provider#readme",
   "keywords": [
     "opencode",
     "opencode-plugin",
-    "cursor",
+    "grokbuild",
     "grok-build",
     "ai-sdk",
     "provider",

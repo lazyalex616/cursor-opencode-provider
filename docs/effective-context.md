@@ -1,8 +1,8 @@
-# Effective context of Cursor routes
+# Effective context of Grok Build routes
 
-Cursor CLI sends history without a client-side size check. Cursor's agent
+Grok Build CLI sends history without a client-side size check. Grok Build's agent
 harness summarizes what does not fit the window and keeps the current request.
-The provider does the same: a rebuilt history goes to Cursor as up to five
+The provider does the same: a rebuilt history goes to Grok Build as up to five
 earlier user turns (`prepend_user_messages`), never inside the request, and is
 not checked against the model's window.
 
@@ -19,7 +19,7 @@ records each such route's measured input limit. Only listed models are checked:
 - The history-import turn of a compaction cannot refuse, since compaction is
   what has to shrink. It keeps the newest messages that fit and puts
   `[N earlier message(s) omitted: over <model>'s measured context]` before them.
-- Both checks count the host system prompt once. It travels as Cursor's system-
+- Both checks count the host system prompt once. It travels as Grok Build's system-
   instructions rule and is not part of the seeded history; counting it again
   made rebuilds that fit fail with "prompt is too long" and imports drop
   messages they still had room for.
@@ -33,7 +33,7 @@ records each such route's measured input limit. Only listed models are checked:
    - The checkpoint's `token_details.used_tokens` is far below what was sent,
      inside the model's stated window.
 
-   Routes that work look different: Cursor summarizes in the turn
+   Routes that work look different: Grok Build summarizes in the turn
    (`summary_started`, `summary_archives` in the checkpoint) or accepts the
    whole input past its stated window.
 2. **Probe** with an operator credential, live, and keep the results in a
@@ -53,7 +53,7 @@ records each such route's measured input limit. Only listed models are checked:
    with the constant cutoff rounded down to the next 1,000. Add a comment with
    the date, the parameters sent and the observed cutoff, a test that exercises
    the entry, and a changelog line.
-5. **Recheck** an entry when Cursor changes the model's catalog entry (context
+5. **Recheck** an entry when Grok Build changes the model's catalog entry (context
    tier or variants), or when a listed model is reported to summarize. Remove
    the entry once the control and size probes show summaries or full recall.
    Results are per account, so note the account tier in the report.

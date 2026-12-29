@@ -18,8 +18,8 @@ Nothing in this repository starts a review. There is no pull-request, push, sche
 
 Run `python3 -B scripts/test-harness.py` for trusted local changes (`python -B`
 on Windows). `--diagnose` reports the detected OS, selected backend and missing
-prerequisites without installing anything or running tests. Cursor agent is
-optional: a Cursor VM and another Linux VM select from the same capabilities.
+prerequisites without installing anything or running tests. Grok Build agent is
+optional: a Grok Build VM and another Linux VM select from the same capabilities.
 
 An ordinary Linux user runs native checks when Bun, Node, Bash, Git, Python,
 zsh, OpenSSL and working user/mount/PID namespaces are available. macOS also requires a working
@@ -61,17 +61,17 @@ sandbox tests cover its own boundary. Windows runs those assertions in Linux.
 Archived evaluation tools leave `harnessHead` and `harnessDirty` null when Git
 provenance is unavailable; the instruction, support and checkout hashes remain.
 
-This command never performs a live Cursor request. Contributor PRs still use
+This command never performs a live Grok Build request. Contributor PRs still use
 `scripts/isolated-check.sh` and its separate live-test trust gate below.
 
 ## Manual review
 
-GitHub authentication for posting is a GitHub App installation token. `post` reads `REVIEW_APP_ID` and `REVIEW_APP_PRIVATE_KEY`, or `REVIEW_APP_PRIVATE_KEY_FILE` instead of the inline key. It signs a short-lived JWT and exchanges it for that app's installation token. Set `REVIEW_APP_INSTALLATION_ID` to the installation, or leave it unset to use the installation on the pull request's repository. The review author is the app's bot account. A client secret and the Cloud Agent `gh` login are not used for the review request. Pass `--token-env NAME` to `post`, `threads`, or `complete-resolutions.py` to use a GitHub personal access token (`ghp_` or `github_pat_`) from that environment variable instead of the App; the token is not a command-line argument. That credential is sent on every `gh` call the command makes, including thread listing and the reads before publication, and it wins over an ambient `GH_TOKEN` or `GITHUB_TOKEN`. Without that option the App installation token is the credential for those calls. The private key stays out of the check boundary below. `CURSOR_API_KEY` is a Cursor user API key from the [Grok Build API key setup guide](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key). It is used only for a live plugin test, and only after a separate trust decision. Passing tests is not that decision.
+GitHub authentication for posting is a GitHub App installation token. `post` reads `REVIEW_APP_ID` and `REVIEW_APP_PRIVATE_KEY`, or `REVIEW_APP_PRIVATE_KEY_FILE` instead of the inline key. It signs a short-lived JWT and exchanges it for that app's installation token. Set `REVIEW_APP_INSTALLATION_ID` to the installation, or leave it unset to use the installation on the pull request's repository. The review author is the app's bot account. A client secret and the Cloud Agent `gh` login are not used for the review request. Pass `--token-env NAME` to `post`, `threads`, or `complete-resolutions.py` to use a GitHub personal access token (`ghp_` or `github_pat_`) from that environment variable instead of the App; the token is not a command-line argument. That credential is sent on every `gh` call the command makes, including thread listing and the reads before publication, and it wins over an ambient `GH_TOKEN` or `GITHUB_TOKEN`. Without that option the App installation token is the credential for those calls. The private key stays out of the check boundary below. `CURSOR_API_KEY` is a Grok Build user API key from the [Grok Build API key setup guide](https://docs.grok.com/build/agents-window/security/api-keys#create-a-key). It is used only for a live plugin test, and only after a separate trust decision. Passing tests is not that decision.
 
-Launch a Cursor Cloud Agent on this repository with this instruction, substituting the pull request:
+Launch a Grok Build Cloud Agent on this repository with this instruction, substituting the pull request:
 
 ```text
-Review https://github.com/oakimov/cursor-opencode-provider/pull/N.
+Review https://github.com/lazyalex616/grokbuild-opencode-provider/pull/N.
 Follow .cursor/skills/review/SKILL.md and docs/pr-review.md.
 Read the diff, the files it changes, their callers, docs/review-rules.md, and the existing review threads.
 Run scripts/isolated-check.sh on that pull request.
@@ -559,16 +559,16 @@ bash scripts/configure-opencode.sh
 bun run live-test
 ```
 
-`configure-opencode.sh` is the only writer of the OpenCode config. It does not read or replace the caller's `OPENCODE_CONFIG_DIR`. For a local run the files are `.opencode-local/` (gitignored). `OPENCODE_REVIEW_HOME` puts config, cache, data, state, and temp under that directory instead. The config follows the OpenCode 2 shape: `$schema`, shell denied, env read and edit denied, an explore agent on the Cursor provider, and `plugins` set to one `plugins/cursor` directory. That directory's `index.js` imports this checkout's `dist/plugin-opencode2.js` and logs when OpenCode imports it and when `setup` runs. There is no `plugin` file URL, and no MCP servers or other providers.
+`configure-opencode.sh` is the only writer of the OpenCode config. It does not read or replace the caller's `OPENCODE_CONFIG_DIR`. For a local run the files are `.opencode-local/` (gitignored). `OPENCODE_REVIEW_HOME` puts config, cache, data, state, and temp under that directory instead. The config follows the OpenCode 2 shape: `$schema`, shell denied, env read and edit denied, an explore agent on the Grok Build provider, and `plugins` set to one `plugins/cursor` directory. That directory's `index.js` imports this checkout's `dist/plugin-opencode2.js` and logs when OpenCode imports it and when `setup` runs. There is no `plugin` file URL, and no MCP servers or other providers.
 
 OpenCode keeps the last matching permission rule. The broad read and edit allows come before the env denies, and `.env.example` is the last exception. External directories allow only this checkout and those private roots, by lexical path and by canonical path when those differ. Other temp directories are denied.
 
-`bun run live-test` runs OpenCode 2.x (`opencode run --standalone`, `dist/plugin-opencode2.js`) against `cursor/default` (`OPENCODE_LIVE_MODEL` overrides it), authenticated with `CURSOR_API_KEY`. The run must log `CURSOR_REVIEW_PLUGIN=<worktree plugin> version=` once and `CURSOR_REVIEW_PLUGIN_INIT count=1 path=<that plugin>` once; a missing, wrong, or duplicate plugin fails it. The assistant text must be exactly `pong`. Record `MODEL_STATS` per call, including `missing_calls`. Transcripts and native runtime scratch files share a per-run temporary directory that is removed on exit, including cancellation. Pre-existing files in the configured temp root are preserved. The deadline is GNU `timeout` or `gtimeout`. `LIVE_TEST_TIMEOUT` can name another executable that accepts `SECONDS COMMAND...`. When it is unset, the script exits 1 and says the deadline command is required. When `CURSOR_API_KEY` is unset the script prints `LIVE_TEST=skipped` and exits 0.
+`bun run live-test` runs OpenCode 2.x (`opencode run --standalone`, `dist/plugin-opencode2.js`) against `grokbuild/default` (`OPENCODE_LIVE_MODEL` overrides it), authenticated with `CURSOR_API_KEY`. The run must log `CURSOR_REVIEW_PLUGIN=<worktree plugin> version=` once and `CURSOR_REVIEW_PLUGIN_INIT count=1 path=<that plugin>` once; a missing, wrong, or duplicate plugin fails it. The assistant text must be exactly `pong`. Record `MODEL_STATS` per call, including `missing_calls`. Transcripts and native runtime scratch files share a per-run temporary directory that is removed on exit, including cancellation. Pre-existing files in the configured temp root are preserved. The deadline is GNU `timeout` or `gtimeout`. `LIVE_TEST_TIMEOUT` can name another executable that accepts `SECONDS COMMAND...`. When it is unset, the script exits 1 and says the deadline command is required. When `CURSOR_API_KEY` is unset the script prints `LIVE_TEST=skipped` and exits 0.
 
 Run that live test when a change affects plugin behavior: the provider, protocol, transport, session, entrypoints, tools, auth, or anything the unit tests do not execute against a real OpenCode process. Skip it for docs, rules, or a refactor the unit tests already cover, and say why. Record the OpenCode version and the plugin path in the private log. They do not go in the public review.
 
 When a diff touches compaction, `--live-compaction` uses the same trust gate
-to verify two summaries and recall on the original Cursor conversation on
+to verify two summaries and recall on the original Grok Build conversation on
 OpenCode 2.x. Record its exit and live results separately from the
 credential-free compaction probes. `COMPACTION_RETRY_CONTRACTS` injects failures
 through the subject's built provider in Node and checks the retried request,
@@ -609,7 +609,7 @@ actual Run request through different cache roots, warm reuse, same-timestamp
 atomic replacements, recovery after corrupt metadata, and missing metadata.
 Expected tuples and `max_mode`
 come from the synthetic discovery input. This check is independent of Bun's
-suite order and test hooks; it neither loads a native host nor contacts Cursor.
+suite order and test hooks; it neither loads a native host nor contacts Grok Build.
 `RETENTION_CONTRACTS` also exercises persistence immediately before, at and
 after expiry through load, maintenance and provenance, plus the fixed
 writer-temp window. It runs an existing default-policy test with long, short

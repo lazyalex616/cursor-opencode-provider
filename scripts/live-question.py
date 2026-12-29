@@ -23,7 +23,7 @@ SCRIPTS = Path(__file__).resolve().parent
 FIXTURES = SCRIPTS.parent / "eval" / "narration"
 PROMPT = ("get_setting() in loader.py re-reads settings.json on every call. I'd like to cache it. "
           "Have a look and ask me which way I want it done before you change anything.")
-DEFAULT_MODEL = "cursor/claude-opus-5-5"
+DEFAULT_MODEL = "grokbuild/claude-opus-5-5"
 DEFAULT_VARIANT = "High"
 EDIT_TOOLS = ("edit", "write", "apply_patch", "patch", "multiedit")
 WIRE_KINDS = ("marked", "unmarked", "negative", "text", "question")
@@ -429,8 +429,8 @@ def main():
     tree = Path(os.environ.get("OPENCODE_CONFIG_ROOT") or SCRIPTS.parent).resolve()
     model = os.environ.get("OPENCODE_LIVE_MODEL") or DEFAULT_MODEL
     variant = os.environ.get("OPENCODE_LIVE_VARIANT") or (DEFAULT_VARIANT if model == DEFAULT_MODEL else "")
-    if not re.fullmatch(r"cursor/[\w.-]+", model):
-        print("NARRATION_QUESTION=failed (select a Cursor model)", flush=True)
+    if not re.fullmatch(r"(?:grokbuild|cursor)/[\w.-]+", model):
+        print("NARRATION_QUESTION=failed (select a Grok Build model)", flush=True)
         return 1
     runs = os.environ.get("NARRATION_QUESTION_RUNS") or "1"
     if not re.fullmatch(r"[0-9]+", runs) or int(runs) < 1:

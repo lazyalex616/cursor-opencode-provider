@@ -16,11 +16,11 @@ Run this checklist for changes to CreatePlan, SwitchMode, file-tool substitution
 ## OpenCode 2.x model startup
 
 Use stock OpenCode 2.1.4 with the rebuilt local plugin and AI SDK entry. Isolate
-config, data and cache; use a working Cursor credential without changing the
+config, data and cache; use a working Grok Build credential without changing the
 operator's store. Enable provider debug logs for each run.
 
 1. With no `cursor-models.json`, immediately run a standalone request for an
-   available Cursor model. Verify `opencode2 models: ready` precedes the first
+   available Grok Build model. Verify `opencode2 models: ready` precedes the first
    Run and the response completes without `provider.no-route`.
 2. Repeat with the populated cache and compare startup with the cold run.
    Continue a conversation to verify checkpoint and frozen context continuity.
@@ -47,17 +47,17 @@ operator's store. Enable provider debug logs for each run.
 Use stock OpenCode 2.1.4 with the rebuilt plugin and provider, isolated host
 state, and debug logs. Configure a compaction model from another provider.
 
-1. Build a Cursor conversation, compact it, and retain recent Cursor messages
+1. Build a Grok Build conversation, compact it, and retain recent Grok Build messages
    after the summary. Confirm the next Run uses a new conversation id, the same
    conversation group, no old checkpoint, and the summary plus retained history.
    Continue once more: the new conversation and checkpoint stay warm.
-2. Fail a summary request. Confirm the next Cursor Run keeps its conversation
+2. Fail a summary request. Confirm the next Grok Build Run keeps its conversation
    and checkpoint. Repeat while a successful background summary is held but
    unused: preparing it alone must not invalidate the saved state. Apply that
    precomputed summary later and verify the rebase occurs then.
 3. Compact between host tool steps. Confirm completed results seed the new
    Run once and are never uploaded onto the pre-compaction held Run.
-4. Shut down after the successful compaction, before the next Cursor request,
+4. Shut down after the successful compaction, before the next Grok Build request,
    including with a held tool Run. Restart and verify compacted history replaces
    the old checkpoint. Exercise duplicate event observers across Locations and
    a late save from the retired conversation with deterministic fixtures.
@@ -66,10 +66,10 @@ state, and debug logs. Configure a compaction model from another provider.
 
 Keep the compaction and warm-continuation regressions passing in the full suite.
 
-## Native Cursor compaction continuity
+## Native Grok Build compaction continuity
 
 Run on stock OpenCode 2.x with the rebuilt plugin, isolated host state, and
-provider debug logs. Use Cursor's own summary path (not a foreign compaction
+provider debug logs. Use Grok Build's own summary path (not a foreign compaction
 model).
 
 1. Force a history import (for example after another model answered, or after
@@ -90,14 +90,14 @@ model).
    import; the approval switches to build at once; an edit deny still blocks
    that approval. A held turn that does not finish in time must not leave the
    compaction stuck.
-4. Compact after an unanswered promoted steer and after a request Cursor never
+4. Compact after an unanswered promoted steer and after a request Grok Build never
    checkpointed that was followed by a host note or tool media. Confirm the
    import does not discard the steer, imports the request once, and fails if
    trimming would drop that request.
-5. Trigger a model-provider content refusal that Cursor shapes like
+5. Trigger a model-provider content refusal that Grok Build shapes like
    unauthenticated/login. Confirm the host sees a refused / content-filter
    failure, no token renewal, and no prompt to reconnect.
-6. Reopen a session with a saved Cursor checkpoint and run `/compact` before
+6. Reopen a session with a saved Grok Build checkpoint and run `/compact` before
    sending another prompt. Confirm one `summarize_action` uses that checkpoint
    and the selected model variant, and the host stores the summary.
 
@@ -106,7 +106,7 @@ model).
 Install and leftover-dump cleanup: [OpenCode 2.x setup](./opencode-2.md) ([safe transition](./opencode-2.md#safe-transition)).
 
 1. Load only the 2.x plugin in stock 2.x: `opencode-grokbuild-provider` (no subpath) from npm, or a local build (prefer a dedicated `OPENCODE_CONFIG_DIR`; for a local build use a `$OPENCODE_CONFIG_DIR/plugins/<name>/` package directory, not a bare `.js` path).
-2. Confirm Cursor auth + models: `/connect` → Cursor, then Cursor models in the picker (in-memory `ctx.provider` inventory). There must be no leftover `providers.cursor` in `opencode.json`. Filter picker by provider Cursor if needed (`time.released` is `0`).
+2. Choose Grok Build in `/connect`. Verify that the picker shows one `grokbuild` catalog and that a saved `cursor/<model>` selection resolves with the original sign-in. Inspect the in-memory `ctx.provider` inventory and check that the plugin has not written a generated model map to `opencode.json`.
 3. Enter plan mode (Tab to Plan, or ask the model to switch). If the model uses SwitchMode from the build agent, that Run should end and a Plan-agent turn should start (`host-agent-mode: switched`); CreatePlan belongs in that Plan turn.
 4. Verify the plan is written to the Plan directory, the plan appears in the transcript before the advertised `question` approval prompt, and the session is the Plan agent.
 5. Answer No: end the turn and remain in plan mode. Answer Yes: verify the native build-agent continuation and one implementation. Also check a manual switch to build: `host-agent-mode: host left plan agent`, `cursorMode=agent`, and implementation follows the plan.
@@ -129,7 +129,7 @@ Run on stock OpenCode 2.x after the plan-approval checks above.
 
 ## Tool and history boundaries
 
-1. Switch to Cursor on a text-only turn after a tool returned an image and the user attached another. Check both payloads, zero automatic save calls or files, and no repeat on the next turn with a covering checkpoint. Explicitly attach the same image again and verify delivery.
+1. Switch to Grok Build on a text-only turn after a tool returned an image and the user attached another. Check both payloads, zero automatic save calls or files, and no repeat on the next turn with a covering checkpoint. Explicitly attach the same image again and verify delivery.
 2. Check generated images, concurrent generations and an explicit workspace target with matching input bytes. A declined write must not be reported as saved. An opted-in cache copy still requires authorization.
 3. Verify a real edit has one executable call. A refused edit without a host write has one notice and no hosted tool result. Switch providers with existing display records, keep adjacent local calls and check that stored history is unchanged.
 4. Interrupt after a delivered search and a late cancellation for the same id. Rebuild only from complete results. Early, unknown or mixed notifications and incomplete history must not enable recovery.
@@ -155,7 +155,7 @@ For each choice, start from a fresh plan-mode session:
 - **Approve and execute**: one success, plan mode exits, one follow-up execution starts.
 - **Refine plan**: tool returns error, message says refinement was requested, plan mode stays enabled, no execution starts.
 - **Dismiss/cancel**: tool returns error, message says not approved/cancelled (not “refinement requested”), plan mode stays enabled, no execution starts.
-- Host denials/rejections map to Cursor's user-reject reason.
+- Host denials/rejections map to Grok Build's user-reject reason.
 
 Capture transcript and side effects; confirm no retries/duplicate follow-ups.
 
@@ -164,7 +164,7 @@ Capture transcript and side effects; confirm no retries/duplicate follow-ups.
 Use controlled transport/host-callback failures for these supporting checks;
 then exercise the successful handoff in the stock host's interactive session.
 
-1. Fail delivery of an approved CreatePlan reply. Verify recorded Cursor mode stays in plan mode and no implementation or native build-agent switch is queued.
+1. Fail delivery of an approved CreatePlan reply. Verify recorded Grok Build mode stays in plan mode and no implementation or native build-agent switch is queued.
 2. Deliver the approval successfully. Verify the native switch waits for the owning Run to end and starts exactly one implementation turn.
 3. Trigger overlapping native-agent switch flushes for one session. Verify at most one host callback runs at a time.
 4. Queue a replacement while the callback is pending. Verify completion or failure of the older callback preserves the replacement and its Run ownership, and releases the callback lock so the replacement can run.
@@ -172,7 +172,7 @@ then exercise the successful handoff in the stock host's interactive session.
 ## OCP host capabilities and continuations
 
 Run on stock MiMo, Kilo, Pi, OMP, and DSH through OCP, using the shared
-[Cursor + OCP self-verify checklist](https://github.com/oakimov/opencode-plugin-compat/blob/main/docs/guides/cursor-ocp-self-verify.md).
+[Grok Build + OCP self-verify checklist](https://github.com/oakimov/opencode-plugin-compat/blob/main/docs/guides/cursor-ocp-self-verify.md).
 
 1. Exercise each available question, todo, helper, plan-review, and image-save capability. Skip only unavailable capabilities; an unanswered question or unexercised image save is not a pass.
 2. Verify todo snapshots preserve completed entries and leave no exercised item open at the end. Check both stored task status and the live task display: completing a task must show a checked row, including after row reordering; cancelling a task must not appear as completion. Verify helper output reaches the parent once.
@@ -183,11 +183,11 @@ Run on stock MiMo, Kilo, Pi, OMP, and DSH through OCP, using the shared
 
 ## Pi generic-provider isolation
 
-1. Configure a generic/non-Cursor OpenCode provider through pi-bridge.
-2. Start stock Pi with no Cursor provider installed.
+1. Configure a different OpenCode provider through pi-bridge.
+2. Start stock Pi with no Grok Build provider installed.
 3. Verify generic provider/model registration and one text + one tool-loop turn.
-4. Verify no Cursor host tools are imported/registered and no missing-Cursor error is logged.
-5. Configure a provider whose name merely contains “cursor”; verify Cursor tools still do not activate.
+4. Verify no Grok Build host tools are registered and the log has no errors about a missing Grok Build installation.
+5. Configure providers whose names contain `grokbuild` or `cursor` as a substring. Check that Grok Build tools stay inactive.
 
 ## Catalog/cache diagnostics
 
@@ -230,7 +230,7 @@ Use `docs/cache-log-runbook.md` for exact fields and handoff evidence.
 
 ## OpenCode 2.x early steers and Stop
 
-1. While Cursor waits on a known background job, send a plain-text steer without
+1. While Grok Build waits on a known background job, send a plain-text steer without
    files or skills. Verify its answer arrives before the job ends and only once.
 2. Send a queued message, change it to steer, and verify the same behavior. A
    message that cannot be admitted early must remain available at the host boundary.

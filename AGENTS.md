@@ -1,7 +1,7 @@
 # opencode-grokbuild-provider
 
-OpenCode 2 plugin and AI SDK `LanguageModelV3` provider for Grok Build (formerly
-Cursor) through Cursor's Connect-RPC agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
+OpenCode 2 plugin and AI SDK `LanguageModelV3` provider for Grok Build
+through its Connect-RPC agent protocol. TypeScript ESM; Bun installs/tests; `tsc` builds `dist/`.
 
 ## Working conventions
 
@@ -35,7 +35,7 @@ Cursor) through Cursor's Connect-RPC agent protocol. TypeScript ESM; Bun install
   resolves the client version its own cache root (`withTempHostCache` or
   `useTempHostCache`, `test/host-cache.ts`). Node test scripts
   import `test/node-tmpdir.mjs` first for the TMPDIR guard.
-- Tests never read the operator's credentials or reach Cursor. `test/preload.ts`
+- Tests never read the operator's credentials or reach Grok Build. `test/preload.ts`
   points the credential store (`XDG_DATA_HOME`) into the run's TMPDIR, clears
   `OPENCODE_AUTH_CONTENT`, fixes `CURSOR_CLIENT_VERSION`, and refuses every
   `fetch`, redirect and socket that leaves the machine (`test/network-guard.ts`);
@@ -68,7 +68,7 @@ this package never imports, detects, or depends on them.
   and neutral structural contracts installed before load:
   `opencode.host.path-bridge`, `opencode.host.event-bridge`, `opencode.host.skills`
   (all through `Symbol.for`). Their shapes must not identify the installer.
-- Advertise canonical schemas → normalize Cursor arguments → validate →
+- Advertise canonical schemas → normalize Grok Build arguments → validate →
   execute/replay. Required fields must be complete before validation. Gate on
   the current advertised/permitted capabilities, never a host or model id.
 - Without a bridge, use native OpenCode cache/data/config paths and remain fully
@@ -89,8 +89,8 @@ bun test
 bun run test:coverage      # CI's lcov run, with copied-module records stripped
 bun run test:node-http2     # build + Node transport regressions
 bun run check:pricing      # fixture coverage, not live regeneration
-bun run generate:pricing   # live Cursor pricing/context metadata
-bun run generate:images    # live-test image input of untested Cursor models
+bun run generate:pricing   # live Grok Build pricing/context metadata
+bun run generate:images    # live-test image input of untested Grok Build models
 ```
 
 The executable publish surface is `dist/`; rebuild before testing a local
@@ -156,13 +156,13 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   no disk memo or legacy-host fallback. GetServerConfig telemetry defaults off.
 - Serialize every response-required write and await drain. A buffered failure
   is ambiguous delivery and cannot be replayed, except a compaction import,
-  whose attempts each seed their own conversation. An answer Cursor sent before
+  whose attempts each seed their own conversation. An answer Grok Build sent before
   reading the whole request is the failure to report. There is no upload deadline;
   errors, Run termination and the 120 s inbound read-idle watchdog settle waits.
-- Run messages of 1 KiB or more are gzipped like Cursor CLI's, with async
+- Run messages of 1 KiB or more are gzipped like Grok Build CLI's, with async
   `zlib.gzip` and in write order: a Run stream's `write` returns a promise
   while a message waits for compression. The opening request is compressed
-  before its stream opens, so it is written before Cursor can answer. A gzip
+  before its stream opens, so it is written before Grok Build can answer. A gzip
   refusal is resent uncompressed once, only from the pass that opened the Run
   while it is replay-safe, and latches that origin uncompressed for the
   process. Fake Run servers decode frames with `decodeFramePayload`.
@@ -177,17 +177,17 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   must work after `end()`. Retiring a cached connection must let siblings drain,
   never destroy them. Direct and proxy connections use `maxSessionMemory: 256`.
   Idle sessions are unref'd; live streams and health-check pings hold a ref.
-- Like Cursor CLI, ping a cached direct connection before a Run only after 10 s
+- Like Grok Build CLI, ping a cached direct connection before a Run only after 10 s
   (wall clock) without a connect, ping reply, response or data; never ping a
   proxy one. A Run on an unpinged connection resends its frames once, on a new
-  connection, only if Cursor sent no response headers and refused the stream,
+  connection, only if Grok Build sent no response headers and refused the stream,
   sent a GOAWAY that excludes it, or the transport was lost (decided at the
   stream's first terminal event). Compaction Runs always ping, through a proxy
   too, and never resend. Do not background-ping idle connections
   (`pingIdleConnection`): connect-node's verify-on-reuse path is what we already
   do, its default for idle ping is off, and a periodic ping would keep warm
   sockets the unref-idle model deliberately drops.
-- Decode Cursor's error title/detail and retry verdict like Cursor CLI: required
+- Decode Grok Build's error title/detail and retry verdict like Grok Build CLI: required
   actions, final error codes, `isRetryable: false` and bare `permission_denied`
   end the turn. Final and auth failures reach the host as `APICallError` with
   `x-should-retry: false`, a status below 500 and a message without host
@@ -232,7 +232,7 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   all text, unlike a title's. Title/summary helpers
   cannot supersede a held tool Run.
 - Compaction/rebase discards old checkpoints/blobs, transfers stable workspace
-  context/comparison state and admits a new baseline. Direct Cursor model
+  context/comparison state and admits a new baseline. Direct Grok Build model
   switches keep the conversation. Foreign-provider history rebuilds with every
   tool result; oversized foreign or completed-result seeds fail before opening
   with a host-shaped 413 so the host compacts.
@@ -242,7 +242,7 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   A >100 MiB or incomplete transfer graph warns and warm-reuses; it never remints.
   Track the host notes the checkpoint holds (field 22), across turns, deduplicated
   and bounded, and send them again when it is replaced. A note counts as held once
-  Cursor took it and a changed checkpoint followed; until then its Run owns it. A reset saves steer receipts, waiting notes
+  Grok Build took it and a changed checkpoint followed; until then its Run owns it. A reset saves steer receipts, waiting notes
   and shell watches with the new conversation before its Run opens.
 - Skip a history image only when the checkpoint being sent is known to hold it
   (`sent-history-images.ts`; hashes per conversation id + checkpoint SHA-256,
@@ -269,18 +269,18 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
 - Respect `tool_requests_listed` when emitting parallel calls. Early edit rows
   predict the remapped host tool, open none when the edit's private read goes
   to the host, complete with a hand-off note when the call runs as another
-  host tool, take Cursor's own `EditResult` when Cursor finishes the edit
+  host tool, take Grok Build's own `EditResult` when Grok Build finishes the edit
   without a write, complete unfailed when another call's exec ends the step
   first, close as unfinished only when the Run ends and as failed with the
   refusal reason when the exec is refused, and retain routing after Run
   closure/restart so a late result can rebuild
-  from history. An edit Cursor fails after its host read, with no row open,
-  gets a failed row with Cursor's error.
+  from history. An edit Grok Build fails after its host read, with no row open,
+  gets a failed row with Grok Build's error.
 - In a step with a file change, keep `tool_call_started` order
   (`src/step-order.ts`): later calls wait for it, and it waits for earlier
   calls already running or held. Hold the exec frame, owed (heartbeats,
   fresh-turn cancel), and dispatch it again in a later host step; release only
-  on its result, Cursor's completion or abort, never a timer. A host refusal or
+  on its result, Grok Build's completion or abort, never a timer. A host refusal or
   interruption of the change cancels its followers. A released step books nothing.
 - Drain a held Run before a fresh user turn. A result's delivery records
   `unsavedResults` in turn provenance until a checkpoint holds it; once its Run
@@ -294,7 +294,7 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   checkpoint: the host marks its result, or ends a stopped shell's error with a
   fixed line. Never replay side effects after the
   replay barrier or treat EOF as successful `stop`.
-- Retry like Cursor CLI's Run loop: an attempt without its own checkpoint
+- Retry like Grok Build CLI's Run loop: an attempt without its own checkpoint
   resumes the turn's latest eligible one. Delivered tool results and follow-up
   user messages revoke earlier checkpoints; queued frames use receipt order.
   Stateful barriers survive host tool steps. Two resumed attempts that stream
@@ -305,37 +305,37 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   exec has a completed result and no opaque activity occurred. A read the
   provider answered itself (`recordProviderAnswer`) needs none: a host shell's
   terminal record (AwaitShell polls), a missing target's typed result, the
-  bare-status refusal of a force-background request or a write of Cursor's own
+  bare-status refusal of a force-background request or a write of Grok Build's own
   spilled output (`agent-tools/`). A spill write never claims its call, and a
-  read of the spilled file still refuses: history lacks those bytes. A
-  Cursor-run AwaitShell is accounted for only when its started and completed
+  read of the spilled file still refuses: history lacks those bytes. An
+  AwaitShell run by Grok Build is accounted for only when its started and completed
   frames strictly match a timed-out wait or a full-length sleep (`cursorWait`). A new
   file's empty edit read or a Task attachment read needs its call's host result
   instead (`historyCoverage`). Refusals and other answers still need a result,
   and any answer in the cut attempt except a spill write stays a barrier.
   Include all completed tool steps; never resume their earlier checkpoint. Other barriers
-  stay final. Cursor's `user_message_appended` echo of the Run's own delivered
+  stay final. Grok Build's `user_message_appended` echo of the Run's own delivered
   steer or host note (its `message_id` and text, nothing else) stays a stateful
   barrier but is not opaque: decide at rebuild time that the seeded prompt
   holds each one (a promoted steer's copy at its boundary; a note's text, or a
   note the Run still tracks and carries over).
   Missing-blob recovery is limited to the initial control-only checkpoint path
   (`isSoleControlFrame`); unknown/mixed frames keep the normal replay barrier.
-- A delivered result admits later checkpoints only after Cursor completes its
-  call id. Results without one can never be acknowledged: Cursor's copies of a
+- A delivered result admits later checkpoints only after Grok Build completes its
+  call id. Results without one can never be acknowledged: Grok Build's copies of a
   Run's input images (matched by content hash) need no completion; a generated
   image's write takes its one open GenerateImage call id. Keep every other
   uncorrelated result waiting. Input images still save through
   `cursor_image_save`; a name taken by other bytes, on disk, staged or reserved
   by a save still waiting for permission, moves to the first free
   `<name>-<hash12>[-<n>]<ext>`, reported in the WriteResult; never overwrite.
-- Cursor CLI fires an input image's copy and ignores its result. Answer it when
+- Grok Build CLI fires an input image's copy and ignores its result. Answer it when
   staged; the save step stays `answered` (not owed, no heartbeat, writes
   nothing). A clean close while only answered steps remain, or after their
   result was delivered and before the pump plays the queue, keeps the Run and
   its queued frames; anything owed still closes it. `classify` never closes an
   answered step on an ended stream, announced or not.
-  A Run Cursor ended (`isClosed()`, which includes a finished response before
+  A Run Grok Build ended (`isClosed()`, which includes a finished response before
   the stream closes) takes no further replies or injected notes; notes wait
   for the next user turn. A declined or failed copy, or one saved under another
   name, gets a note naming the path the model knows.
@@ -368,7 +368,7 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   promoted steer. When adopting an import, retain answered receipts only for
   host copies already observed at their boundary and included in the imported
   seed. After compaction, omit only the first matching host
-  `<conversation-checkpoint>` wrapper, and only when Cursor updated its
+  `<conversation-checkpoint>` wrapper, and only when Grok Build updated its
   checkpoint for the summary; otherwise send the host summary. Deliver all
   pending user messages in order.
 
@@ -384,15 +384,15 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   pagination alone is not truncation. Reject whole-file writes/overwriting Add
   File patches that echo incomplete content; allow targeted source edits.
   Resolve relative grep/glob/directory paths against the workspace. Shell stdout
-  reaches Cursor verbatim, as Cursor CLI sends it; a `cd` changes its paths.
-  A failed host shell call's text reaches Cursor once, as stderr, not as stdout.
+  reaches Grok Build verbatim, as Grok Build CLI sends it; a `cd` changes its paths.
+  A failed host shell call's text reaches Grok Build once, as stderr, not as stdout.
 - `WriteArgs.file_bytes` and `encoding_hint` are content. Private legacy-edit
   reads need complete correlated content after the exact host-authorized read,
   including workspace files and external/symlink-escaped files. Final mutation remains a host edit/patch.
 - AskQuestion is an interaction query, not an exec. Preserve CLI option/freeform,
   rejection and synchronous/async behavior; async completion echoes the original
   argument bytes. Bridge only through an advertised permitted `question`.
-- Write plans as plain markdown in host-native locations, never Cursor's plan
+- Write plans as plain markdown in host-native locations, never Grok Build's plan
   store. Display records do not execute tools. Writing a plan does not ask;
   leaving approved plan mode to execute does. Show the plan in the transcript
   before asking; Yes starts build, No/dismissal ends the owning turn and keeps
@@ -406,8 +406,8 @@ is no OpenCode 1.x entrypoint (`./plugin`, `./plugin/v2`) and no
   rules and hands its switch over: 2.x selects at once. Same-mode switches auto-approve. Entering plan needs no execution gate.
 - Advertise image input only where `src/image-input-data.ts` records that the
   model's Run read the probe image; anything else is text-only. Never use
-  Cursor's `supports_images` or a hardcoded model id. Send Cursor every image
-  the host passes, like Cursor CLI.
+  Grok Build's `supports_images` or a hardcoded model id. Send Grok Build every image
+  the host passes, like Grok Build CLI.
 - Generated images arrive through binary write execs; display image data is
   preview only. Gate GenerateImage approval on advertised `cursor_image_save`.
   Stage bytes behind a single-use opaque `cursor_image_save` id,
@@ -432,13 +432,13 @@ the tokens 2.x prices, so both projections must agree without host detection. Do
 attribution or bill unpriced Auto. Use the [log runbook](docs/cache-log-runbook.md)
 for cache, token and billing claims.
 
-Plan usage limits (2.x) come from Cursor IDE's `DashboardService`
+Plan usage limits (2.x) come from Grok Build IDE's `DashboardService`
 (`GetCurrentPeriodUsage`, `GetPlanInfo`) on `apiBaseURL`; recent spend from its
 `GetFilteredUsageEvents`, paged over a fixed window and kept only when the
-pages add up to Cursor's count. A usage answer without `planUsage` (Cursor
+pages add up to Grok Build's count. A usage answer without `planUsage` (Grok Build
 CLI's Enterprise branch) is completed by the dashboard's `GET
 /api/usage-summary` on the website URL, as CodexBar reads it: the same token as
-Cursor's web session cookie, no redirects, `teamId` from `GetMe` (Cursor CLI's
+Grok Build's web session cookie, no redirects, `teamId` from `GetMe` (Grok Build CLI's
 `/usage` team) when it names one; lanes from `individualUsage.plan`,
 else `overall`, else `teamUsage.pooled`; any failure keeps the RPC snapshot.
 An empty RPC billing cycle is no cycle. One account-keyed snapshot (hash of the token's
@@ -450,20 +450,20 @@ and `solid-js`, the RPC definition and transport-free modules.
 ## HARD STOP — release / version bump / tag gate (non-optional)
 
 Publish to npm only as `opencode-grokbuild-provider`, from the
-`Opencode-GrokBuild-Provider` branch, with the maintainer's approval. Every
+`grokbuild-opencode-provider` branch, with the maintainer's approval. Every
 release follows the procedure below.
 
 **Do not edit the package version, create/push a `v*` tag, or publish until all
 steps 1–5 below succeed in this turn.** CI or a previous run cannot replace them.
 
-1. Run `bun run generate:pricing` against live Cursor docs.
+1. Run `bun run generate:pricing` against live Grok Build docs.
 2. Resolve every unmapped display name in `DISPLAY_NAME_TO_MODEL_ID` or
    `SKIP_DISPLAY_NAMES` (`scripts/generate-cursor-pricing.ts`); add wire ids to
    `test/fixtures/cursor-pricing-models.txt` and regenerate until exit 0.
 3. Run `bun run check:pricing` successfully. Commit mapping/fixture/generated
    `src/pricing-data.ts` changes **before** the version bump commit.
-4. Run `bun run generate:images` with a Cursor credential. It live-tests each
-   model Cursor lists once, when it has no recorded result; it does not retest
+4. Run `bun run generate:images` with a Grok Build credential. It live-tests each
+   model Grok Build lists once, when it has no recorded result; it does not retest
    recorded models (`--model <id>` or `--all` do, on request) or remove ids the
    account does not list (`--prune` does). A failed or unclear probe changes
    nothing: an untested model is tried again by the next run, and a retested

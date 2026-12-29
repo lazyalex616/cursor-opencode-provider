@@ -19,7 +19,7 @@ import plugin, {
   type DesktopWindowContext,
 } from "@opencode/plugin"
 import ui, { type DesktopUiNode } from "@opencode/ui"
-import { CURSOR_PROVIDER_ID } from "../shared.js"
+import { isGrokBuildProvider } from "../shared.js"
 import type { UsageState } from "../usage-cache.js"
 import {
   usageView,
@@ -324,7 +324,7 @@ export function setupDesktopUsage(ctx: DesktopWindowContext): void {
     }
   }
 
-  const isCursorModel = () => Composer.Model()?.providerId === CURSOR_PROVIDER_ID
+  const isCursorModel = () => isGrokBuildProvider(Composer.Model()?.providerId)
 
   const load = (refresh = false) => {
     if (disposed) return
