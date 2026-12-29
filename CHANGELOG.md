@@ -6,6 +6,8 @@
 
 - Switching Grok Build accounts no longer empties the model list. The previous list stays until the new account's models load, and a failed load is retried within seconds.
 - Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
+- Switching projects in Desktop or the terminal now shows the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view.
+- Switching back to the original selection before a lookup finishes now keeps the right account and allowance. Concurrent reads of the same allowance across projects share one request.
 
 ## [0.17.0] - 2026-12-29
 

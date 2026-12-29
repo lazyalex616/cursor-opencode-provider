@@ -12,8 +12,10 @@ useTempHostCache()
 const INSTALLER_FIXTURE = `var x="https://downloads.cursor.com/lab/2026.07.09-a3815c0/";`
 const EXPECTED_ENDPOINT = `https://${CURSOR_API_HOST}${SERVER_CONFIG_PATH}`
 
+// A token without a subject is its own cache key. Keep it stable across clock ticks.
+const issuedAt = Math.floor(Date.now() / 1000)
 function fakeJwt(ttlS: number): string {
-  const payload = { exp: Math.floor(Date.now() / 1000) + ttlS }
+  const payload = { exp: issuedAt + ttlS }
   return `header.${btoa(JSON.stringify(payload))}.sig`
 }
 

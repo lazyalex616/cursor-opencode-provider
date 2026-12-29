@@ -79,6 +79,10 @@ export async function registerCursorUsage(
   let watching: { readonly key: string; readonly stop: () => void } | undefined
   /** Bumped whenever the followed account changes; a read that ends after a bump is stale. */
   let generation = 0
+  // Returning to A while B is still checking membership keeps A's watch
+  // and generation. Remember which lookup confirmed it most recently.
+  let lookup = 0
+  let confirmed = 0
   /** Bumped synchronously on every credential change, before any lookup can resolve. */
   let connection = 0
   let expiry: ReturnType<typeof setTimeout> | undefined
@@ -151,6 +155,7 @@ export async function registerCursorUsage(
    */
   const read = async (maxAgeMs: number, ignoreBackoff = false, restarted = false): Promise<UsageState> => {
     if (!enabled || disposed) return { snapshot: null, disabled: true }
+    const order = ++lookup
     const started = connection
     const beforeLookup = generation
     const overtaken = () => connection !== started && !disposed
@@ -163,7 +168,7 @@ export async function registerCursorUsage(
       token = await requireCursorAccessToken(ctx.integration)
     } catch (error) {
       // A failed lookup of the previous login says nothing about the current one.
-      if (overtaken() || (beforeLookup !== generation && watching)) return retry()
+      if (overtaken() || ((beforeLookup !== generation || order < confirmed) && watching)) return retry()
       if (error instanceof CursorAuthError && error.code === "no_credential") {
         // No account: another process's writes to the last one's usage are not news.
         unfollow()
@@ -183,7 +188,8 @@ export async function registerCursorUsage(
       if (overtaken()) return retry()
     }
     // A lookup that resolved the previous login or selection must not reclaim the watch.
-    if (beforeLookup !== generation && watching?.key !== usageAccountKey(token, teamId).key) return retry()
+    if ((beforeLookup !== generation || order < confirmed) && watching?.key !== usageAccountKey(token, teamId).key) return retry()
+    confirmed = Math.max(confirmed, order)
     follow(token, teamId)
     const account = generation
     const checkAccount = () => {

@@ -17,6 +17,7 @@ const SIGN_IN = login.methods
 module.exports = plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Servers = ctx.GetService("Servers")
+  const Composer = ctx.GetService("Composer")
   const Store = ctx.GetService("Store")
   const Dialog = ctx.GetService("Dialog")
   const Menu = ctx.GetService("Menu")
@@ -37,6 +38,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const tr = (zh, en) => locale() === "zh" ? zh : en
   const translated = (data, field) =>
     data && (data[field + tr("Zh", "En")] || data[field]) || ""
+  const location = () => ({ server: Servers.Current() || undefined, directory: Composer.Directory() || undefined })
+  let scope = location()
   let rawView = null
   let failed = false
   // Providers whose last list request failed. The rows already shown stay.
@@ -72,17 +75,17 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // The RPC answer wraps the method output; events carry it as their data.
   const unwrap = (value) => value && typeof value === "object" && "output" in value ? value.output : value
-  const payload = (event) => {
-    const data = event && event.data
-    return data && data.boot ? data : data && data.data
+  const payload = event => {
+    if (event?.serverId && event.serverId !== scope.server) return
+    return stream.eventData(event, scope.directory, run => task.spawn(run))
   }
   // A change can wait for a configuration sync, longer than an ordinary read.
   const call = async (method, input = {}, options) => {
-    const res = await Server.RpcAsync("quota", method, input, options)
+    const res = await Server.RpcAsync("quota", method, input, { ...scope, ...options })
     if (!res.ok) throw new Error(res.error || tr("额度服务未就绪", "Quota service unavailable"))
     return unwrap(res.json) || {}
   }
-  const stream = channel({
+  const subscribe = () => channel({
     read: method => call(method),
     view(next, restart) {
       rawView = next
@@ -108,24 +111,47 @@ module.exports = plugin.defineWindow((ctx) => {
     },
     offline() { failed = true; panel.Fire() },
   })
-  const { acceptList, loadView } = stream
+  let stream = subscribe()
+  const loadView = method => stream.loadView(method)
   const loadList = (provider, force = false) =>
     stream.loadList(provider, () => call("accounts", { provider, force }), () => {
       unread.add(provider)
       if (dialogProvider === provider) changed.Fire()
     })
 
-  Server.OnEvent("rpc.quota.updated").Connect((event) => stream.acceptView(payload(event)))
-  Server.OnEvent("rpc.quota.accounts").Connect((event) => acceptList(payload(event)))
-  Server.Connected.Connect((up) => {
-    if (!up || disposed) return
+  Server.OnEvent("rpc.quota.updated").Connect(event => stream.acceptView(payload(event)))
+  Server.OnEvent("rpc.quota.accounts").Connect(event => stream.acceptList(payload(event)))
+  function follow(reconnect = false) {
+    if (disposed) return
+    const next = location()
+    const moved = scope.server !== next.server || scope.directory !== next.directory
+    if (!reconnect && !moved) return
+    const reset = moved && (scope.server !== next.server || !rawView || rawView.locationScoped)
+    scope = next
+    if (reset) {
+      // Drop in-flight reads as well as rows: even a return to the same
+      // directory must ignore an answer from an earlier visit.
+      stream.dispose()
+      stream = subscribe()
+      rawView = null
+      failed = false
+      saving.clear()
+      unread.clear()
+      picker++
+      if (signIn && signIn.server !== next.server) stopSignIn()
+      panel.Fire()
+      changed.Fire()
+    }
     const shown = picker
     task.spawn(async () => {
+      if (disposed || scope !== next) return
       await loadView()
-      // A hub restart or a new picker has already scheduled its own read.
-      if (picker === shown && dialogProvider && !signIn && Dialog.IsOpen("accounts")) await loadList(dialogProvider)
+      if (scope === next && !disposed && (reconnect || reset) && picker === shown &&
+          dialogProvider && !signIn && Dialog.IsOpen("accounts")) await loadList(dialogProvider)
     })
-  })
+  }
+  App?.RouteChanged?.Connect(() => follow())
+  Server.Connected.Connect(up => { if (up) follow(true) })
   task.spawn(() => loadView())
   const keepalive = () => {
     task.delay(KEEPALIVE_S, () => {
@@ -186,7 +212,7 @@ module.exports = plugin.defineWindow((ctx) => {
       Toast.Error(tr("当前 OpenCode 服务无法添加账号", "Cannot add accounts on this OpenCode server"))
       return
     }
-    const scope = { server, directory: ctx.GetService("Composer").Directory() || undefined, timeout: 30 }
+    const scope = { server, directory: Composer.Directory() || undefined, timeout: 30 }
     const route = `/api/integration/${method.integrationID}/connect/oauth`
     const flow = { provider, server, target }
     signIn = flow
@@ -245,12 +271,12 @@ module.exports = plugin.defineWindow((ctx) => {
     const server = Servers.Current(), shown = picker
     const current = () => !disposed && picker === shown && Servers.Current() === server && Server.CanWrite() && Server.IsLive()
     if (!current() || signIn || saving.has(provider) || dialogProvider !== provider) return
-    const options = { server, directory: ctx.GetService("Composer").Directory() || undefined, timeout: 30 }
+    const options = { server, directory: Composer.Directory() || undefined, timeout: 30 }
     saving.set(provider,row)
     try {
-      const result = await actions.remove({provider,row,tr,current,update:acceptList,
+      const result = await actions.remove({provider,row,tr,current,update:stream.acceptList,
         confirm:(title,body,confirmLabel)=>Dialog.ConfirmAsync({title,body,confirmLabel,cancelLabel:tr("取消","Cancel"),destructive:true}),
-        call:input=>call("remove",input,{server,timeout:CHANGE_TIMEOUT_S}),
+        call:input=>call("remove",input,{...options,timeout:CHANGE_TIMEOUT_S}),
         connections:async integrationID => {
           const response = await Server.RequestAsync("GET", "/api/integration/" + integrationID, undefined, options)
           return response.ok && response.json?.data
@@ -292,7 +318,7 @@ module.exports = plugin.defineWindow((ctx) => {
     catch { result = { ok: false } }
     if (disposed || saving.get(provider) !== pending) return
     // Show the confirmed list before dropping the pending name, also after a failure.
-    if (result.ok && result.list?.provider === provider) acceptList(result.list)
+    if (result.ok && result.list?.provider === provider) stream.acceptList(result.list)
     else await loadList(provider)
     if (disposed || saving.get(provider) !== pending) return
     saving.delete(provider)

@@ -94,12 +94,12 @@ const nodes = node => [node, ...node.children.flatMap(nodes)];
 const byKey = (node, key) => nodes(node).find(item => item.props.key === key);
 
 async function desktop(snapshot = view(readings), fixture = {}) {
-  let event, accountEvent, connected, slot, version = 0, languageChanged, locale = "en";
+  let event, accountEvent, connected, route, slot, version = 0, languageChanged, locale = "en";
   let dialog, opened, dispose, drawing = false, panelUpdates = 0;
   const store = new Map();
   const commands = new Map();
   let reply = () => ({ ok: true, json: { output: snapshot } });
-  const calls = [];
+  const calls = [], targets = [];
   const requests = [], links = [], copies = [], notices = [];
   const services = {
     Server: {
@@ -115,9 +115,10 @@ async function desktop(snapshot = view(readings), fixture = {}) {
         return { Connect: fn => { event = fn } };
       },
       Connected: { Connect(fn) {connected=fn} },
-      RpcAsync: async (id, method, input) => {
+      RpcAsync: async (id, method, input, options = {}) => {
         calls.push([id, method]);
-        return reply(method, input);
+        targets.push(options);
+        return reply(method, input, options);
       },
     },
     Servers: { Current: () => fixture.server ?? "local" },
@@ -131,7 +132,7 @@ async function desktop(snapshot = view(readings), fixture = {}) {
       IsOpen: id => Boolean(opened && id === dialog.id),
       Close: () => { opened = null; dialog.onDismiss(); },
     },
-    App: { Locale: () => locale, LocaleChanged: { Connect: fn => { languageChanged = fn; } } },
+    App: { RouteChanged: { Connect(fn) {route=fn} }, Locale: () => locale, LocaleChanged: { Connect: fn => { languageChanged = fn; } } },
     Toast: { Success: (...args) => notices.push(args), Error: (...args) => notices.push(args) },
     Store: {
       Value: (key, initial) => {
@@ -170,8 +171,9 @@ async function desktop(snapshot = view(readings), fixture = {}) {
     dialog: () => opened && dialog.render(frame, { data: opened }),
     dismiss: services.Dialog.Close,
     cards: () => Array.from(render().children).filter(c => c.props.key?.startsWith("quota-card-")),
-    send: data => event({ data }),
-    sendAccounts:data=>accountEvent({data}),reconnect:()=>connected(true),
+    targets, navigate: () => route?.(), reconnect: () => connected(true),
+    send: (data, origin) => event({ data, ...origin }),
+    sendAccounts: (data, origin) => accountEvent({ data, ...origin }),
     refresh: commands.get("quota").run,
     language: code => commands.get("quota-language").run(code),
     setHost: code => { locale = code; languageChanged(code); },
@@ -587,8 +589,10 @@ test("Desktop adds Copilot through the native GitHub.com flow, then reuses the a
   const gate = Promise.withResolvers();
   const states = ["pending", "complete"];
   const fixture = { request: method => ok(method === "POST" ? device : { status: states.shift() }), wait: () => gate.promise };
-  const host = await desktop(view(readings), fixture);
-  host.respond((method, input) => ({ ok: true, json: { output: { boot: "a", version: 2, provider: input.provider,
+  const host = await desktop({ ...view(readings), locationScoped: true }, fixture);
+  host.respond((method, input, { directory }) => method === "view"
+    ? { ok: true, json: { ...view(readings, 1, "new"), locationScoped: true } }
+    : ({ ok: true, json: { output: { boot: directory === "another" ? "new" : "a", version: 2, provider: input.provider,
     rows: [{ id: "fixture", name: "New account", active: true, state: "ready" }] } } }));
   const [copilot, cursor, openai] = host.cards();
   assert.equal(copilot.props.onPress, undefined);
@@ -611,6 +615,9 @@ test("Desktop adds Copilot through the native GitHub.com flow, then reuses the a
   assert.deepEqual(host.copies, ["TEST-ONLY"]);
   assert.deepEqual(host.links, [device.url, device.url]);
   fixture.directory = "another";
+  host.navigate();
+  await tick();
+  assert.match(JSON.stringify(host.dialog()), /TEST-ONLY/);
   gate.resolve();
   await signingIn;
   await tick();
@@ -619,7 +626,8 @@ test("Desktop adds Copilot through the native GitHub.com flow, then reuses the a
     ["POST", oauth, { methodID: "device", answer: { deploymentType: "github.com" } }, scope],
     ["GET", `${oauth}/con_fixture`, undefined, scope], ["GET", `${oauth}/con_fixture`, undefined, scope],
   ]);
-  assert.deepEqual(host.calls, [["quota", "view"], ["quota", "accounts"], ["quota", "accounts"]]);
+  assert.deepEqual(host.calls.map(c => c[1]), ["view", "accounts", "view", "accounts"]);
+  assert.equal(host.targets.at(-1).directory, "another");
   assert.match(JSON.stringify(host.dialog()), /New account/);
   assert.doesNotMatch(JSON.stringify([host.notices, host.dialog()]), /TEST-ONLY/);
 });
@@ -950,6 +958,93 @@ test("a disconnected client hides only the expired amount without a quota reques
   assert.match(JSON.stringify(host.render()),/Balance unavailable/);
   assert.match(JSON.stringify(host.render()),/81\.00%/);
   assert.equal(host.calls.length,1);
+});
+
+test("Desktop follows the active workspace without mixing late reads or account events", async () => {
+  const pending = Promise.withResolvers(), rows = Promise.withResolvers();
+  const fixture = { directory: "/a" };
+  const a = { ...view(readings), locationScoped: true };
+  const b = { ...view({ ...readings, cursor: disconnected }, 2, "b"), locationScoped: true };
+  const host = await desktop(a, fixture);
+  const list = { provider: "copilot", boot: "a", version: 1, locationScoped: true, rows: [{ id: "1", name: "Project A" }] };
+  host.respond((method, input, options) => {
+    if (options.directory === "/b") {
+      if (method === "refresh") return pending.promise;
+      return method === "view" ? { ok: true, json: b } : rows.promise;
+    }
+    return { ok: true, json: { output: method === "accounts" ? list : a } };
+  });
+  byKey(host.render(), "quota-copilot-list").props.onPress();
+  await tick();
+  assert.match(JSON.stringify(host.dialog()), /Project A/);
+  fixture.directory = "/b";
+  host.navigate();
+  assert.equal(host.cards().length, 0);
+  await tick();
+  const refreshing = host.refresh();
+  await tick();
+  assert.doesNotMatch(JSON.stringify(host.dialog()), /Project A/);
+  host.send(a, { directory: "/a" });
+  assert.equal(host.cards().length, 2);
+  fixture.directory = "/a";
+  host.navigate();
+  await tick();
+  pending.resolve({ ok: true, json: { output: b } });
+  rows.resolve({ ok: false });
+  await refreshing;
+  await tick();
+  host.send(b, { directory: "/b" });
+  host.send(b, { serverId: "remote", directory: "/a" });
+  host.sendAccounts({ ...list, version: 2, rows: [] }, { directory: "/b" });
+  assert.match(JSON.stringify(host.dialog()), /Project A/);
+  assert.equal(host.cards().length, 3);
+  assert.deepEqual(host.targets.map(t => [t.server, t.directory]), [
+    ["local", "/a"], ["local", "/a"], ["local", "/b"], ["local", "/b"], ["local", "/b"], ["local", "/a"], ["local", "/a"],
+  ]);
+  host.navigate();
+  await tick();
+  assert.equal(host.calls.length, 7);
+  host.send({ ...b, boot: "expired" }, { directory: "/a" });
+  assert.equal(host.cards().length, 3);
+  await tick();
+  assert.match(JSON.stringify(host.dialog()), /Project A/);
+});
+
+test("Desktop recovers from a failed workspace read and uses the server default with no workspace", async () => {
+  const fixture = { directory: "/a" };
+  const host = await desktop({ ...view(readings), locationScoped: true }, fixture);
+  host.respond(() => ({ ok: false }));
+  fixture.directory = "";
+  host.navigate();
+  await tick();
+  assert.equal(host.cards().length, 0);
+  assert.match(JSON.stringify(host.render()), /Offline/);
+  host.respond(() => ({ ok: true, json: { ...view(readings, 2, "home"), locationScoped: true } }));
+  await host.refresh();
+  assert.equal(host.targets.at(-1).directory, undefined);
+  assert.equal(host.cards().length, 3);
+  host.send({ ...view({ ...readings, cursor: disconnected }, 9), locationScoped: true }, { directory: "/a" });
+  assert.equal(host.cards().length, 3);
+  host.send({ ...view({ ...readings, cursor: disconnected }, 3, "home"), locationScoped: true });
+  assert.equal(host.cards().length, 2);
+});
+
+test("Desktop accepts shared hub events across projects on the same server only", async () => {
+  const fixture = { directory: "/one" };
+  const host = await desktop(view(readings), fixture);
+  fixture.directory = "/two";
+  host.navigate();
+  await tick();
+  host.send(view({ ...readings, cursor: disconnected }, 2), { serverId: "local", directory: "/one" });
+  assert.equal(host.cards().length, 2);
+  host.send(view(readings, 3), { serverId: "remote", directory: "/two" });
+  assert.equal(host.cards().length, 2);
+  fixture.server = "remote";
+  host.respond(() => ({ ok: true, json: view(readings, 1, "remote") }));
+  host.navigate();
+  await tick();
+  assert.equal(host.cards().length, 3);
+  assert.equal(host.targets.at(-1).server, "remote");
 });
 
 test("a pre-restart RPC response cannot overwrite the new service view", async () => {

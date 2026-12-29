@@ -25,6 +25,11 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   case-insensitive volumes, and raw UTF-8 replaced lone surrogates. Preserve
   the exact subject when deriving the filename, check distinct accounts after
   restart and leave ambiguous old records unread (`test/usage-cache.test.ts`).
+- **Check a return to the same selection.** A delayed lookup for B replaced
+  A after A was selected again. The original watch never changed, so its
+  generation alone could not catch this order (test/opencode2-usage.test.ts).
+  Two projects on one server can also read different allowances. Exercise
+  both directions and late events in quotas/checks/ui.mjs and terminal.bun.ts.
 - **Published types outrank early API docs.** Hook arity, domains and the
   `aisdk:` discriminator differed. Check actual usages through the compiled
   host contract (`test/opencode2-conformance.types.ts`).
