@@ -7,16 +7,16 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
 
 ## Source order
 
-- **Read Cursor before the provider, and never invent a Fast rate from the standard row.**
+- **Read Grok Build before the provider, and never invent a Fast rate from the standard row.**
   The price for a selectable model comes from, in order:
   1. the row in [models-and-pricing.md](https://docs.grok.com/build/agents-window/models-and-pricing.md);
-  2. the Cursor model page, `https://docs.grok.com/build/agents-window/models/<slug>`, and only for a
+  2. the Grok Build model page, `https://docs.grok.com/build/agents-window/models/<slug>`, and only for a
      selectable model or variant that has no row there;
   3. the provider's official pricing page, and only for a model or variant that
-     still has no price on Cursor. A model with no pricing bullet and no model
+     still has no price on Grok Build. A model with no pricing bullet and no model
      page is unpublished and stays unpriced; do not fill it from the provider page.
   4. `scripts/retained-cursor-pricing.ts`, and only for an id the current docs
-     still omit. Those are the last-known Cursor prices and context windows
+     still omit. Those are the last-known Grok Build prices and context windows
      from main `ca3ea45` (the 18 GPT-5.x prices, including Fast and
      long-context tiers, and every context window the docs move dropped).
      A price or window the docs publish replaces the retained value. Do not
@@ -32,7 +32,7 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
   missing prices or notes without a matching model. Otherwise a price check
   can reproduce the same expired free row and still pass (`currentRow`).
   Auto remains unpriced. The provider page exists
-  because Cursor bills third-party models at API list price and sometimes
+  because Grok Build bills third-party models at API list price and sometimes
   publishes no number of its own for a variant. Copying the standard row into
   `<id>-fast` is not a source. An added US data residency column once hid the
   long-context surcharge: read Notes by header, and test a row whose note
@@ -44,17 +44,17 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
   leave the previous snapshot in place. A model still listed in the pricing
   markdown needs all applicable prices, even when its model page is missing.
 
-## Cursor bills third-party models at the provider API list price
+## Grok Build bills third-party models at the provider API list price
 
-- **The list price is Cursor's stated rule, and the Fast rows Cursor does publish match it.**
+- **The list price is Grok Build's stated rule, and the Fast rows Grok Build does publish match it.**
   [models-and-pricing.md](https://docs.grok.com/build/agents-window/models-and-pricing.md) says
   third-party models "aren't included; on Premium and above you can use them at
-  API list price", and that Claude, GPT, and Gemini "are available in Cursor at
-  the model's API list price". Every Fast row Cursor publishes matches that
+  API list price", and that Claude, GPT, and Gemini "are available in Grok Build at
+  the model's API list price". Every Fast row Grok Build publishes matches that
   provider list price (read 20 Nov 2026):
   - Claude Opus 5.5 Fast is $8 input and $40 output, Anthropic Fast mode for
     Opus 5.5. Cache read is 0.05× ($0.40) and the 5-minute cache write is
-    1.25× ($10), which is the published Cursor row.
+    1.25× ($10), which is the published Grok Build row.
   - Claude Opus 5 Fast and Claude Opus 4.8 Fast are $10 input and $50 output,
     Anthropic Fast mode for Opus 5 / Opus 4.8. Cache read is the "all other
     models" 0.1× ($1) and the 5-minute cache write is 1.25× ($12.50).
@@ -62,12 +62,12 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
     Fast tier for the deprecated `gpt-5` row.
   - GPT-5.4 Fast ($5 / $0.50 cached / $30) and GPT-5.6 Sol Fast
     ($8 / $0.80 cached / $10 cache write / $40) match the same OpenAI Fast
-    tier. Cursor's page states the GPT-5.4 factor as "2× the standard price";
-    that is a Cursor-stated price and stays on the Cursor page.
-  Composer, Grok, and other Cursor-owned models have no provider page. A Fast
+    tier. Grok Build's page states the GPT-5.4 factor as "2× the standard price";
+    that is a Grok Build-stated price and stays on the Grok Build page.
+  Composer, Grok, and other Grok Build-owned models have no provider page. A Fast
   gap on one of those fails generation. The standard rate is not a substitute.
   CodexBar (`github.com/steipete/CodexBar`) is not a pricing source: it reads
-  per-event cents from Cursor's usage API and has no price table for these ids.
+  per-event cents from Grok Build's usage API and has no price table for these ids.
 
 ## Fast mode
 
@@ -77,7 +77,7 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
   requests over 200k input tokens." The Fast table (20 Nov 2026) lists Claude
   Fable 5.2 at "$16 USD / MTok" input and "$80 USD / MTok" output. "Prompt
   caching multipliers apply on top of fast mode pricing." The 5-minute cache
-  write is "1.25x base input price" ($20). The 1-hour write is 2×; Cursor's
+  write is "1.25x base input price" ($20). The 1-hour write is 2×; Grok Build's
   Claude `cache_write` is the 5-minute factor, so the generator uses 1.25×.
   Cache read is not the dollar in the cache-hit table. That table's
   "$0.20 USD" beside "Claude Fable 5.2 and Claude Mythos 5.2 0.025x" is
@@ -91,17 +91,17 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
   prices in Astro island props, not in the visible cell order. A text-token
   row of three numbers is input, cached input, output. A row of four is input,
   cached input, 30-minute cache write, output. The rendered table shows output
-  before the cache columns. Cursor's OpenAI `cache_write` is the 30-minute
+  before the cache columns. Grok Build's OpenAI `cache_write` is the 30-minute
   write; the 12-hour write is input×2.5 and is not in the props. On 20 Nov
   2026 the Fast tier lists `gpt-5.2` at $3.50 / $0.35 cached / $28 output, and
   the Fast grouped table (headings Category, Model, Input, Output, Cached
   input) lists `gpt-5.3-codex` at input $3.50, output $28, cached input $0.35.
   The page marks `gpt-5.3-codex` deprecated and still lists that Fast tier;
   the price is the one in the Fast table. The Standard tier's $1.75 / $0.175 /
-  $14 is the base row already published by Cursor. The nearest short label
+  $14 is the base row already published by Grok Build. The nearest short label
   `Standard`, `Batch`, `Flex`, `Fast`, or `Ultrafast` selects the grouped
   table. `Ultrafast` is not Fast.
-- **A Cursor-stated Fast factor is still a Cursor price.** "Nx the standard
+- **A Grok Build-stated Fast factor is still a Grok Build price.** "Nx the standard
   price", in a sentence that says "fast mode" or "fast is", scales every
   component of the standard row. GPT-5.4 Fast is that rule. A page that names
   Fast mode and states no rate is not filled from the standard row; the
@@ -114,7 +114,7 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
 - **A same-rate sentence is the long-context price.** "No long-context
   multiplier" or "the same rates" means the published row is the price above
   the threshold the page names. Opus, Sonnet, and Muse pages state that the
-  published rate continues. That is a Cursor-stated price.
+  published rate continues. That is a Grok Build-stated price.
 - **Max context 1M beside one rate covers the whole window.** Claude Fable 5,
   5.1, and 5.2, and Gemini 4 Argon, Carbon, Hydrogen, and Neon, list
   "Context window Nk. Max context 1M" with a single rate. The generator sets
@@ -125,23 +125,23 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
 - **Check standard and Fast long-context coverage independently.** A tier on
   the standard entry cannot supply a Fast tier. A model can also change rates
   inside a single advertised window. Gemini 3.1 Pro serves a 1M context without
-  a separate variant, and Cursor's page states a surcharge above 200k without
-  listing the numbers. The generator keeps Cursor's base row and reads the
+  a separate variant, and Grok Build's page states a surcharge above 200k without
+  listing the numbers. The generator keeps Grok Build's base row and reads the
   paid Standard tier from [Google's pricing page](https://aistudio.google.com/docs/pricing#gemini-3.1-pro-preview).
   It checks that the base rates agree before using the long-context rate.
 
 ## Auto
 
-- **Do not assign a flat rate to Auto.** Cursor's current pricing documentation
+- **Do not assign a flat rate to Auto.** Grok Build's current pricing documentation
   distinguishes Cost, Balance, and Intelligence. Balance and Intelligence
   bill at the routed rate, so the historical forum rates for classic Auto
   cannot price the shared `default` entry.
-  [Cursor pricing](https://docs.grok.com/build/agents-window/models-and-pricing.md#auto-modes)
+  [Grok Build pricing](https://docs.grok.com/build/agents-window/models-and-pricing.md#auto-modes)
 
 ## The standard-rate Fast fallback
 
-- **Using the standard rate for a Fast variant Cursor does not price undercharged by half.**
-  The generator used to copy the standard row when the Cursor page did not
+- **Using the standard rate for a Fast variant Grok Build does not price undercharged by half.**
+  The generator used to copy the standard row when the Grok Build page did not
   name Fast mode. That billed GPT-5.2 Fast and GPT-5.3 Codex Fast at
   $1.75 / $0.175 / $14 instead of the OpenAI Fast tier $3.50 / $0.35 / $28,
   and Claude Fable 5.2 Fast at $8 / $10 / $0.20 / $40 instead of $16 / $20 /
@@ -155,14 +155,14 @@ The generator is `scripts/generate-cursor-pricing.ts`. Guards are
 ## Offline generation and the version-bump gate
 
 - **Offline generation fails closed.** `--from-file` together with
-  `--context-from-file` makes no network request. A Cursor gap page must be
+  `--context-from-file` makes no network request. A Grok Build gap page must be
   `<model-id>.html` in `--pages-from-dir`. A Fast price still missing after
   that page must be `<provider>.html` (`anthropic.html`, `openai.html`) in
   `--provider-pages-from-dir`. Gemini 3.1 Pro's long-context tier uses
   `google.md` in the same directory. A missing file throws "Refusing to fetch" and
-  names the URL. An unknown `.html` name fails. A required Cursor page with
+  names the URL. An unknown `.html` name fails. A required Grok Build page with
   no pricing table fails before any provider page is read and before
-  `src/pricing-data.ts` is written. Tests must not fetch Cursor or read
+  `src/pricing-data.ts` is written. Tests must not fetch Grok Build or read
   operator credentials (`test/network-guard.ts`). The saved pages are
   `test/fixtures/pricing-offline/pages` and
   `test/fixtures/pricing-offline/providers`. The generated module records the

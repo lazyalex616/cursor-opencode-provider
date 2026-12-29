@@ -97,10 +97,10 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   2.x then continues after the shown output (`hostFacingError`,
   `test/errors.test.ts`, `test/run-error-host.test.ts`).
 - **A final 429 reads as the user's limit.** 2.x classifies it as
-  `provider.rate-limit`, and clients title it "Usage limit reached". Cursor
+  `provider.rate-limit`, and clients title it "Usage limit reached". Grok Build
   sends its provider errors and High Load with `resource_exhausted`, like usage
   and rate limits, so a Connect code alone mislabels them (#246). Keep 429 only
-  when `ErrorDetails.error` names a limit (Cursor CLI's upgrade and payment
+  when `ErrorDetails.error` names a limit (Grok Build CLI's upgrade and payment
   actions, or a named rate limit) or names no reason; any other named reason is
   a final server error. Every wrapper that copies `code` copies `cursorError`.
 - **A new plugin header does not prove a new SDK.** Pin the intended binary,
@@ -123,7 +123,7 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   requests with `CURSOR_SESSION_GENERATE_OPTION`, warm-resume from a read-only
   snapshot of the sticky checkpoint, blobs, held-image hashes and frozen
   `RequestContext` (`peekOrMaterializeRequestContext`, `readOnlyConversation`),
-  refuse tool execution (`allowTools = false`), report Cursor's TurnEnded cache
+  refuse tool execution (`allowTools = false`), report Grok Build's TurnEnded cache
   counters directly on generate finishes so OpenCode's warming miss check
   (`cache.read < cache.write`) fires across all pricing tiers, and fall back to
   an isolated ephemeral Run (retaining completed tool results in seeded history)
@@ -131,7 +131,7 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   (`test/session-generate.test.ts`, `test/plugin-opencode2.test.ts`).
 - **A new caller of the text-only Run needs its own answer contract.** The
   narration and refusal drops were written for titles, which use one line. A
-  `/btw` caller shows the whole answer, so they lost text there. Cursor's
+  `/btw` caller shows the whole answer, so they lost text there. Grok Build's
   input-image copy is no tool call of the model's, so it drops nothing on any
   text-only Run. A warm `generate` must also send every user message the
   checkpoint lacks, like an ordinary turn, but omit answered steer copies without
@@ -274,7 +274,7 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   wait fails (`test/shell-timeout.test.ts`).
 - **Take host wording from the latest release.** Code and fixtures matched text
   the host no longer prints, so tests passed while its `Exit code: N` line
-  reached Cursor as stdout. Replace the old form in both
+  reached Grok Build as stdout. Replace the old form in both
   (`test/opencode2-tool-results.test.ts`).
 - **Bound views by finished shells.** Evicting the oldest view hid a running
   job's record from its own session. A view that keeps only part of a log must
@@ -332,14 +332,14 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   helper isolation before closing held Runs, or a helper takes the rebase.
   Keep consumed receipts as bounded tombstones: another copy can deliver the
   same event late (#131, `foreign compaction follow-ups`).
-- **Inbox admission precedes the model boundary.** A Cursor-side AwaitShell
+- **Inbox admission precedes the model boundary.** A Grok Build-side AwaitShell
   could postpone a host steer until the background job finished. Inject eligible
   plain text into the actively pumping Run, with backpressure and admission
   rechecks (`src/host-steer.ts`, `test/early-steer.test.ts`).
 - **A switch's host note arrives after `switchAgent` returns.** The plan
   agent enqueues its reminder from an event subscriber; continuing at once let
   the first step start without it, so the host's per-request check wrote a
-  second copy and both reached history and Cursor. Wait (bounded) for the
+  second copy and both reached history and Grok Build. Wait (bounded) for the
   matching plan-mode reminder before continuing; an unrelated background
   notice or an older reminder for the opposite mode cannot acknowledge it
   (`test/plugin-opencode2.test.ts`). Reject a native handoff when its target
@@ -365,7 +365,7 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   one lost Stop/mixed-inbox messages. Use the same live range for delivery and
   seed-history exclusion; keep mixed tool results on their held Run and send
   unmatched text in order (`liveUserTurn`, `test/early-steer.test.ts`).
-- **Stop must reach Cursor and preserve provenance.** A cancelled consumer could
+- **Stop must reach Grok Build and preserve provenance.** A cancelled consumer could
   leave a remote Run generating; terminal checkpoints and partial emission
   ownership govern the next turn (`test/host-interrupt.test.ts`).
 - **An unanswered promoted steer can outlive its recoverable Run.** A failed
@@ -384,9 +384,9 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   actual retained seed before adopting. Only keep an answered receipt when its
   exact host boundary was already observed and its copy is in that seed. On
   the first resumed request, omit only the first
-  matching checkpoint wrapper, and only after Cursor updates its checkpoint.
+  matching checkpoint wrapper, and only after Grok Build updates its checkpoint.
   A steer quoting the summary and a summary the checkpoint lacks must still
-  reach Cursor (`test/native-compaction.test.ts`). A host history rewrite ends
+  reach Grok Build (`test/native-compaction.test.ts`). A host history rewrite ends
   the conversation the steers waited in: clear them when the turn consumes it,
   not after its Run opens. A turn that then failed with 413 left receipts whose
   copies no longer existed, and compaction refused to discard them (#232). Any
