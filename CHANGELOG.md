@@ -6,6 +6,7 @@
 
 - The bundled PDF reader enables attachments on 23 more tested models, including Claude Sonnet 5.6, Grok 4.7 and Composer 2.5. An explicit `pdfModels` list still takes precedence.
 - Grok Build can wait for several OpenCode subagents at once and cancel a wait without launching the task again. Adapted from [upstream #354](https://github.com/oakimov/cursor-opencode-provider/pull/354).
+- A native Task can pass an explicit Grok Build model and effort to OpenCode's subagent tool. A resumed child reports its new answer when it finishes.
 
 ### Fixed
 

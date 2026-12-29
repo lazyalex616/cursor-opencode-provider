@@ -1,5 +1,6 @@
 import { acknowledgeHostHistoryRewrite, awaitHostHistoryRewrite, pendingHostHistoryRewrite } from "./host-history-rewrite.js"
 import { processShared } from "./process-shared.js"
+import { untilAborted } from "./deadline.js"
 import fs from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
@@ -4099,6 +4100,7 @@ async function startSession(
     },
     openCodeSessionId: ephemeralRun || isCompaction ? undefined : sessionKey,
     readChildTask: ephemeralRun || isCompaction ? undefined : options.readChildTask,
+    resolveChildModel: ephemeralRun || isCompaction ? undefined : options.resolveChildModel,
     mediaRequest,
     stoppedWithSessionId: lifecycle || sessionGenerate ? undefined : sessionKey,
     ...(sessionGenerate ? { readOnlyConversation: true } : {}),
@@ -5611,7 +5613,11 @@ async function deliverContinuationResultsNow(
     if (session.readChildTask && pending.toolName === "subagent" && !pending.bridged
       && outcome.framesWritten > 0 && !r.error && !r.refusal && !r.interrupted) {
       const child = pending.resultMetadata?.hostChildID
-      if (typeof child === "string") (session.childTaskIds ??= new Set()).add(child)
+      if (typeof child === "string") {
+        (session.childTaskIds ??= new Set()).add(child)
+        const starts = session.childTaskStarts ??= new Map()
+        starts.set(child, Math.max(starts.get(child) ?? 0, pending.registeredAt))
+      }
     }
     if (session.nativeMedia && resultHasMedia && outcome.framesWritten > 0) {
       for (const bytes of frames) observeMediaWire(session.openCodeSessionId, "read", bytes)
@@ -8302,6 +8308,16 @@ export async function pump(
             continue
           }
           remapNativeSubagentForCatalog(parsed, advertisedToolNameSet, session.subagentCatalog)
+          const childModel = (esm.subagent_args as { model_id?: string } | undefined)?.model_id
+          if (childModel && childModel !== "default" && !parsed.localError && parsed.resultField === "subagent_result"
+            && parsed.toolName === "subagent" && session.allowTools && advertisedToolNameSet.has("subagent")) {
+            const choice = session.subagentCatalog?.acceptsModel && session.resolveChildModel
+              ? await untilAborted(session.resolveChildModel(childModel), abortSignal).catch(() => undefined) : undefined
+            if (session.hostInterrupted) stopForHostInterrupt()
+            if (session.closed || abortSignal?.aborted) return
+            if (choice) parsed.args.model = choice
+            else parsed.localError = "The requested subagent model or variant is unavailable in the current OpenCode catalog."
+          }
           // SubagentArgs has no description; Cursor's real title lives on the
           // correlated display TaskToolCall. Prefer that over the 5-word prompt slice.
           if (displayCallId && (parsed.toolName === "task" || parsed.toolName === "subagent")) {

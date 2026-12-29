@@ -49,6 +49,8 @@ export type CreateCursorOptions = {
   onConversation?: (conversationId: string) => void
   /** Read-only native background Task status, bound by the host adapter. */
   readChildTask?: import("./session.js").CursorSession["readChildTask"]
+  /** Map a native child request to an available OpenCode model reference. */
+  resolveChildModel?: import("./session.js").CursorSession["resolveChildModel"]
   /** OpenCode project / worktree directory for request_context collectors. */
   workspaceRoot?: string
   /**

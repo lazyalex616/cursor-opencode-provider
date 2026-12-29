@@ -47,6 +47,7 @@ export function childWaitRefusal(session: CursorSession, id: number, wait: Child
 export async function awaitChildTask(session: CursorSession, id: number, wait: ChildWait, permitted: () => boolean): Promise<void> {
   const { stream, openCodeSessionId: parent, childTaskIds: receipts, readChildTask: read } = session
   const { agentId: agent_id, timeoutMs } = wait
+  const startedAt = session.childTaskStarts?.get(agent_id)
   const bounded = timeoutMs !== undefined
   const waits = session.childWaits ??= new Map()
   let ended = false
@@ -58,6 +59,7 @@ export async function awaitChildTask(session: CursorSession, id: number, wait: C
     && (session.permittedToolNames?.has("subagent") ?? true)
     && (session.currentTools?.some(tool => tool.name === "subagent") ?? true)
   const owned = () => parent === session.openCodeSessionId && read === session.readChildTask && receipts === session.childTaskIds
+    && session.childTaskStarts?.get(agent_id) === startedAt
     && !!receipts?.has(agent_id) && (!wait.parentId || wait.parentId === parent || wait.parentId === session.conversationId)
   const unavailable = { error: { error: `Unable to confirm the background task result. ${LAUNCH_NOTICE}` } }
   const missing = bounded ? { not_found: { agent_id } } : { error: { agent_id, error: `No such background task. ${LAUNCH_NOTICE}` } }
@@ -89,7 +91,7 @@ export async function awaitChildTask(session: CursorSession, id: number, wait: C
     while (live()) {
       if (ended) return interrupted
       if (!owned() || !allowed()) return missing
-      const result = await until(() => read(parent, agent_id))
+      const result = await until(() => read(parent, agent_id, startedAt))
       if (ended || !result) return interrupted
       if (!owned() || !allowed()) return missing
       if (result === expired) return confirmed ? { still_running: { agent_id } } : unavailable

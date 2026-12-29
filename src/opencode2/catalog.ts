@@ -19,7 +19,7 @@ import {
 } from "../models.js"
 import { contextSuffix, modelsToConfig, RESERVED_VARIANT_KEY } from "../model-config.js"
 import { toOpenCode2Costs, type OpenCode2ModelCost, type OpenCodeModelCost } from "../pricing.js"
-import type { ModelVariantInfo, ProviderEditor } from "./types.js"
+import type { ModelInfo2, ModelVariantInfo, ProviderEditor } from "./types.js"
 
 /**
  * In-memory provider registration for the OpenCode 2.0 plugin.
@@ -228,6 +228,35 @@ export function shortVariantAliases(
     aliases.set(id, variants[index]!.id)
   }
   return aliases
+}
+
+type ChildChoice = Pick<ModelInfo2, "id" | "modelID" | "providerID" | "variants" | "limit"> & { enabled?: boolean; type?: string }
+
+/** Resolve a native Task model against the host's effective chat catalog.
+ * Prefer exact IDs. A filtered base entry can have one visible 1M replacement. */
+export function subagentModelRef(request: string, catalog: readonly ChildChoice[]): string | undefined {
+  const models = catalog.filter(model => model.providerID === GROKBUILD_PROVIDER_ID && model.enabled !== false
+    && (!model.type || model.type === "chat"))
+  const raw = request.replace(/^(?:grokbuild|cursor)\//, "")
+  const [name, requested, ...extra] = raw.split("#")
+  if (!name || name.includes("/") || extra.length || requested === "") return
+  const lookup = (id: string) => {
+    const exact = models.find(model => model.id === id)
+    if (exact) return exact
+    const long = models.filter(model => model.modelID === id && model.id === `${id}-1m`)
+    return long.length === 1 ? long[0] : undefined
+  }
+  let model = lookup(name)
+  let variant = requested
+  if (!model && !requested) {
+    const match = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/.exec(name)
+    if (match) { model = lookup(match[1]!); variant = match[2] }
+  }
+  if (!model) return
+  const ref = `${model.providerID}/${model.id}`
+  if (!variant) return ref
+  const key = model.variants.find(v => v.id === variant)?.id ?? shortVariantAliases(model.variants, model.limit.context).get(variant)
+  return key ? `${ref}#${key}` : undefined
 }
 
 /** Translate one `modelsToConfig` entry into the 2.0 `Model.Info` shape. */

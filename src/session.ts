@@ -455,12 +455,16 @@ export type CursorSession = {
   hostToolDialect?: HostToolDialect
   /** Spawnable host agents extracted from this turn's Task/Actor definition. */
   subagentCatalog?: HostSubagentCatalog
+  /** Only set by a host with a live model catalog. */
+  resolveChildModel?: (model: string) => Promise<string | undefined>
   /** Only IDs returned by delivered native Task results on this Run may be awaited. */
   childTaskIds?: Set<string>
+  /** Start of the latest host call whose receipt we delivered for this child. */
+  childTaskStarts?: Map<string, number>
   /** One cancellation callback per wait owned by the current wire stream. */
   childWaits?: Map<number, () => void>
   resumeAfterChildWait?: () => void
-  readChildTask?: (parent: string, child: string) => Promise<
+  readChildTask?: (parent: string, child: string, startedAt?: number) => Promise<
     { state: "running" | "missing" | "failed" } |
     { state: "complete"; text: string; calls: number }
   >
@@ -1105,6 +1109,7 @@ export class SessionManager {
     // A resend keeps its Run id. A new Run must earn its own child receipts.
     if (runId !== undefined && runId !== session.runId) {
       session.childTaskIds = undefined
+      session.childTaskStarts = undefined
       session.runId = runId
     }
     session.frames = next.frames()[Symbol.asyncIterator]()

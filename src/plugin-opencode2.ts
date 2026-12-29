@@ -45,7 +45,7 @@ import {
   releaseCursorShellEnv,
   sanitizeRegisteredCursorShellOutput,
 } from "./shell-timeout.js"
-import { applyCursorProviderInventory, CURSOR_INTEGRATION_ID, shortVariantAliases } from "./opencode2/catalog.js"
+import { applyCursorProviderInventory, CURSOR_INTEGRATION_ID, shortVariantAliases, subagentModelRef } from "./opencode2/catalog.js"
 import { attachmentLimits } from "./attachment-limits.js"
 import { asRecord } from "./values.js"
 import { GENERATION_OPTION, nativeAccess, parseNativeMedia } from "./native-media.js"
@@ -501,6 +501,9 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       getPublishedModels: () => !disposed && inventoryPublished ? models : undefined,
       nativeMedia: isGrokBuildProvider(providerID) ? nativeMedia : undefined,
       readChildTask: isGrokBuildProvider(providerID) ? childTaskReader(ctx.session) : undefined,
+      resolveChildModel: hostModels && isGrokBuildProvider(providerID)
+        ? (model: string) => withAbortDeadline(MODEL_READINESS_TIMEOUT_MS, modelReadinessTimeout,
+          async () => subagentModelRef(model, (await hostModels.list()).data)) : undefined,
       // Resolve the current login for every Run, including during compaction.
       getAccessToken: (request) => requireCursorAccessToken(ctx.integration, request),
       defaultDialect: OPENCODE_2_TOOL_DIALECT,

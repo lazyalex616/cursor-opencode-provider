@@ -9,7 +9,7 @@ import path from "node:path"
 import os from "node:os"
 import { decodeMessage, encodeMessage } from "../src/protocol/messages.js"
 import { encodeJsonAsValue, readAllFields } from "../src/protocol/struct.js"
-import { hostToolDialectFromTools, mapCursorArgsToOpencode, mcpRealToolName, parseExecServerMessage, toolsToDescriptors, toolsToMcpDescriptors } from "../src/protocol/tools.js"
+import { extractHostSubagentCatalog, hostToolDialectFromTools, mapCursorArgsToOpencode, mcpRealToolName, parseExecServerMessage, toolsToDescriptors, toolsToMcpDescriptors } from "../src/protocol/tools.js"
 import {
   pump,
   refreshHeldSessionToolCatalog,
@@ -231,11 +231,72 @@ describe("held Run discovery and execution", () => {
   }
   const waitAbort = (id: number) => Uint8Array.of(0x2a, 4, 10, 2, 8, id)
 
+  it.each(["previous", "queued", "same-ms", "current"])("only reports the resumed child's new round (%s)", async mode => {
+    const writes: Uint8Array[] = []
+    const live = childRun([timedWait(54, 0)], writes)
+    live.childTaskStarts = new Map([["ses", 1001]])
+    live.readChildTask = childTaskReader({
+      async get() {
+        return { id: "ses", parentID: "parent", location: { directory: "." }, outcome: "succeeded",
+          time: { busy: mode === "same-ms" ? 1100 : 900, idle: mode === "previous" ? 1000 : 1100 } }
+      },
+      async context() {
+        return [
+          { type: "user", time: { created: 900 } },
+          { type: "assistant", finish: "stop", content: [{ type: "text", text: "previous answer" }] },
+          ...(mode === "previous" ? [] : [{ type: "user", time: { created: 1002 } }]),
+          ...(mode === "queued" || mode === "previous" ? [] : [
+            { type: "assistant", finish: "stop", content: [{ type: "text", text: "current answer" }] },
+          ]),
+        ]
+      },
+    })
+    await pump(live, undefined, { textId: "t", reasoningId: "r" })
+    const result = decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message.subagent_await_result
+    expect(JSON.stringify(result)).not.toContain("previous answer")
+    if (mode === "current") expect(result.complete?.final_message).toBe("current answer")
+    else expect(result.still_running?.agent_id).toBe("ses")
+  })
+
   it("keeps prompts and background follow-ups on the host's launch path", () => {
     const args = { resume_agent_id: "ses", readonly: true, prompt: "  \n" }
     expect(childWaitRequest({ subagent_args: args })?.agentId).toBe("ses")
     for (const change of [{ prompt: "follow up" }, { run_in_background: true }, { readonly: false }, { resume_agent_id: "" }]) {
       expect(childWaitRequest({ subagent_args: { ...args, ...change } })).toBeUndefined()
+    }
+  })
+
+  it.each(["available", "no field", "missing"])("passes a native child model through a compatible subagent tool (%s)", async mode => {
+    const writes: Uint8Array[] = []
+    const parts: Array<{ type: string; input?: string }> = []
+    // Independent SubagentArgs.model_id field #3, a UTF-8 string.
+    const id = Buffer.from("gemini-4-carbon-high")
+    const args = Uint8Array.from([...rawSubagentArgs(), 26, id.length, ...id])
+    const tools = [{ name: "subagent", description: "Delegate", inputSchema: { type: "object", properties: {
+      agent: { type: "string" }, description: { type: "string" }, prompt: { type: "string" },
+      ...(mode === "no field" ? {} : { model: { type: "string" } }),
+    } } }]
+    const live = fakeSession([rawExecPayload(34, 28, args), turnEndedPayload()], writes, tools)
+    live.currentTools = tools
+    live.subagentCatalog = extractHostSubagentCatalog(tools)
+    let resolved = ""
+    live.resolveChildModel = async value => {
+      resolved = value
+      return mode === "missing" ? undefined : "grokbuild/gemini-4-carbon-1m#high"
+    }
+    await pump(live, {
+      desiredSize: 1,
+      enqueue(part) { if (part?.type === "tool-call") parts.push({ type: part.type, input: part.input }) },
+      close() {}, error(err) { throw err },
+    }, { textId: "t", reasoningId: "r" })
+    const call = parts.find(p => p.type === "tool-call")
+    if (mode === "available") {
+      expect(JSON.parse(call!.input!).model).toBe("grokbuild/gemini-4-carbon-1m#high")
+      expect(resolved).toBe("gemini-4-carbon-high")
+    } else {
+      expect(call).toBeUndefined()
+      expect(decodeMessage<any>("AgentClientMessage", writes[0]!).exec_client_message.subagent_result.error.error).toContain("model")
+      if (mode === "no field") expect(resolved).toBe("")
     }
   })
 

@@ -631,9 +631,11 @@ Generated-image saving uses the handle-only `cursor_image_save` tool. Stock Open
 
 OpenCode returns a child session ID when it starts a subagent. Grok Build receives the ID and the host's launch instructions. The child reports back automatically. A follow-up with a prompt goes to that child through the host's `subagent` tool.
 
+If a native Task names a model, the provider looks it up in the current Grok Build catalog and passes the matching model and variant to OpenCode. Exact model IDs take precedence over effort suffixes. For example, `gemini-4-carbon-high` can select `grokbuild/gemini-4-carbon-1m#high` when the 1M entry is the visible choice. An unavailable or ambiguous selection returns a tool error. A Task without a model keeps OpenCode's inheritance rules.
+
 Grok Build can also request a status check, a timed wait or a read-only resume with an empty prompt. The provider handles these without sending a new instruction to the child. A zero timeout requests one status check. Up to 16 waits can run concurrently. While a wait is open the provider sends a heartbeat every three seconds and continues to process incoming requests. Withdrawing a wait leaves the child running.
 
-The provider verifies that the current Run received the launch receipt, that the host still permits `subagent`, and that the session still belongs to this parent. A completed wait returns the final answer and tool count for the latest child turn. The child's intermediate work stays in its own session.
+The provider verifies that the current Run received the launch receipt, that the host still permits `subagent`, and that the session still belongs to this parent. A follow-up waiting in the child's inbox keeps the wait open until the new turn is visible. A completed wait returns the final answer and tool count for that turn. The child's intermediate work stays in its own session.
 
 ## Task attachments
 
