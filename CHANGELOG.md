@@ -19,11 +19,16 @@
 - A PDF read that cannot deliver the document now tells the model what was missing.
 - The quota panel recognizes personal plan summaries that omit the remaining amount. Idle refresh timers no longer keep a command running after the host exits.
 - Plugin and MCP metadata follow OpenCode 2's active configuration directory. The TypeScript effort and context choices now include `none`, `minimal`, `256k` and `500k`.
-- Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds.
-- Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
-- The optional Grok Build usage widget discards a reading or login error if you switch accounts during its last display check. [Upstream #360](https://github.com/oakimov/cursor-opencode-provider/pull/360)
-- Switching projects in Desktop or the terminal now shows the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view.
-- Switching back to the original selection before a lookup finishes now keeps the right account and allowance. Concurrent reads of the same allowance across projects share one request.
+
+## [0.17.1] - 2026-12-29
+
+### Fixed
+
+- Switching Grok Build accounts keeps the last model list visible until the new list loads. After a failed check, activity can trigger another check in five seconds. [#46](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/46)
+- Desktop can use the model of a saved `cursor/<model>` session again. [#46](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/46)
+- Desktop and the terminal follow the current project's quota and accounts. Late updates from another project or a previous plugin instance no longer replace the current view. [#45](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/45)
+- Switching back before a lookup finishes keeps the right account and allowance. Concurrent reads of the same allowance across projects share one request. [#45](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/45)
+- The optional Grok Build usage widget discards a reading or login error if you switch accounts during its final display check. [#47](https://github.com/lazyalex616/grokbuild-opencode-provider/pull/47), adapted from [upstream #360](https://github.com/oakimov/cursor-opencode-provider/pull/360)
 
 ## [0.17.0] - 2026-12-29
 
