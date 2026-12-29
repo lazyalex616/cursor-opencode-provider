@@ -480,6 +480,18 @@ describe("modelInfoToConfig (context window selection)", () => {
     expect(cfg.limit).toEqual({ context: 1_000_000, output: 128_000 })
   })
 
+  it("uses the same output budget for a native 1M window and a dedicated 1M tier", () => {
+    const models = mapAvailableModelsResponse({ models: [
+      { name: "gemini-3.8-flash", contextTokenLimit: 1_000_000 },
+      { name: "gemini-3.1-pro", contextTokenLimit: 1_000_000 },
+      { name: "glm-5p3" }, { name: "glm-5p3-flash" },
+      { name: "test-smaller", contextTokenLimit: 500_000 },
+    ] })
+    const config = modelsToConfig(models)
+    for (const { id } of models.slice(0, -1)) expect(config[id].limit, id).toEqual({ context: 1_000_000, output: 128_000 })
+    expect(config["test-smaller"].limit).toEqual({ context: 500_000, output: 32_000 })
+  })
+
   it("keeps inner text while stripping markup from display names", () => {
     const cfg = modelInfoToConfig({
       ...base,

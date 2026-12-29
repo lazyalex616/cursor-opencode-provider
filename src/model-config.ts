@@ -297,7 +297,8 @@ export function modelInfoToConfig(
   // thinking budgets use limit.output. models.dev 1M peers advertise
   // 64k–128k output — a tiny cap makes long-context sessions feel broken
   // even when the 1M input window is correct.
-  const output = contextTier === "long" ? 128_000 : 32_000
+  // A native million-token model may have no separate long-context variant.
+  const output = context >= 1_000_000 ? 128_000 : 32_000
   const readsImages = cursorModelReadsImages(mi.id)
   const config: Record<string, any> = {
     name,

@@ -28,8 +28,8 @@ bridge, then native OpenCode (`$XDG_CACHE_HOME/opencode` or `~/.cache/opencode`)
 | Model and conversation cache | `~/.cache/opencode/` |
 | Usage (one file per account, no token) | `~/.cache/opencode/cursor-usage/` |
 | Project metadata (`agent-tools`, terminals) | `~/.cache/opencode/projects/<slug>/` |
-| Auth (`auth.json`) | `~/.local/share/opencode/` (`$XDG_DATA_HOME/opencode/` when set) |
-| Config | `~/.config/opencode/` |
+| Image probe compatibility store (`auth.json`) | `~/.local/share/opencode/` (`$XDG_DATA_HOME/opencode/` when set) |
+| Global config | `$OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode/` |
 
 ## Select a model
 
@@ -77,7 +77,7 @@ without an effort parameter ignores it.
 When a long-context tier is offered, the plugin adds `<id>-1m` (and similar for
 other marked tiers such as `grok-4.7-500k`) with that window's `limit.context`,
 only that tier's variants, and the real upstream id in `options.cursorModelId`.
-The output limit is `128000` on 1M entries and `32000` on base entries.
+The plugin gives OpenCode a local output budget of `128000` on windows of 1M or more, including native 1M models, and `32000` on smaller windows. Grok Build's catalog does not report a guaranteed output length.
 
 A published Fast rate becomes `<id>-fast` (or `<id>-1m-fast`). Reselect a saved
 Fast choice under the new entry.
@@ -101,6 +101,11 @@ attached images to newly listed, unprobed models without claiming vision
 support. A model may silently ignore them. A negative probe blocks forwarding.
 Input images travel as bytes;
 [saving a file](#saving-images) is separate.
+
+The standalone probe first uses `CURSOR_API_KEY`. Otherwise it reads the
+`cursor` entry from `OPENCODE_AUTH_CONTENT` when set, or from `auth.json`.
+OpenCode 2's running plugin resolves the active connection separately. A
+Desktop switch need not update the standalone probe's compatibility store.
 
 Max mode follows the variant markers (including `*-1m` and other max tiers) or
 `providerOptions.grokbuild.maxMode`.
