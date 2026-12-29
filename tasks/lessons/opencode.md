@@ -439,6 +439,11 @@ These are general OpenCode failure lessons, not a replacement for
   turn that failed before a newer checkpoint made the next one resend the host's
   copy. The provider's "continue" text was then carried over as a user request
   (#236): substitute it after lost-request tracking (`checkpointedSummary`).
+  Skipping the whole wrapper also dropped newer messages and running jobs.
+  OpenCode 2.7 escapes closing tags in the summary and recent text. Matching
+  the encoded summary and keeping the rest after request tracking preserved
+  both the job list and a single pending request (`historyBesideSummary`,
+  `test/native-compaction.test.ts`, upstream #356).
 - **A held Run is not proof the compaction ended its turn.** Compaction skipped
   the import whenever a held Run existed when it started. A 2.x Stop still
   cancelling that Run ended it without the host's results, so the summary came
