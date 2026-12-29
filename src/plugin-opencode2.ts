@@ -387,7 +387,6 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     }
 
     let models: ModelInfo[] = []
-    let sourceConnection: ConnectionInfo | undefined
     let disposed = false
     rollback.push(async () => {
       disposed = true
@@ -396,7 +395,6 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     let inventoryPublished = false
     type Inventory = {
       models: ModelInfo[]
-      connection?: ConnectionInfo
       current: () => boolean
       wires?: ReadonlyMap<string, string>
     }
@@ -450,7 +448,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
         if (disposed) return
         const candidate = candidateInventory?.current() ? candidateInventory : undefined
         const wires = applyCursorProviderInventory(editor, candidate?.models ?? models,
-          candidate ? candidate.connection : sourceConnection, candidate && nativeMedia
+          candidate && nativeMedia
             ? { ...nativeMedia, videoInputClaims: videoClaims(candidate.models) } : nativeMedia)
         // The host can still discard the transform. Keep attachment admission
         // on the last published inventory until reload has succeeded.
@@ -460,17 +458,11 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     )
 
     const publishModels = async (next: ModelInfo[], current: () => boolean): Promise<boolean> => {
-      const connection = await ctx.integration.connection.active(CURSOR_INTEGRATION_ID).catch((error: unknown) => {
-        // Connection metadata is optional for inventory publication; Run auth
-        // still resolves and validates the current credential independently.
-        trace(`opencode2 models: connection lookup failed; publishing without sourceConnection: ${String(error)}`)
-        return undefined
-      })
       if (!current()) return false
       // An unchanged recheck renews the timestamp without invalidating the host
       // SDK. Compare the entire catalog: efforts and defaults can change in place.
-      if (inventoryPublished && isDeepStrictEqual(sourceConnection, connection) && isDeepStrictEqual(models, next)) return true
-      const candidate: Inventory = { models: next, connection, current }
+      if (inventoryPublished && isDeepStrictEqual(models, next)) return true
+      const candidate: Inventory = { models: next, current }
       candidateInventory = candidate
       try {
         await ctx.provider.reload()
@@ -479,7 +471,6 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
         // The hooks and the already-created SDK hold this location's object.
         if (nativeMedia) nativeMedia.videoInputClaims = videoClaims(next)
         wireModels = candidate.wires ?? new Map()
-        sourceConnection = connection
         inventoryPublished = true
         return true
       } finally {
@@ -906,6 +897,8 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
     // A disk seed makes the picker usable, but only a live answer for this
     // credential starts the interval. Revalidate even a recent seed on reload.
     let loadedCatalog: ModelCache | undefined
+    /** The login changed and discovery for the new one has not succeeded yet. */
+    let loginChanged = false
     let refreshRetryAt = 0
     let refreshRetryDelayMs = 0
     let ensureInflight: Promise<void> | undefined
@@ -914,9 +907,10 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
       refreshRetryDelayMs = 0
     }
     const noteRefreshFailure = () => {
-      // Without a catalog, back off on a shorter scale: the picker is empty,
-      // but unrelated host activity must not turn an outage into a request storm.
-      const [min, max] = inventoryPublished
+      // Back off on a shorter scale while the picker is empty or still lists the
+      // previous login's models, but unrelated host activity must not turn an
+      // outage into a request storm.
+      const [min, max] = inventoryPublished && !loginChanged
         ? [MODEL_REFRESH_RETRY_MIN_MS, MODEL_REFRESH_RETRY_MAX_MS]
         : [MODEL_COLD_RETRY_MIN_MS, MODEL_COLD_RETRY_MAX_MS]
       refreshRetryDelayMs = Math.min(Math.max(refreshRetryDelayMs * 2, min), max)
@@ -966,6 +960,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
           // Keep the state dirty so the loop uses the latest token.
           if (!current()) continue
           loadedCatalog = loaded
+          loginChanged = false
           resetRefreshBackoff()
           void resolveAgentUrl(token, {
             apiBaseURL: cursorApiBaseURL(),
@@ -1032,6 +1027,7 @@ export function createGrokBuildPlugin(sidebar?: Plugin2): Plugin2 {
 
     const onCredentialSwitch = () => {
       loadedCatalog = undefined
+      loginChanged = true
       resetRefreshBackoff()
       credentialGeneration++
       usage?.credentialChanged()

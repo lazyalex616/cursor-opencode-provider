@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching Grok Build accounts no longer empties the model list. The previous list stays until the new account's models load, and a failed load is retried within seconds.
+- Desktop no longer reports the model of a saved `cursor/<model>` session as unavailable.
+
 ## [0.17.0] - 2026-12-29
 
 ### Changed

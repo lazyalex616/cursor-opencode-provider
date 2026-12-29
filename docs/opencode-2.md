@@ -10,7 +10,7 @@ This guide covers the `grokbuild-opencode-provider` branch. See the [changelog](
 
 ## Upgrading to the grokbuild provider ID
 
-Use `grokbuild/<model>` for new model selections, for example `grokbuild/composer-2.5`. OpenCode checks a saved selection before plugins can resolve it. Existing `cursor/<model>` sessions therefore keep a deprecated route on the same login. Clients that show deprecated models label that route **Grok Build (legacy)**.
+Use `grokbuild/<model>` for new model selections, for example `grokbuild/composer-2.5`. OpenCode checks a saved selection before plugins can resolve it. Existing `cursor/<model>` sessions therefore keep a second route on the same login, labelled **Grok Build (legacy)**. Its models stay active, because Desktop reports a saved deprecated model as unavailable. An old release date keeps them collapsed in Desktop's model list.
 
 | Setting | Value |
 | --- | --- |
@@ -531,7 +531,7 @@ A prompt sent before those servers finish connecting will not see their tools. O
 | Host `todowrite` builtin | OpenCode 2.x dropped host todo tools. Plugin-owned `todowrite`/`todoread` stay **off** unless `CURSOR_OPENCODE2_TODOS=1` (or `true`). When enabled they register as **direct** catalog tools (`codemode: false` + `output` schema, in-memory per session) unless `editor.get`/`list` already owns those names. With the flag unset, no provider todo tools are registered. Grok Build TodoWrite/TodoRead mirror into them only when they are advertised. |
 | Host `task` tool | Native Grok Build Task remaps onto advertised `task`, or onto OpenCode 2.x `subagent` (`agent` / `sessionID` / `background`) when `task` is absent |
 | — | `credential.switched` clears the token cache and reloads models |
-| — | `editor.add({ sourceConnection })` binds inventory to the active Grok Build connection |
+| — | `activation: "auto"` lists the inventory while any Grok Build login exists. It is not bound to one with `sourceConnection`, which would hide every model during an account switch |
 | — | `ctx.websearch.transform` publishes Exa results as `{url,title,content,time}` for OpenCode 2.x's native permission-gated `websearch` tool |
 | Package root / `plugin` | OpenCode 2.x `Host.resolve` loads `exports["./server"]` → this entry (`{ id, setup }`); the package root default-exports the same plugin. The 1.x `./plugin` and `./plugin/v2` entries are removed. |
 
