@@ -53,7 +53,7 @@ export default Plugin.define({
     }
     const quota = ctx.client.rpc(QUOTA_RPC)
     const location = ctx.location ? { directory: ctx.location.directory } : undefined
-    let disposed = false, picker = 0
+    let disposed = false, picker = 0, opening = 0
     let signingIn: any
     const supportsSignIn = () => snapshot()?.accountSignIn && ctx.client.integration?.oauth && typeof quota.signIn === "function"
 
@@ -259,8 +259,9 @@ export default Plugin.define({
     }, (error: any) => toast(translated(error, "error") || tr("读不了账号列表", "Could not load accounts"), "error"))
 
     async function showAccounts(provider: string) {
-      const requested = ++picker
-      if (await loadList(provider) && requested === picker && !disposed) present(provider)
+      const requested = ++opening
+      picker++
+      if (await loadList(provider) && requested === opening && !disposed) present(provider)
     }
 
     async function select(provider: string, id: string) {

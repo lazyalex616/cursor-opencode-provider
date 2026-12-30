@@ -18,7 +18,7 @@ function serve(list=()=>dialog, extra:any={}){
  const settings={open:true,showNames:false}
  let commands,select
  const methods={
-  view:async()=>{calls.push("view");return {boot:"test",seq:1,...extra.view}},
+  view:async()=>{calls.push("view");return extra.read ? extra.read() : {boot:"test",seq:1,...extra.view}},
   accounts:async input=>{calls.push("accounts");return list(input)},
   edit:async input=>{edits.push(input);return extra.edit?.(input) ?? {ok:true,name:input.name}},
   events:{on:(event,fn)=>{listeners.set(event,fn);return ()=>listeners.delete(event)}},
@@ -135,6 +135,36 @@ test('terminal distinguishes login reception from account details and does not s
     expect(dialogs.at(-1).options[0].description).toContain('接收登录中');expect(requests).toHaveLength(0)
     expect(t.toasts.at(-1).message).toContain('正在接收完整登录')
   } finally {t.stop()}
+})
+
+test("terminal opening the picker at startup waits for the confirmed reader", async () => {
+  const first = Promise.withResolvers()
+  const t = serve(() => dialog, { read: () => first.promise })
+  try {
+    t.send("accounts", { ...dialog, boot: "old", version: 55, rows: [] }, "test")
+    t.send("updated", { boot: "old", seq: 55 }, "test")
+    t.send("accounts", { ...dialog, version: 2, rows: [...dialog.rows].reverse() }, "test")
+    t.cmd("quota-copilot").run()
+    await tick()
+    expect(t.dialog()).toBeUndefined()
+    first.resolve({ boot: "test", seq: 1 })
+    await tick()
+    expect(t.dialog().options[0].title).toBe("Other")
+    expect(t.calls).toEqual(["view", "accounts"])
+  } finally { t.stop() }
+})
+
+test("terminal opens the requested list when that list discovers a restart", async () => {
+  let boot = "old"
+  const t = serve(() => dialog, { read: () => ({ boot, seq: 1 }) })
+  try {
+    await tick()
+    boot = "test"
+    t.cmd("quota-copilot").run()
+    await tick()
+    expect(t.dialog().options[0].title).toBe("Example")
+    expect(t.calls).toEqual(["view", "accounts", "view"])
+  } finally { t.stop() }
 })
 
 test("terminal ignores quota events from another project and confirms a changed reader", async () => {

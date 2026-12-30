@@ -30,6 +30,9 @@ Operator setup: [OpenCode 2.x](../../docs/opencode-2.md).
   generation alone could not catch this order (test/opencode2-usage.test.ts).
   Two projects on one server can also read different allowances. Exercise
   both directions and late events in quotas/checks/ui.mjs and terminal.bun.ts.
+  A directory can outlive its quota reader. Test pushes before the first
+  view reply, including account rows. Compare counters within the reader
+  confirmed by the RPC, including when another read finishes out of order.
 - **Published types outrank early API docs.** Hook arity, domains and the
   `aisdk:` discriminator differed. Check actual usages through the compiled
   host contract (`test/opencode2-conformance.types.ts`).

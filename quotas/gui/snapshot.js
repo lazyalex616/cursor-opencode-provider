@@ -33,49 +33,86 @@ function snapshots(now, delay, notify) {
   return {watch, localized, dispose() { disposed = true; latest = null }}
 }
 
-// Both clients consume the same RPC snapshots and push events. A service
-// restart resets both counters. Ignore replays from the retired boot, but
-// allow a fresh, unopposed view request to reattach to an earlier server.
+// Only the view RPC identifies the reader for this window. A replacement
+// starts both counters over, so compare versions only within a single boot.
 function channel({ read, view, list, offline }) {
-  const rows = new Map(), retired = new Set()
-  let latest, boot, disposed = false
-  function acceptView(next, direct = false) {
-    if (disposed || !next?.boot || (!direct && retired.has(next.boot))) return
-    const restart = boot && boot !== next.boot
-    if (restart) {
-      retired.add(boot)
-      retired.delete(next.boot)
-      rows.clear()
-    } else if (latest && next.seq < latest.seq) return
-    boot = next.boot
+  const rows = new Map(), retired = new Set(), early = new Map()
+  let latest, boot, reading, issued = 0, confirmed = 0, disposed = false
+  function acceptView(next, restart = false, opening) {
+    if (disposed || !boot || next?.boot !== boot || (latest && next.seq < latest.seq)) return
     latest = next
-    view(next, !!restart)
+    view(next, restart, opening)
   }
   function acceptList(next) {
-    if (disposed || !next?.provider || !next.boot || (boot && boot !== next.boot)) return
-    boot = next.boot
+    if (disposed || !boot || !next?.provider || next.boot !== boot) return
     if (next.version < rows.get(next.provider)?.version) return
     rows.set(next.provider, next)
     list(next)
     return true
   }
-  async function loadView(method = "view") {
+  function loadView(method = "view", opening) {
     if (disposed) return
+    const id = ++issued
+    reading = receive(method, id, opening)
+    return reading
+  }
+  async function receive(method, id, opening) {
     const before = latest
+    const known = new Set(early.keys())
     try {
-      const next = await read(method)
-      if (latest === before || next?.boot === latest?.boot) acceptView(next, latest === before)
+      let next
+      try {
+        next = await read(method)
+      } catch (error) {
+        if (!early.size) throw error
+      }
+      // A reader can change again during confirmation. Recheck once using
+      // a plain view, never replay the user's refresh or account action.
+      const changedAgain = (boot || !early.has(next?.boot)) &&
+        [...early.keys()].some(key => key !== next?.boot && !known.has(key))
+      if (!disposed && id === issued && early.size && (!next?.boot || changedAgain)) {
+        next = await read("view")
+      }
+      if (disposed || id < confirmed) return
+      if (!next?.boot) throw new Error("Missing quota reader")
+      confirmed = id
+      const restart = !!boot && boot !== next.boot
+      if (restart) {
+        retired.add(boot)
+        retired.delete(next.boot)
+        rows.clear()
+        latest = undefined
+      }
+      boot = next.boot
+      const pending = early.get(boot)
+      acceptView(pending?.view?.seq > next.seq ? pending.view : next, restart,
+        opening?.boot === boot ? opening.provider : undefined)
+      if (pending) for (const row of pending.rows.values()) acceptList(row)
     } catch {
-      if (!disposed && latest === before) offline()
+      if (!disposed && id === issued && latest === before) offline()
+    } finally {
+      if (id === issued) {
+        reading = undefined
+        early.clear()
+      }
     }
   }
   async function loadList(provider, fetch, failed) {
     if (disposed) return false
     const started = boot, before = rows.get(provider)
     try {
+      if (!boot) await (reading || loadView())
+      if (disposed) return false
+      if (!boot) throw new Error("Missing quota reader")
       const next = await fetch()
       if (next?.ok === false) throw next
-      if (disposed || next?.provider !== provider || !next.boot || (boot && boot !== next.boot)) return false
+      if (disposed || next?.provider !== provider || !next.boot) return false
+      if (boot !== next.boot) {
+        if ((started && started !== boot) || retired.has(next.boot)) return false
+        await loadView("view", next)
+        if (disposed) return false
+        if (boot !== next.boot) throw new Error("Quota reader changed")
+      }
       acceptList(next)
       return true
     } catch (error) {
@@ -85,17 +122,24 @@ function channel({ read, view, list, offline }) {
       return false
     }
   }
-  // Shared adapters broadcast from one project on behalf of the whole server.
-  // For project-specific views only the current RPC may confirm a new reader.
+  // A shared reader can publish from another project. Keep only the newest
+  // early card and account snapshots until the RPC confirms their source.
   let confirming = false
   function eventData(event, directory, spawn) {
     const data = event?.data?.boot ? event.data : event?.data?.data
-    if (disposed || !data?.boot) return
-    if (!data.locationScoped && !latest?.locationScoped) return data
+    if (disposed || !data?.boot || retired.has(data.boot)) return
+    const scoped = data.locationScoped || latest?.locationScoped
     const folder = event.directory ?? event.location?.directory
-    if (!directory || !folder) return boot === data.boot ? data : undefined
-    if (directory !== folder) return
-    if (!boot || boot === data.boot) return data
+    if (scoped && directory && folder && directory !== folder) return
+    if (boot === data.boot) return data
+    if (scoped && (!directory || !folder) && (boot || !reading)) return
+    if (!early.has(data.boot)) early.set(data.boot, { rows: new Map() })
+    const pending = early.get(data.boot)
+    if (data.provider) {
+      const prev = pending.rows.get(data.provider)
+      if (!prev || data.version > prev.version) pending.rows.set(data.provider, data)
+    } else if (!pending.view || data.seq > pending.view.seq) pending.view = data
+    if (!boot && reading) return
     if (!confirming) {
       confirming = true
       spawn(async () => {
@@ -103,7 +147,7 @@ function channel({ read, view, list, offline }) {
       })
     }
   }
-  return { eventData, acceptView, acceptList, loadView, loadList, getList: provider => rows.get(provider), dispose() { disposed = true } }
+  return { eventData, acceptView, acceptList, loadView, loadList, getList: provider => rows.get(provider), dispose() { disposed = true; early.clear() } }
 }
 
 export { snapshots, channel }

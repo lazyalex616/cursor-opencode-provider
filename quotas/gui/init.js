@@ -87,7 +87,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   const subscribe = () => channel({
     read: method => call(method),
-    view(next, restart) {
+    view(next, restart, opening) {
       rawView = next
       clock.watch(next)
       failed = false
@@ -99,7 +99,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!signIn?.server || signIn.server !== Servers.Current()) {
           stopSignIn()
           const provider = dialogProvider
-          if (provider && Dialog.IsOpen("accounts")) task.spawn(() => loadList(provider))
+          if (provider && provider !== opening && Dialog.IsOpen("accounts")) task.spawn(() => loadList(provider))
         }
       }
       panel.Fire()

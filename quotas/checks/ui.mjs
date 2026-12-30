@@ -98,7 +98,7 @@ async function desktop(snapshot = view(readings), fixture = {}) {
   let dialog, opened, dispose, drawing = false, panelUpdates = 0;
   const store = new Map();
   const commands = new Map();
-  let reply = () => ({ ok: true, json: { output: snapshot } });
+  let reply = fixture.reply || (() => ({ ok: true, json: { output: snapshot } }));
   const calls = [], targets = [];
   const requests = [], links = [], copies = [], notices = [];
   const services = {
@@ -795,7 +795,10 @@ test("a transient 404 after a quota reload keeps the original attempt and accept
     request: method => method === "POST" ? ok(device) : replies.shift() });
   const work = add(host);
   await tick();
-  host.send(view(readings, 1, "reloaded"));
+  const replacement = view(readings, 1, "reloaded");
+  host.respond(method => rpc(method === "view" ? replacement : { boot: "reloaded", provider: "copilot", version: 1, rows: [] }));
+  host.send(replacement);
+  await tick();
   assert.match(JSON.stringify(host.dialog()), /TEST-ONLY/);
   gate.resolve();
   await work;
@@ -870,7 +873,11 @@ test("dismissal, disposal and a service restart cancel only the originating atte
     const host = await desktop(view(readings), fixture);
     const signingIn = add(host);
     await tick();
-    if (close === "restart") host.send(view(readings, 1, "b"));
+    if (close === "restart") {
+      host.respond(() => rpc(view(readings, 1, "b")));
+      host.send(view(readings, 1, "b"));
+      await tick();
+    }
     else host[close]();
     fixture.server = "other";
     delayed.resolve(ok(lateStart ? device : { status: "complete" }));
@@ -878,7 +885,7 @@ test("dismissal, disposal and a service restart cancel only the originating atte
     await tick();
     assert.deepEqual(host.links, lateStart ? [] : [device.url]);
     assert.deepEqual(host.requests.filter(([verb]) => verb === "DELETE").map(x => [x[1], x[3].server]), [[`${oauth}/con_fixture`, "local"]]);
-    assert.deepEqual(host.calls, [["quota", "view"],["quota", "accounts"]]);
+    assert.deepEqual(host.calls.map(c => c[1]), close === "restart" ? ["view", "accounts", "view"] : ["view", "accounts"]);
     assert.deepEqual(host.notices, []);
   }
 });
@@ -958,6 +965,128 @@ test("a disconnected client hides only the expired amount without a quota reques
   assert.match(JSON.stringify(host.render()),/Balance unavailable/);
   assert.match(JSON.stringify(host.render()),/81\.00%/);
   assert.equal(host.calls.length,1);
+});
+
+for (const locationScoped of [true, false]) {
+  test(`Desktop waits for the current reader before showing early cards and rows (scoped: ${locationScoped})`, async () => {
+    const first = Promise.withResolvers();
+    const host = await desktop(null, { directory: "/a", reply: () => first.promise });
+    const origin = { directory: locationScoped ? "/a" : "/shared" };
+    const packet = (boot, seq, data) => ({ ...view(data, seq, boot), locationScoped });
+    const rows = (boot, version, name) => ({ boot, provider: "copilot", version, locationScoped, rows: [{ id: "1", name }] });
+    const current = { ...readings, openai: disconnected };
+    host.sendAccounts(rows("old", 800, "Retired"), origin);
+    host.send(packet("new", 7, current), origin);
+    host.sendAccounts(rows("new", 4, "Current"), origin);
+    host.send(packet("new", 2, readings), origin);
+    host.sendAccounts(rows("new", 1, "Earlier"), origin);
+    host.send(packet("old", 900, readings), origin);
+    host.sendAccounts(rows("old", 901, "Retired"), origin);
+    await tick();
+    assert.equal(host.cards().length, 0);
+    first.resolve(rpc(packet("new", 1, readings)));
+    await tick();
+    assert.deepEqual(host.cards().map(card => card.props.key), ["quota-card-copilot", "quota-card-cursor"]);
+    assert.equal(host.calls.length, 1);
+    host.respond(() => rpc(rows("new", 2, "Earlier")));
+    byKey(host.render(), "quota-copilot-list").props.onPress();
+    await tick();
+    assert.match(JSON.stringify(host.dialog()), /Current/);
+    assert.doesNotMatch(JSON.stringify(host.dialog()), /Earlier|Retired/);
+    host.dispose();
+  });
+}
+
+test("Desktop confirms a replacement during a live update and ignores an older reconnect", async () => {
+  const host = await desktop();
+  const reconnect = Promise.withResolvers(), current = Promise.withResolvers();
+  host.respond(() => reconnect.promise);
+  host.reconnect();
+  await tick();
+  host.respond(() => current.promise);
+  const changed = view({ ...readings, openai: disconnected }, 5, "b");
+  host.send(changed);
+  host.send(changed);
+  await tick();
+  assert.equal(host.cards().length, 3);
+  host.send(view(readings, 23, "a"));
+  current.resolve(rpc(view(readings, 1, "b")));
+  await tick();
+  reconnect.resolve(rpc(view(readings, 24, "a")));
+  await tick();
+  assert.equal(host.calls.length, 3);
+  assert.equal(host.cards().length, 2);
+  host.dispose();
+});
+
+test("Desktop can recover a failed first read from a push without trusting its origin", async () => {
+  const host = await desktop(null, { reply: () => ({ ok: false }) });
+  assert.match(JSON.stringify(host.render()), /Offline/);
+  host.respond(() => rpc(view(readings, 1, "active")));
+  host.send(view({ ...readings, cursor: disconnected }, 9, "retired"));
+  host.send(view({ ...readings, cursor: disconnected }, 10, "retired"));
+  await tick();
+  assert.equal(host.calls.length, 2);
+  assert.equal(host.cards().length, 3);
+  host.dispose();
+});
+
+test("Desktop keeps an early snapshot across a failed initial read and only retries once", async () => {
+  for (const fails of [true, false]) {
+    const first = Promise.withResolvers();
+    const host = await desktop(null, { reply: () => first.promise });
+    host.respond(() => fails ? { ok: false } : rpc(view(readings, 1, "new")));
+    host.send({ ...view({ ...readings, cursor: disconnected }, 4, "new"), locationScoped: true });
+    first.resolve({ ok: false });
+    await tick();
+    assert.equal(host.calls.length, 2);
+    assert.equal(host.cards().length, fails ? 0 : 2);
+    if (fails) assert.match(JSON.stringify(host.render()), /Offline/);
+    host.dispose();
+  }
+});
+
+test("Desktop checks a restart during its first read and rejects a late unknown reader", async () => {
+  const first = Promise.withResolvers();
+  const host = await desktop(null, { reply: () => first.promise });
+  const active = view(readings, 2, "active");
+  host.respond(() => rpc(active));
+  host.send(view(readings, 1, "active"));
+  first.resolve(rpc(view({ ...readings, cursor: disconnected }, 89, "old")));
+  await tick();
+  assert.equal(host.cards().length, 3);
+  host.send(view({ ...readings, cursor: disconnected }, 91, "unknown"));
+  assert.equal(host.cards().length, 3);
+  await tick();
+  assert.equal(host.cards().length, 3);
+  assert.deepEqual(host.calls.map(c => c[1]), ["view", "view", "view"]);
+  host.dispose();
+});
+
+test("Desktop coalesces another restart while confirming a reader", async () => {
+  const host = await desktop(), second = Promise.withResolvers();
+  host.respond(() => second.promise);
+  host.send(view(readings, 2, "b"));
+  await tick();
+  host.respond(() => rpc(view(readings, 1, "c")));
+  host.send(view({ ...readings, copilot: disconnected }, 5, "c"));
+  host.send(view(readings, 3, "c"));
+  second.resolve(rpc(view(readings, 1, "b")));
+  await tick();
+  assert.equal(host.calls.length, 3);
+  assert.deepEqual(host.cards().map(c => c.props.key), ["quota-card-cursor", "quota-card-openai"]);
+  host.dispose();
+});
+
+test("the account list can discover a restart without leaving Desktop loading", async () => {
+  const host = await desktop();
+  host.respond(method => rpc(method === "view" ? view(readings, 1, "replacement") :
+    { boot: "replacement", provider: "copilot", version: 1, rows: [{id: "1", name: "New reader"}] }));
+  byKey(host.render(), "quota-copilot-list").props.onPress();
+  await tick();
+  assert.match(JSON.stringify(host.dialog()), /New reader/);
+  assert.deepEqual(host.calls.map(c => c[1]), ["view", "accounts", "view"]);
+  host.dispose();
 });
 
 test("Desktop follows the active workspace without mixing late reads or account events", async () => {
@@ -1049,11 +1178,14 @@ test("Desktop accepts shared hub events across projects on the same server only"
 
 test("a pre-restart RPC response cannot overwrite the new service view", async () => {
   const host = await desktop();
-  host.respond(() => {
-    host.send(view({ ...readings, copilot: disconnected }, 1, "b"));
+  const replacement = view({ ...readings, copilot: disconnected }, 1, "b");
+  host.respond(method => {
+    if (method === "view") return rpc(replacement);
+    host.send(replacement);
     return { ok: true, json: view(readings, 20, "a") };
   });
   await host.refresh();
+  await tick();
   assert.deepEqual(host.cards().map(c => c.props.key), ["quota-card-cursor", "quota-card-openai"]);
 });
 
@@ -1171,8 +1303,12 @@ test("Desktop confirms a local ChatGPT removal against its own server and checks
 test("Desktop rejects delayed pushes from a retired boot without clearing another provider", async () => {
   const host = await desktop();
   const current = view({ ...readings, copilot: disconnected }, 1, "second");
+  host.respond(() => rpc(current));
   host.send(current);
+  await tick();
   host.send(view({ ...readings, cursor: disconnected }, 90, "a"));
+  await tick();
+  assert.equal(host.calls.length, 2);
   assert.deepEqual(host.cards().map(c => c.props.key), ["quota-card-cursor", "quota-card-openai"]);
   host.send(view(readings, 2, "second"));
   assert.equal(host.cards().length, 3);

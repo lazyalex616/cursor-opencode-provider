@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The quota sidebar and terminal now check which reader is active before displaying early updates. After a restart, a delayed message from the previous reader could replace the current balance or account list.
+
 ## [0.18.0] - 2026-12-29
 
 ### Added
