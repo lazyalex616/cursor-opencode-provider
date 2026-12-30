@@ -989,6 +989,7 @@ export async function bidiRunStream(
   // Set at the stream's first terminal event: Node and Bun destroy a closed session (this Run's own
   // close, a GOAWAY, rotation or a failed ping) once its last stream ends, even one Cursor cancelled.
   let connectionLost = false
+  let goawayAtEnd = false
   // Read at the stream's terminal events too: Bun no longer reports the refusal once the session closed.
   let refusedByCursor = false
   let streamCloseSeen = false
@@ -1020,6 +1021,11 @@ export async function bidiRunStream(
   let streamFailure: CursorProviderError | null = null
   let terminalEvent: BidiTerminalEvent | undefined
   let terminalSettlementScheduled = false
+  let halfCloseTimer: ReturnType<typeof setTimeout> | undefined
+  const cancelHalfClose = () => {
+    if (halfCloseTimer !== undefined) clearTimeout(halfCloseTimer)
+    halfCloseTimer = undefined
+  }
   const terminalListeners = new Set<(event: BidiTerminalEvent) => void>()
 
   const inboundFrames: Array<{ flags: number; payload: Uint8Array }> = []
@@ -1055,7 +1061,7 @@ export async function bidiRunStream(
       streamFailure = toTransportError(rawStreamError, "Cursor Run transport interrupted", remoteResetCode)
       return streamFailure
     }
-    if (remoteAborted) {
+    if (remoteAborted || remoteResetCode === http2.constants.NGHTTP2_CANCEL) {
       streamFailure = new CursorTransportError(remoteAbortMessage, {
         transient: true,
         replaySafe: true,
@@ -1075,6 +1081,7 @@ export async function bidiRunStream(
   }
   const settleTerminal = (event: BidiTerminalEvent) => {
     if (terminalEvent) return
+    cancelHalfClose()
     terminalEvent = event
     for (const listener of terminalListeners) {
       try { listener(event) } catch { /* observers cannot destabilize teardown */ }
@@ -1190,6 +1197,7 @@ export async function bidiRunStream(
     writable = true
     remotelyClosed = false
     connectionLost = false
+    goawayAtEnd = false
     refusedByCursor = false
     streamCloseSeen = false
     let next: http2.ClientHttp2Stream | undefined
@@ -1253,7 +1261,7 @@ export async function bidiRunStream(
     if (remoteAborted || rawStreamError || remoteResetCode !== undefined) {
       // A runtime abort alone doesn't establish who reset the stream.
       trace(`recovery: h2 terminal aborted=${remoteAborted} error=${!!rawStreamError} rst=${remoteResetCode ?? "none"} ` +
-        `connectionLost=${connectionLost || _http2SessionTransportLost.has(session)} goaway=${_http2SessionGoawayLastStreamId.has(session)}`)
+        `connectionLost=${connectionLost} goaway=${goawayAtEnd}`)
     }
     finishInbound(failure)
     stopInboundReader()
@@ -1263,8 +1271,19 @@ export async function bidiRunStream(
         : { kind: "remote-clean-close" },
     )
   }
-  const scheduleTerminalSettlement = () => {
+  const scheduleTerminalSettlement = (responseEnd = false) => {
     if (terminalEvent || terminalSettlementScheduled) return
+    // Bun can report end with rstCode=0, then deliver CANCEL on a later I/O
+    // turn. A true half-close may never emit close while we are uploading.
+    // Wait only for a bare EOF. A terminal event or local stop wins immediately.
+    if (responseEnd && !unanswered && !streamCloseSeen && !remoteAborted && !rawStreamError && !remoteResetCode) {
+      halfCloseTimer ??= setTimeout(() => {
+        halfCloseTimer = undefined
+        settleObservedTerminal()
+      }, 25)
+      return
+    }
+    cancelHalfClose()
     terminalSettlementScheduled = true
     // HTTP/2 often emits end/aborted immediately before error/close. One turn
     // lets the strongest terminal metadata win.
@@ -1363,6 +1382,7 @@ export async function bidiRunStream(
       if (terminalSeen) return
       terminalSeen = true
       connectionLost = owner.destroyed || _http2SessionTransportLost.has(owner)
+      goawayAtEnd = _http2SessionGoawayLastStreamId.has(owner)
     }
     target.on("response", (h: Record<string, unknown>) => {
       if (replaced()) return
@@ -1405,7 +1425,7 @@ export async function bidiRunStream(
       if (replaced()) return
       noteConnectionState()
       writable = false
-      scheduleTerminalSettlement()
+      scheduleTerminalSettlement(true)
     })
     target.on("close", () => {
       releaseHttp2Session(owner)

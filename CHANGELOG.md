@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When a reply ended just before an HTTP/2 cancellation arrived, the provider could report a clean close and lose the cancellation code. It now waits briefly for the reset after a bare end event. A local stop still takes effect immediately.
+
 ## [0.18.2] - 2026-12-30
 
 ### Fixed

@@ -91,6 +91,34 @@ describe("Run inbound queue", () => {
     })
   }
 
+  for (const aborted of [true, false]) {
+    it(`waits for a next-turn CANCEL after response end (aborted=${aborted})`, async () => {
+      const { run, stream, read, dispose } = await fixture()
+      try {
+        const terminal: unknown[] = []
+        run.onTerminal(event => terminal.push(event))
+        const pending = read.next().catch(error => error)
+        stream.emit("end")
+        await new Promise<void>(resolve => setImmediate(resolve))
+        stream.rstCode = http2.constants.NGHTTP2_CANCEL
+        if (aborted) stream.emit("aborted")
+        stream.emit("close")
+        const failure = await pending
+        expect(failure).toMatchObject({ code: "ERR_HTTP2_STREAM_CANCEL", rstCode: 8 })
+        expect(terminal).toEqual([{ kind: "remote-error", error: failure }])
+      } finally { dispose() }
+    })
+  }
+
+  it("ends a response without waiting for the request side to close", async () => {
+    const { run, stream, dispose } = await fixture()
+    try {
+      const terminal = new Promise(resolve => run.onTerminal(resolve))
+      stream.emit("end")
+      expect(await terminal).toEqual({ kind: "remote-clean-close" })
+    } finally { dispose() }
+  }, 1_000)
+
   it("does not infer an HTTP/2 reset number from a cancellation", async () => {
     const { stream, read, dispose } = await fixture()
     try {

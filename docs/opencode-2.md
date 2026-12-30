@@ -720,7 +720,9 @@ For connection and sleep/wake diagnostics, set
 `CURSOR_PROVIDER_RECOVERY_DEBUG=1` before starting the daemon. This records recovery
 metadata without prompts or tool payloads. `recovery: h2 terminal` records the events
 the runtime reported. An abort alone can produce `ERR_HTTP2_STREAM_CANCEL`; only a
-reported reset supplies a numeric `rst`. Compare `turnBarrier` on the interruption
+reported reset supplies a numeric `rst`. Connection loss and GOAWAY reflect
+what was known at the first terminal event, before connection cleanup.
+Compare `turnBarrier` on the interruption
 with the first unknown field layout logged for that attempt.
 By default, full and recovery-only logs share the
 [recycling policy](cache-log-runbook.md#log-recycling-design): on the first write

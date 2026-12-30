@@ -154,23 +154,34 @@ ${close}
     }, 15_000)
   }
 
-  it("records the observed events for a server reset without inferring a reset code", async () => {
-    const traces = await streamClosedTraces(childScript(
-      `setTimeout(() => stream.close(http2.constants.NGHTTP2_CANCEL), 100)`,
-      `
+  for (const goaway of [false, true]) {
+    it(`records the observed events for a server reset (prior GOAWAY=${goaway})`, async () => {
+      const traces = await streamClosedTraces(childScript("", `
 const controller = undefined
 ${OPEN_REQUEST}
-`,
-    ), { match: /h2 stream (closed|error)|recovery: h2 terminal/ })
-    // Node and Bun 1.4 report the reset as `aborted`; Bun 1.3 as a stream error.
-    const terminal = traces.filter(line => line.startsWith("recovery: h2 terminal"))
-    expect(terminal).toHaveLength(1)
-    expect(terminal[0]).toMatch(/aborted=true|error=true/)
-    expect(terminal[0]).toMatch(/ rst=(none|8) connectionLost=false goaway=false$/)
-    const closed = traces.filter((line) => line.startsWith("h2 stream closed"))
-    expect(closed).toHaveLength(1)
-    expect(closed[0]).toMatch(
-      /^h2 stream closed \(status=200, local=false, err=(Cursor Run stream aborted before local close|Stream closed with error code NGHTTP2_CANCEL)\)$/,
-    )
-  }, 15_000)
+server.ref()
+try {
+  const terminal = new Promise(resolve => run.onTerminal(resolve))
+  if (${goaway}) client.emit("goaway", http2.constants.NGHTTP2_NO_ERROR, 1)
+  const peer = await serverStream
+  peer.close(http2.constants.NGHTTP2_CANCEL)
+  const event = await terminal
+  if (event.kind !== "remote-error") throw new Error("expected a remote stream error, got " + event.kind)
+} finally {
+  server.unref()
+}
+`), { match: /h2 stream (closed|error)|recovery: h2 terminal/ })
+      // Node and Bun 1.4 report the reset as `aborted`; Bun 1.3 as a stream error.
+      const terminal = traces.filter(line => line.startsWith("recovery: h2 terminal"))
+      expect(terminal).toHaveLength(1)
+      expect(terminal[0]).toMatch(/aborted=true|error=true/)
+      expect(terminal[0]).toMatch(/ rst=(none|8) connectionLost=false /)
+      expect(terminal[0]).toEndWith(`goaway=${goaway}`)
+      const closed = traces.filter((line) => line.startsWith("h2 stream closed"))
+      expect(closed).toHaveLength(1)
+      expect(closed[0]).toMatch(
+        /^h2 stream closed \(status=200, local=false, err=(Cursor Run stream aborted before local close|Stream closed with error code NGHTTP2_CANCEL)\)$/,
+      )
+    }, 15_000)
+  }
 })

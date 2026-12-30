@@ -199,7 +199,10 @@ These are general OpenCode failure lessons, not a replacement for
   (`test/run-close-trace.test.ts`).
 - **A cancelled stream and a blocked retry have separate causes.** The runtime
   can report a reset on just one of `aborted`, `error` or `close`. A missing
-  reset number tells us nothing about who cancelled. An earlier message can
+  reset number tells us nothing about who cancelled. Bun can emit `end` with
+  a zero reset code and deliver CANCEL after the next immediate. Reset the
+  loopback stream after reading the first frame and verify the terminal event.
+  A stalled upload can also end without a close event. An earlier message can
   block recovery across tool calls. In Grok Build 2.0.25 and 2.0.31, timing
   can precede or follow a tool notification and model usage is a separate
   update. Neither is a receipt. The wire fixtures cover both orders, mixed
