@@ -658,7 +658,8 @@ describe("debug log paths / modes (F9)", () => {
     const file = path.join(root, "recovery.log")
     try {
       const child = Bun.spawn([process.execPath, "-e", `
-        import { trace } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/debug.ts"))};
+        import { trace, isRecoveryDebugEnabled, isDebugEnabled } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/debug.ts"))};
+        if (!isRecoveryDebugEnabled() || isDebugEnabled()) throw new Error("expected recovery tracing only");
         trace("wire payload must not appear");
         trace("recovery: interrupted sessionId=test pending=0");
       `], { env: { ...process.env, CURSOR_PROVIDER_DEBUG: "0", CURSOR_PROVIDER_RECOVERY_DEBUG: "1", CURSOR_PROVIDER_DEBUG_FILE: file },

@@ -95,6 +95,11 @@ export function isDebugEnabled(): boolean {
   return DEBUG_ENABLED
 }
 
+/** Recovery-only tracing never enables payload logging. */
+export function isRecoveryDebugEnabled(): boolean {
+  return DEBUG_ENABLED || RECOVERY_DEBUG_ENABLED
+}
+
 /** Resolve the debug log path (env override or per-uid tmpdir default). */
 export function resolveDebugLogPath(): string {
   if (process.env.CURSOR_PROVIDER_DEBUG_FILE) {

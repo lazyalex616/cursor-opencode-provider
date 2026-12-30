@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A dropped reply could stop after completed tools when Grok Build sent timing or usage data alongside the work. Recovery now recognizes those records and reuses completed results when the history accounts for every operation. The error message distinguishes a connection failure from the reason a retry stopped and includes the HTTP/2 reset code when available.
+
 ## [0.18.1] - 2026-12-30
 
 ### Fixed

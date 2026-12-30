@@ -136,7 +136,9 @@ describe("Cursor provider errors", () => {
       ["non-control-exec", "无法确认工具是否已执行"],
       ["display-tool-lifecycle", "无法确认工具是否已执行"],
       ["stateful-interaction", "无法确认新消息或操作结果是否已保存"],
-      ["unknown-or-malformed-frame", "收到了无法识别的响应"],
+      ["unknown-or-malformed-frame", "本轮有服务消息无法核实"],
+      ["undecodable-frame", "本轮有部分响应无法解码"],
+      ["unmatched-tool-abort", "工具取消通知"],
       ["frame-event-overflow", "响应记录过多"],
     ] as const) {
       const error = retrySuppressedError(cause, "after visible output or stateful server activity", 2, 3, barrier)
@@ -145,6 +147,18 @@ describe("Cursor provider errors", () => {
       expect(message.replaceAll("\u2060", "")).toContain("服务暂时繁忙或容量受限（capacity_limit，gRPC unavailable）")
       expect(message).not.toMatch(/private-fixture|unavailable|HTTP 400|工具已经执行/)
     }
+  })
+
+  it("separates a cancelled stream from an earlier unknown event without blaming the last response", async () => {
+    const cause = new CursorTransportError("private-fixture", {
+      transient: true, replaySafe: false, code: "ERR_HTTP2_STREAM_CANCEL", rstCode: 8,
+    })
+    const error = retrySuppressedError(cause, "after visible output or stateful server activity", 1, 3, "unknown-or-malformed-frame")
+    const { message } = await response(error)
+    expect(message.replaceAll("\u2060", "")).toContain("响应流被取消（ERR_HTTP2_STREAM_CANCEL，HTTP/2 RST 8）")
+    expect(message).toContain("本轮有服务消息无法核实")
+    expect(message).toContain("核对工具记录")
+    expect(message).not.toMatch(/收到了无法识别的响应|private-fixture|HTTP 400/)
   })
 
   it("retains inner resets and local timeout intervals without printing transport addresses", () => {

@@ -11,6 +11,8 @@ export type ReplayBarrierReason =
   | "non-control-exec"
   | "stateful-interaction"
   | "unknown-or-malformed-frame"
+  | "undecodable-frame"
+  | "unmatched-tool-abort"
   /** The turn read more frames than its event log keeps (`src/run-frames.ts`). */
   | "frame-event-overflow"
 
@@ -431,10 +433,40 @@ function soleField(bytes: Uint8Array | undefined, fn: number): Uint8Array | unde
   return fields?.length === 1 && fields[0]!.fn === fn && fields[0]!.wt === 2 ? fields[0]!.bytes : undefined
 }
 
+// Grok Build 2.0.25 and 2.0.31: TtftBreakdown carries doubles, a bool (#7)
+// and optional TtftClientPrepLegs (#9), with doubles and two uint32 counts.
+function validMetric(field: StrictRawField, limit: bigint): boolean {
+  if (field.fixed64) {
+    const { buffer, byteOffset } = field.fixed64
+    return Number.isFinite(new DataView(buffer, byteOffset, 8).getFloat64(0, true))
+  }
+  return field.varint !== undefined && field.varint <= limit
+}
+
+function validTiming(bytes: Uint8Array | undefined): boolean {
+  const timing = onlyFields(bytes, { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 0, 8: 1, 9: 2 })
+  if (!timing?.every(field => field.fn === 9 || validMetric(field, 1n))) return false
+  const prep = timing.find(field => field.fn === 9)
+  if (!prep) return true
+  const legs = onlyFields(prep.bytes, { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1, 9: 1, 10: 0, 11: 0 })
+  return !!legs && legs.every(field => validMetric(field, 0xffff_ffffn))
+}
+
+/** Exactly one AgentServerMessage oneof member, optionally accompanied by timing (#8). */
+function serverMember(fields: readonly StrictRawField[] | undefined): StrictRawField | undefined {
+  if (!fields || fields.length > 2) return
+  const timing = fields.find(field => field.fn === SERVER_MESSAGE_TTFT)
+  if (timing && (fields.length !== 2 || timing.wt !== 2 || !validTiming(timing.bytes))) return
+  if (!timing && fields.length !== 1) return
+  return fields.find(field => field.fn !== SERVER_MESSAGE_TTFT && field.wt === 2)
+}
+
 /** AgentServerMessage #5 → abort #1 → optional uint32 id #1. Protobuf decoding
  * drops unknown fields; only an unmixed notification qualifies for fast handling. */
 export function soleExecAbortId(payload: Uint8Array): number | undefined {
-  const fields = onlyFields(soleField(soleField(payload, 5), 1), { 1: 0 })
+  const member = serverMember(readAllFieldsStrict(payload))
+  if (member?.fn !== 5) return
+  const fields = onlyFields(soleField(member.bytes, 1), { 1: 0 })
   if (!fields) return undefined
   const id = fields[0]?.varint ?? 0n
   return id <= 0xffff_ffffn ? Number(id) : undefined
@@ -450,7 +482,9 @@ function matchesExecAbort(payload: Uint8Array, control: Record<string, unknown>)
 
 /** Never grant the late-abort exception from a host tool alias alone. */
 export function strictSearchField(payload: Uint8Array, id: number): string | undefined {
-  const fields = onlyFields(soleField(payload, 2), { 1: 0, 5: 2, 11: 2, 15: 2, 19: 2, 49: 2, 50: 2, 55: 0 })
+  const member = serverMember(readAllFieldsStrict(payload))
+  if (member?.fn !== 2) return
+  const fields = onlyFields(member.bytes, { 1: 0, 5: 2, 11: 2, 15: 2, 19: 2, 49: 2, 50: 2, 55: 0 })
   if (!fields || (fields.find(f => f.fn === 1)?.varint ?? 0n) !== BigInt(id)) return
   const calls = fields.filter(f => f.fn === 5 || f.fn === 11 || f.fn === 49 || f.fn === 50)
   if (calls.length !== 1) return
@@ -557,13 +591,13 @@ function appendedEcho(topLevel: StrictRawField | undefined): AppendedUserMessage
 // members stay barriers. `user_message_appended` #6 is recognized but stateful:
 // the shipped CLI commits its pending turn and starts one from the user message.
 // An echo of this client's own injection can still be rebuilt from host history.
-const INTERACTION_UPDATE_FIELDS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 23, 24, 27])
-/** `InteractionUpdate.message_started_at_ms` #25: a timestamp beside the oneof member. */
-const INTERACTION_UPDATE_STARTED_AT = 25
+const INTERACTION_UPDATE_FIELDS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 23, 24, 27, 31])
+/** Optional uint64 timestamps beside the oneof: message_started_at_ms and (2.0.25) message_started_at_us. */
+const INTERACTION_UPDATE_TIMESTAMPS = [25, 1001]
 const INTERACTION_QUERY_FIELDS = new Set([2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14])
 const TOP_LEVEL_FIELDS = new Set([1, 2, 3, 4, 5, 7])
 /** `AgentServerMessage.ttft_breakdown` #8: timing metrics beside the oneof member. */
-const SERVER_MESSAGE_TTFT = 8
+export const SERVER_MESSAGE_TTFT = 8
 
 /** At most one occurrence of an optional field, with the expected wire type. */
 function optionalField(fields: readonly StrictRawField[], fn: number, wt: number): boolean {
@@ -619,10 +653,23 @@ function validInteractionUpdateWire(
 ): boolean {
   if (!decoded) return true
   const all = nestedFields(topLevel, 1)
-  if (!optionalField(all, INTERACTION_UPDATE_STARTED_AT, 0)) return false
-  const fields = all.filter((field) => field.fn !== INTERACTION_UPDATE_STARTED_AT)
+  if (!INTERACTION_UPDATE_TIMESTAMPS.every(fn => optionalField(all, fn, 0))) return false
+  const fields = all.filter((field) => !INTERACTION_UPDATE_TIMESTAMPS.includes(field.fn))
   const update = fields.length === 1 ? fields[0] : undefined
   if (!update || update.wt !== 2 || !INTERACTION_UPDATE_FIELDS.has(update.fn)) return false
+  if (update.fn === 31) {
+    // Grok Build 2.0.25/2.0.31 model_call_completed is usage accounting,
+    // never a tool receipt. Our decoder skips this member.
+    const usage = onlyFields(update.bytes, { 1: 2, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 })
+    if (!usage || Object.keys(decoded).length || usage.some(field => (field.varint ?? 0n) > 0x7fff_ffff_ffff_ffffn)) return false
+    const id = usage.find(field => field.fn === 1)?.bytes
+    if (!id?.length) return false
+    try {
+      return strictUtf8.decode(id).trim().length > 0
+    } catch {
+      return false
+    }
+  }
   if (update.fn === 5) {
     // A duplicate or non-boolean flag must not turn reasoning into text.
     const completion = onlyFields(update.bytes, { 1: 0, 2: 0 })
@@ -704,14 +751,10 @@ export function analyzeReplayFrame(
   decoded: DecodedReplayFrame,
   fields: readonly StrictRawField[] | undefined = readAllFieldsStrict(payload),
 ): ReplayFrameAnalysis {
-  const allTopLevel = fields ?? []
-  const ttftValid = optionalField(allTopLevel, SERVER_MESSAGE_TTFT, 2)
-  const topLevelFields = allTopLevel.filter((field) => field.fn !== SERVER_MESSAGE_TTFT)
-  const topLevel = ttftValid && topLevelFields.length === 1 ? topLevelFields[0] : undefined
+  const topLevel = serverMember(fields)
   const exec = analyzeExecWire(topLevel)
   const validKv = validKvWire(topLevel)
   const malformed = !topLevel
-    || topLevel.wt !== 2
     || !TOP_LEVEL_FIELDS.has(topLevel.fn)
     || !validInteractionUpdateWire(topLevel, decoded.interactionUpdate)
     || !validInteractionQueryWire(topLevel, decoded.interactionQuery)

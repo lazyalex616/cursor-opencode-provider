@@ -419,6 +419,8 @@ describe("checkpoint eligibility across host results", () => {
     "inline-catalog", "spilled-catalog", "unfinished-catalog", "unacknowledged-checkpoint",
     "terminal-poll", "terminal-poll-after-result",
     "search-abort", "search-abort-extra", "search-abort-unrelated", "search-abort-missing-history", "shell-abort",
+    "search-abort-timed", "shell-abort-timed", "search-abort-bad-timing",
+    "usage-update", "mixed-usage-update",
     "missing-read", "missing-read-after-result", "refused-read", "new-file-edit",
     "soft-denied-background", "soft-denied-background-after-result", "soft-denied-fetch",
     "await-sleep", "await-timed-out", "await-named-poll", "await-finished", "await-woken", "await-short-sleep",
@@ -495,6 +497,11 @@ describe("checkpoint eligibility across host results", () => {
             return
           }
           if (scenario === "unknown") stream.write(frame(Uint8Array.of(0xa2, 0x06, 0))) // unknown field 100
+          if (scenario === "usage-update" || scenario === "mixed-usage-update") {
+            const usage = bytes(31, [...text(1, "call-1"), ...number(2, 42)])
+            const extra = scenario === "mixed-usage-update" ? bytes(99, []) : []
+            stream.write(frame(Uint8Array.from(bytes(1, [...usage, ...number(1001, 7000), ...extra]))))
+          }
           if (scenario === "unrepresented-exec") send({ exec_server_message: { id: 90, list_mcp_resources_exec_args: {} } })
           if (scenario === "duplicate-exec") send({ exec_server_message: { id: 1, list_mcp_resources_exec_args: {} } })
           // A call Cursor runs itself: announced, never claimed by a host exec.
@@ -542,9 +549,15 @@ describe("checkpoint eligibility across host results", () => {
           delivered.push(id)
           if (id === 1) {
             // Independent server layout observed in #286: #5 → abort #1 → uint32 id #1.
-            if (search || scenario === "shell-abort") stream.write(frame(scenario === "search-abort-extra"
-              ? Uint8Array.of(0x2a, 6, 0x0a, 4, 8, 1, 16, 1)
-              : Uint8Array.of(0x2a, 4, 0x0a, 2, 8, scenario === "search-abort-unrelated" ? 9 : 1)))
+            if (search || scenario.startsWith("shell-abort")) {
+              const abort = scenario === "search-abort-extra"
+                ? [0x2a, 6, 0x0a, 4, 8, 1, 16, 1]
+                : [0x2a, 4, 0x0a, 2, 8, scenario === "search-abort-unrelated" ? 9 : 1]
+              // AgentServerMessage.ttft_breakdown #8, first double set to 1.0.
+              const timing = scenario.endsWith("-timed") ? [0x42, 9, 9, 0, 0, 0, 0, 0, 0, 240, 63]
+                : scenario === "search-abort-bad-timing" ? [0x42, 2, 0x08, 1] : []
+              stream.write(frame(Uint8Array.from([...abort, ...timing])))
+            }
             completed("first", "echo first")
             // AwaitShell: Cursor polls the terminal record of a background shell; the provider answers each read.
             if (scenario === "terminal-poll") {
@@ -731,6 +744,8 @@ describe("checkpoint eligibility across host results", () => {
         if (scenario === "missing-history" || scenario === "search-abort-missing-history") prompt.splice(1, 2)
         if (scenario === "complete" || scenario === "announced" || scenario === "announced-shell" || scenario === "inline-catalog"
           || scenario === "search-abort" || scenario === "shell-abort"
+          || scenario === "search-abort-timed" || scenario === "shell-abort-timed"
+          || scenario === "usage-update"
           || scenario === "unacknowledged-checkpoint" || scenario === "terminal-poll"
           || scenario === "missing-read" || scenario === "new-file-edit" || scenario === "soft-denied-background"
           // A wait that timed out, or a sleep that ran its whole length, told the model nothing history lacks.
@@ -761,8 +776,13 @@ describe("checkpoint eligibility across host results", () => {
           )
           expect(requests).toHaveLength(1)
         } else {
-          expect(await read().catch((error: unknown) => error)).toMatchObject({ isRetryable: false,
+          const stopped = await read().catch((error: unknown) => error)
+          expect(stopped).toMatchObject({ isRetryable: false,
             responseHeaders: { "x-should-retry": "false" } })
+          if (scenario === "search-abort-unrelated") expect((stopped as Error).message).toContain("工具取消通知")
+          if (scenario === "unknown" || scenario === "search-abort-bad-timing") {
+            expect((stopped as Error).message).toContain("本轮有服务消息无法核实")
+          }
           expect(requests).toHaveLength(scenario === "followup-before-result" ? 2 : 1)
         }
         expect(delivered).toEqual([1, 2])

@@ -432,7 +432,7 @@ describe("interaction update analysis", () => {
 
   it("accepts the message id Cursor sends on text deltas", () => {
     const frame = identified(1, [...text, ...messageId])
-    const timed = Uint8Array.from([...frame, ...lengthDelimited(8, Uint8Array.of(0x08, 0x01))])
+    const timed = Uint8Array.from([...frame, ...lengthDelimited(8, Uint8Array.from(fixed64(1)))])
     expect(describeFrameLayout(frame)).toBe("1:2{1:2{1:2,3:2},25:0}")
     for (const payload of [frame, timed]) {
       const decoded = decodeMessage<{ interaction_update: Record<string, unknown> }>("AgentServerMessage", payload)
@@ -884,6 +884,82 @@ describe("frame layout", () => {
 function fixed64(field: number): number[] {
   return [...varint((field << 3) | 1), 1, 0, 0, 0, 0, 0, 0, 0]
 }
+
+describe("Grok Build agent host timing and usage", () => {
+  // Raw wire fixtures independent of the local protobuf definitions.
+  const abort = [0x2a, 4, 0x0a, 2, 8, 3]
+  const search = [0x12, 4, 8, 3, 0x2a, 0]
+  const control = { execControl: { abort: { id: 3 } } }
+  const timing = [0x42, 9, 9, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f]
+  const legs = (...bytes: number[]) => lengthDelimited(9, Uint8Array.from(bytes))
+  const ttft = (...bytes: number[]) => lengthDelimited(8, Uint8Array.from(bytes))
+
+  it("ignores one verified timing block on either side of the request and abort", () => {
+    const full = ttft(...[1, 2, 3, 4, 5, 6, 8].flatMap(fixed64), 56, 1,
+      ...legs(...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap(fixed64), 80, 2, 88, 1))
+    for (const block of [timing, full]) {
+      for (const before of [true, false]) {
+        const timed = (message: number[]) => Uint8Array.from(before ? [...block, ...message] : [...message, ...block])
+        expect(soleExecAbortId(timed(abort))).toBe(3)
+        expect(analyzeReplayFrame(timed(abort), control).barrier).toBeUndefined()
+        expect(analyzeReplayFrame(timed(abort), { execControl: { abort: { id: 2 } } }).barrier).toBe("unknown-or-malformed-frame")
+        expect(strictSearchField(timed(search), 3)).toBe("grep_result")
+        expect(strictSearchField(timed(search), 2)).toBeUndefined()
+        expect(strictSearchField(timed([0x12, 4, 8, 3, 0x12, 0]), 3)).toBeUndefined()
+        expect(analyzeReplayFrame(timed(search), { exec: { id: 3 } }).barrier).toBe("non-control-exec")
+      }
+    }
+  })
+
+  it("rejects mixed messages and malformed timing even if the decoder drops those bytes", () => {
+    for (const extra of [
+      [...timing, ...timing], [...timing, ...search], [...timing, ...abort], [...timing, 0x52, 0],
+      [64, 1], ttft(8, 1), ttft(9, 1), ttft(56, 2), ttft(80, 1), ttft(...fixed64(1), ...fixed64(1)),
+      ttft(9, 0, 0, 0, 0, 0, 0, 0xf0, 0x7f), ttft(...legs(9, 0, 0, 0, 0, 0, 0, 0xf8, 0x7f)),
+      ttft(...legs(80, 1, 80, 1)), ttft(...legs(8, 1)), ttft(...legs(96, 1)),
+      ttft(...legs(88, 128, 128, 128, 128, 16)), ttft(...legs(80, 1), ...legs(88, 1)),
+    ]) {
+      const frame = Uint8Array.from([...abort, ...extra])
+      expect(soleExecAbortId(frame)).toBeUndefined()
+      expect(strictSearchField(Uint8Array.from([...search, ...extra]), 3)).toBeUndefined()
+      expect(analyzeReplayFrame(frame, control).barrier).toBe("unknown-or-malformed-frame")
+      expect(analyzeReplayFrame(Uint8Array.from([...updateFrame(13, []), ...extra]), { interactionUpdate: {} }).barrier)
+        .toBe("unknown-or-malformed-frame")
+    }
+    expect(analyzeReplayFrame(Uint8Array.from(timing), {}).barrier).toBe("unknown-or-malformed-frame")
+  })
+
+  const micros = [0xc8, 0x3e, 0x80, 0x80, 0x80, 0x80, 0x10] // #1001, above uint32
+  const update = (...bytes: number[]) => Uint8Array.from(lengthDelimited(1, Uint8Array.from(bytes)))
+  it("accepts one uint64 microsecond timestamp alongside the existing millisecond timestamp", () => {
+    const heartbeat = [0x6a, 0]
+    for (const body of [[...micros, ...heartbeat], [...heartbeat, 0xc8, 1, 1, ...micros]]) {
+      expect(analyzeReplayFrame(update(...body), { interactionUpdate: { heartbeat: {} } }).barrier).toBeUndefined()
+    }
+    for (const bytes of [[...micros, ...micros], [0xca, 0x3e, 0], [0xc8, 0x3e, ...Array(9).fill(128), 2], [...micros, 0x32, 0]]) {
+      expect(analyzeReplayFrame(update(...heartbeat, ...bytes), { interactionUpdate: {} }).barrier).toBe("unknown-or-malformed-frame")
+    }
+    expect(analyzeReplayFrame(update(...micros), { interactionUpdate: {} }).barrier).toBe("unknown-or-malformed-frame")
+  })
+
+  it("recognizes model call usage only as an isolated accounting update", () => {
+    const call = [10, 1, 97]
+    const usage = [0xfa, 1, 13, ...call, 16, 1, 24, 2, 32, 3, 40, 4, 48, 5]
+    for (const frame of [update(...usage), update(...micros, ...usage), updateFrame(31, call)]) {
+      const decoded = decodeMessage<{ interaction_update: Record<string, unknown> }>("AgentServerMessage", frame)
+      expect(analyzeReplayFrame(frame, { interactionUpdate: decoded.interaction_update })).toEqual({ barrier: undefined })
+    }
+    for (const body of [
+      [], [10, 0], [10, 1, 255], [16, 3], [...call, ...call], [...call, 16, 1, 16, 2],
+      [...call, 18, 0], [...call, 56, 1], [...call, 16, ...Array(9).fill(255), 1],
+    ]) {
+      expect(analyzeReplayFrame(updateFrame(31, body), { interactionUpdate: {} }).barrier).toBe("unknown-or-malformed-frame")
+    }
+    expect(analyzeReplayFrame(update(...usage, 0x32, 0), { interactionUpdate: {} }).barrier).toBe("unknown-or-malformed-frame")
+    expect(analyzeReplayFrame(update(...usage), { interactionUpdate: { user_message_appended: {} } }).barrier)
+      .toBe("unknown-or-malformed-frame")
+  })
+})
 
 describe("Cursor CLI 2026.09.28 frame shapes", () => {
   const text = lengthDelimited(1, new TextEncoder().encode("hm"))

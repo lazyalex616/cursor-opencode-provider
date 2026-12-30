@@ -24,7 +24,7 @@ import {
 import { createCursor } from "../src/index.js"
 import { resetClientVersionCache } from "../src/protocol/client-version.js"
 import { encodeFrame, FLAG_END_STREAM } from "../src/protocol/framing.js"
-import { CursorProtocolError, CursorTransportError, hostFacingError } from "../src/errors.js"
+import { CursorProtocolError, CursorTransportError, hostFacingError, retryFailureCause } from "../src/errors.js"
 import { useTempHostCache } from "./host-cache.js"
 
 useTempHostCache()
@@ -52,15 +52,105 @@ describe("Run inbound queue", () => {
       ref() {}, unref() {}, close() {}, destroy() {},
     })
   }
-  async function fixture(signal?: AbortSignal) {
+  async function fixture(signal?: AbortSignal, status = 200) {
     const stream = mockStream()
     const client = mockClient(() => stream)
     cacheHttp2SessionForTests(origin, client as unknown as http2.ClientHttp2Session)
     const run = await bidiRunStream("test", { baseURL: origin, signal })
-    stream.emit("response", { ":status": 200 })
+    stream.emit("response", { ":status": status })
     const read = run.frames()[Symbol.asyncIterator]()
     return { run, stream, read, dispose: () => { run.destroy(); closeCachedHttp2SessionsForTests() } }
   }
+
+  for (const events of [
+    ["aborted", "error", "close"], ["error", "aborted", "close"], ["aborted", "close"], ["error", "close"],
+  ]) {
+    it(`retains a remote reset across ${events.join(" / ")}`, async () => {
+      const { run, stream, read, dispose } = await fixture()
+      try {
+        const cause = Object.assign(new Error("fixture"), { code: "ECONNRESET" })
+        const error = Object.assign(new Error("canceled", { cause }), { code: "ERR_HTTP2_STREAM_CANCEL" })
+        const terminal: unknown[] = []
+        run.onTerminal(event => terminal.push(event))
+        const pending = read.next().catch(err => err)
+        for (const event of events) {
+          // A reset can appear only on close or disappear as the session detaches.
+          stream.rstCode = (events.length === 3 ? event === events[0] : event === "close") ? 8 : 0
+          stream.emit(event, error)
+        }
+        const failure = await pending
+        expect(failure).toMatchObject({ code: "ERR_HTTP2_STREAM_CANCEL", rstCode: 8, transient: true, replaySafe: true })
+        expect(terminal).toEqual([{ kind: "remote-error", error: failure }])
+        expect(retryFailureCause(failure)).toContain("HTTP/2 RST 8")
+        if (events.includes("error")) {
+          expect(failure.cause).toBe(error)
+          expect(failure.cause.cause).toBe(cause)
+          expect(retryFailureCause(failure)).toContain("ECONNRESET")
+        }
+      } finally { dispose() }
+    })
+  }
+
+  it("does not infer an HTTP/2 reset number from a cancellation", async () => {
+    const { stream, read, dispose } = await fixture()
+    try {
+      stream.emit("aborted")
+      stream.emit("close")
+      const failure = await read.next().catch(err => err)
+      expect(failure.code).toBe("ERR_HTTP2_STREAM_CANCEL")
+      expect(retryFailureCause(failure)).not.toContain("RST")
+    } finally { dispose() }
+  })
+
+  it("preserves the reset and keeps a failed write drain unsafe to replay", async () => {
+    const { run, stream, read, dispose } = await fixture()
+    try {
+      stream.blocked = true
+      expect(await run.write(Uint8Array.of(1))).toBe(false)
+      const drain = run.waitForDrain!().catch(error => error)
+      const cause = Object.assign(new Error("fixture"), { code: "ERR_HTTP2_STREAM_ERROR" })
+      stream.rstCode = http2.constants.NGHTTP2_INTERNAL_ERROR
+      stream.emit("error", cause)
+      stream.emit("close")
+      const failure = await drain
+      expect(failure).toMatchObject({ code: cause.code, rstCode: http2.constants.NGHTTP2_INTERNAL_ERROR, replaySafe: false })
+      expect(failure.cause).toBe(cause)
+      expect(await read.next().catch(error => error)).toBe(failure)
+    } finally { dispose() }
+  })
+
+  it("prefers HTTP errors then gRPC status over remote reset events", async () => {
+    for (const status of [503, 200]) {
+      const { stream, read, dispose } = await fixture(undefined, status)
+      try {
+        stream.rstCode = 8
+        stream.emit("aborted")
+        stream.emit("trailers", { "grpc-status": "14" })
+        stream.emit("error", Object.assign(new Error("fixture"), { code: "ERR_HTTP2_STREAM_CANCEL" }))
+        stream.emit("close")
+        const failure = await read.next().catch(err => err)
+        expect(failure).toMatchObject({ origin: "server", transient: true, replaySafe: true })
+        if (status === 503) expect(failure.statusCode).toBe(503)
+        else expect(failure.grpcStatus).toBe("14")
+        expect(retryFailureCause(failure)).not.toContain("ERR_HTTP2_STREAM_CANCEL")
+      } finally { dispose() }
+    }
+  })
+
+  it("does not report its own CANCEL as a remote reset", async () => {
+    const abort = new AbortController()
+    const { run, stream, read, dispose } = await fixture(abort.signal)
+    try {
+      const terminal: unknown[] = []
+      run.onTerminal(event => terminal.push(event))
+      abort.abort()
+      stream.rstCode = 8
+      stream.emit("aborted")
+      stream.emit("error", Object.assign(new Error("fixture"), { code: "ERR_HTTP2_STREAM_CANCEL" }))
+      expect((await read.next()).done).toBe(true)
+      expect(terminal).toEqual([{ kind: "local-close" }])
+    } finally { dispose() }
+  })
 
   it("isolates sibling and replacement streams on a pre-response refusal", async () => {
     const first = mockStream()
@@ -87,10 +177,16 @@ describe("Run inbound queue", () => {
         old.emit("data", Uint8Array.of(0, 255, 255, 255, 255))
         replacement.emit("response", { ":status": 200 })
         replacement.emit("data", encodeFrame(0, Uint8Array.of(4)))
-        expect((await run.frames()[Symbol.asyncIterator]().next()).value.payload).toEqual(Uint8Array.of(4))
+        const read = run.frames()[Symbol.asyncIterator]()
+        expect((await read.next()).value.payload).toEqual(Uint8Array.of(4))
         expect(first.pauses).toBe(1)
         expect(first.resumes).toBe(0)
         expect(replacement.pauses).toBe(0)
+        replacement.emit("aborted")
+        replacement.emit("close")
+        const failure = await read.next().catch(err => err)
+        expect(failure.code).toBe("ERR_HTTP2_STREAM_CANCEL")
+        expect(failure.rstCode).toBeUndefined()
       } finally { run.destroy(); sibling.destroy() }
     } finally {
       routeHttp2ConnectionsForTests()

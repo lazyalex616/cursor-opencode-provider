@@ -197,6 +197,14 @@ These are general OpenCode failure lessons, not a replacement for
   a newer Bun missed that. Stream events do not say who closed; check the
   local-close flag, and run transport checks on the host's runtime too
   (`test/run-close-trace.test.ts`).
+- **A cancelled stream and a blocked retry have separate causes.** The runtime
+  can report a reset on just one of `aborted`, `error` or `close`. A missing
+  reset number tells us nothing about who cancelled. An earlier message can
+  block recovery across tool calls. In Grok Build 2.0.25 and 2.0.31, timing
+  can precede or follow a tool notification and model usage is a separate
+  update. Neither is a receipt. The wire fixtures cover both orders, mixed
+  messages and recovery with completed results (`test/connect-origin.test.ts`,
+  `test/run-frames.test.ts`, `test/run-error-host.test.ts`).
 - **The shared session can reject an otherwise valid Run.** Unsent sibling DATA
   exceeded the runtime's default 10 MB memory accounting and refused new Runs
   with `ENHANCE_YOUR_CALM`; Node could also reject one large upload. Verify the

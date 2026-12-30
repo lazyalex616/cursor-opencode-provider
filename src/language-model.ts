@@ -80,7 +80,7 @@ import {
   type EarlySteer,
   type HostSteer,
 } from "./host-steer.js"
-import { isDebugEnabled, trace, traceVerbose } from "./debug.js"
+import { isRecoveryDebugEnabled, trace, traceVerbose } from "./debug.js"
 import { buildOpenCodeInteractionGuidance } from "./context/interaction-guidance.js"
 import {
   computeAllowTools, currentDefinitions, extractTools, forgetToolCatalog, MAX_TURN_STATE_SESSIONS,
@@ -504,9 +504,6 @@ import {
   missingRulesWarning,
 } from "./usage.js"
 import { cursorRunCost } from "./billing.js"
-
-/** Unknown frame layouts already traced in this process; each is logged once. */
-const unknownFrameLayouts = new Set<string>()
 
 // A timestamp belongs to one file generation, not every host cache root.
 // Atomic discovery refreshes can retain the same mtime but replace the inode.
@@ -2893,6 +2890,7 @@ export async function pumpWithRecovery(input: {
       trace(`recovery: interrupted hostSessionId=${pumpedSession.openCodeSessionId} sessionId=${pumpedSession.sessionId} ` +
         `attempt=${attempt} elapsedMs=${Date.now() - pumpStartedAt} code=${failure.code} transient=${failure.transient} ` +
         `replaySafe=${failure.replaySafe} barrier=${failure.replayBarrier ?? "none"} ` +
+        `turnBarrier=${pumpedSession.replaySafety?.statefulBarrier ?? "none"} rst=${failure.rstCode ?? "none"} ` +
         `checkpoint=${!!pumpedSession.resumeCheckpoint} revoked=${!!pumpedSession.checkpointRevoked} pending=${pumpedSession.pending.size}`)
       if (pumpedSession.readOnlyConversation && pumpedSession.blobs.size > 0) {
         turnReadOnlyBlobs ??= new Map()
@@ -6993,6 +6991,7 @@ export async function pump(
     || !!session.planReviewDeclined
     || isHostAgentHandoffPending(session.openCodeSessionId, session.sessionId)
   const replaySafety = new AttemptReplaySafety(session.sessionId, session.replaySafety ??= {})
+  let reportedUnknownFrame = false
   const failRunProtocol = (message: string, code: string, cause?: unknown): never => {
     replaySafety.markBarrier("unknown-or-malformed-frame")
     const error = new CursorProtocolError(message, { code, cause,
@@ -7703,7 +7702,7 @@ export async function pump(
       // A successful agent turn has an explicit turn_ended update before the
       // Connect envelope closes. Reaching end-stream here means the Run was
       // interrupted, even if the HTTP status itself was 200.
-      if (decoded.undecodable) replaySafety.markBarrier("unknown-or-malformed-frame")
+      if (decoded.undecodable) replaySafety.markBarrier("undecodable-frame")
       settleOpenEarlyRows()
       closeOpenSpans()
       const failure = decoded.text
@@ -7740,7 +7739,7 @@ export async function pump(
     if (decoded.kind === "gzip-failed") {
       if (decoded.error instanceof FrameSizeError) failRunProtocol(decoded.error.message, "CURSOR_FRAME_SIZE_LIMIT")
       display.complete()
-      replaySafety.markBarrier("unknown-or-malformed-frame")
+      replaySafety.markBarrier("undecodable-frame")
       onlyControlFrames = false
       trace(`gunzip FAILED (skipping frame): flags=0x${frame.flags.toString(16)} len=${frame.payload.length} err=${decoded.error.message}`)
       continue
@@ -7750,7 +7749,7 @@ export async function pump(
       // (protobufjs throws "index out of range: …" on length overruns). Log it
       // and keep pumping; an undecodable request still owes Cursor a failure.
       display.complete()
-      replaySafety.markBarrier("unknown-or-malformed-frame")
+      replaySafety.markBarrier("undecodable-frame")
       onlyControlFrames = false
       const channel = responseRequiredChannel(decoded.payload)
       if (channel) {
@@ -7790,12 +7789,11 @@ export async function pump(
       execControl,
       interactionQuery,
     }, envelopeFields(payload))
-    if (replayFrame?.barrier === "unknown-or-malformed-frame" && isDebugEnabled()) {
-      const layout = describeFrameLayout(payload)
-      if (!unknownFrameLayouts.has(layout)) {
-        unknownFrameLayouts.add(layout)
-        trace(`replay frame unknown: layout=${layout} bytes=${payload.length}`)
-      }
+    if (replayFrame?.barrier === "unknown-or-malformed-frame" && !reportedUnknownFrame && isRecoveryDebugEnabled()) {
+      // One bounded structural sample per pump. Never include field values or tool payloads.
+      reportedUnknownFrame = true
+      const layout = payload.length <= 65536 ? describeFrameLayout(payload).slice(0, 256) : "large"
+      trace(`recovery: replay frame unknown: layout=${layout} bytes=${payload.length} sessionId=${session.sessionId}`)
     }
     if (replayFrame?.barrier === "display-tool-lifecycle") {
       replaySafety.recordToolLifecycle(replayFrame.toolLifecycle)
@@ -8825,7 +8823,7 @@ export async function pump(
       if (!malformed && abortId !== undefined) {
         // The wire shape alone cannot prove this was a completed call. A
         // withdrawal before its result, or for another Run, stays a barrier.
-        if (!session.pending.has(abortId)) replaySafety.markBarrier("unknown-or-malformed-frame")
+        if (!session.pending.has(abortId)) replaySafety.markBarrier("unmatched-tool-abort")
         applyExecControl(session, execControl, "pump")
       }
     } else if (kv) {

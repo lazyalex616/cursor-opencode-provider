@@ -667,7 +667,9 @@ const barrierExplanation: Record<ReplayBarrierReason, string> = {
   "display-tool-lifecycle": "无法确认工具是否已执行",
   "non-control-exec": "无法确认工具是否已执行",
   "stateful-interaction": "无法确认新消息或操作结果是否已保存",
-  "unknown-or-malformed-frame": "收到了无法识别的响应",
+  "unknown-or-malformed-frame": "本轮有服务消息无法核实，不能确定哪些操作已完成",
+  "undecodable-frame": "本轮有部分响应无法解码，不能确定哪些操作已完成",
+  "unmatched-tool-abort": "本轮有一条工具取消通知无法与调用记录对应",
   "frame-event-overflow": "响应记录过多，无法确认最后的进度",
 }
 
@@ -700,7 +702,8 @@ function retryMessage(error: CursorProviderError): string | undefined {
   }
   const barrier = result.barrier
   const detail = barrier && Object.hasOwn(barrierExplanation, barrier) ? `${barrierExplanation[barrier]}。` : ""
-  const check = !barrier || barrier === "non-control-exec" || barrier.includes("tool") ? "工具记录" : "最后的进度"
+  const check = !barrier || barrier === "non-control-exec" || barrier === "unknown-or-malformed-frame"
+    || barrier === "undecodable-frame" || barrier.includes("tool") ? "工具记录" : "最后的进度"
   return `Grok Build 在${result.stage}时中断（第 ${result.attempt} 次尝试）。${retryFailureCause(error)}。${detail}为避免重复执行，已停止自动重试。请核对${check}，再继续未完成的部分。`
 }
 

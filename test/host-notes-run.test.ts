@@ -1382,7 +1382,7 @@ describe("host notes through a full provider Run", () => {
           expect(failure?.message).toContain("已停止自动重试")
           expect(failure?.message.replaceAll("\u2060", "")).toContain("unavailable")
           if (scenario === "unfinished" || scenario === "opaque") expect(failure?.message).toContain("处理后台命令结果")
-          if (scenario === "opaque") expect(failure?.message).toContain("收到了无法识别的响应")
+          if (scenario === "opaque") expect(failure?.message).toContain("本轮有服务消息无法核实")
           expect(attempts).toBe(1)
         }
         expect(reads).toBe(["catalog", "unfinished"].includes(scenario) ? 0 : 1)

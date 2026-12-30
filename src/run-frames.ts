@@ -14,7 +14,7 @@ import { CursorTransportError } from "./errors.js"
 import { decodeFramePayload, FrameSizeError, MAX_FRAME_BYTES } from "./protocol/framing.js"
 import { decodeMessage } from "./protocol/messages.js"
 import { readAllFieldsStrict, type StrictRawField } from "./protocol/struct.js"
-import { analyzeReplayFrame, soleExecAbortId, type ReplayBarrierReason, type ReplayToolLifecycle } from "./replay-safety.js"
+import { analyzeReplayFrame, SERVER_MESSAGE_TTFT, soleExecAbortId, type ReplayBarrierReason, type ReplayToolLifecycle } from "./replay-safety.js"
 import { frameArrival } from "./transport/connect.js"
 import type { CursorSession, Frame } from "./session.js"
 
@@ -174,8 +174,11 @@ export function queuedExecAbortId(frame: Frame): number | undefined {
 
 function execAbortIdOf(frame: Frame): number | null {
   if (frame.flags & 0x02) return null
-  // An uncompressed payload names its first top-level field in its first byte.
-  if (!(frame.flags & 0x01) && frame.payload[0] !== ((ASM_EXEC_SERVER_CONTROL_FIELD << 3) | 2)) return null
+  // Timing may precede the abort. Skip unrelated uncompressed frames without decoding them.
+  if (!(frame.flags & 0x01)) {
+    const first = frame.payload[0]
+    if (first !== ((ASM_EXEC_SERVER_CONTROL_FIELD << 3) | 2) && first !== ((SERVER_MESSAGE_TTFT << 3) | 2)) return null
+  }
   try {
     return soleExecAbortId(decodeFramePayload(frame)) ?? null
   } catch {
@@ -438,10 +441,14 @@ export type HeldControlFrame =
 /**
  * Frames the held-Run reader handles on its own channel: heartbeats, KV and a
  * sole exec abort, plus tool lifecycle frames it observes and still queues.
- * Only single-field frames qualify; everything else waits for the pump.
+ * An abort can carry timing. Other channels still require a single field.
  */
 export function heldControlFrame(decoded: ServerFrame, observeToolLifecycle = false): HeldControlFrame | undefined {
   if (decoded.kind !== "message" && decoded.kind !== "undecodable") return undefined
+  if (decoded.kind === "message" && decoded.message.execControl) {
+    const id = soleExecAbortId(decoded.payload)
+    return id !== undefined ? { kind: "exec-control", control: { abort: { id } } } : undefined
+  }
   const fields = envelopeFields(decoded.payload)
   if (!fields || fields.length !== 1 || fields[0]!.wt !== 2) return undefined
   const field = fields[0]!
@@ -452,16 +459,14 @@ export function heldControlFrame(decoded: ServerFrame, observeToolLifecycle = fa
       && update[0]!.wt === 2
     if (heartbeat) return { kind: "heartbeat" }
     if (!observeToolLifecycle || !update?.some(({ fn }) => fn === 2 || fn === 3)) return undefined
-  } else if (field.fn !== ASM_KV_SERVER_MESSAGE_FIELD && field.fn !== ASM_EXEC_SERVER_CONTROL_FIELD) return undefined
+  } else if (field.fn !== ASM_KV_SERVER_MESSAGE_FIELD) return undefined
   if (decoded.kind !== "message") return undefined
-  const { interactionUpdate, kv, execControl } = decoded.message
+  const { interactionUpdate, kv } = decoded.message
   if (interactionUpdate) {
     const lifecycle = analyzeReplayFrame(decoded.payload, { interactionUpdate }, fields).toolLifecycle
     return lifecycle ? { kind: "tool-lifecycle", lifecycle } : undefined
   }
-  if (kv) return { kind: "kv", kv }
-  const id = execControl && soleExecAbortId(decoded.payload)
-  return id !== undefined ? { kind: "exec-control", control: { abort: { id } } } : undefined
+  return kv ? { kind: "kv", kv } : undefined
 }
 
 // ── Per-turn frame events ──

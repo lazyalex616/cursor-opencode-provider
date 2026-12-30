@@ -22,6 +22,7 @@ import {
   decodeServerFrame,
   discardUnreadFrames,
   endFrameTurn,
+  heldControlFrame,
   holdForPump,
   fitsHeldQueue,
   noteServerFrame,
@@ -298,6 +299,24 @@ describe("queued exec aborts", () => {
 
     const mixed = Uint8Array.from([...abortPayload(4), ...ld(1, ld(1, ld(1, utf8("t"))))])
     expect(queuedExecAbortId({ flags: 0, payload: mixed })).toBeUndefined()
+  })
+
+  it("recognizes an abort with validated timing in either order, held or queued", () => {
+    const timing = ld(8, [0x38, 1])
+    const abort = abortPayload(7)
+    for (const wire of [[...timing, ...abort], [...abort, ...timing]]) {
+      for (const flags of [0, 1]) {
+        const raw = Uint8Array.from(wire)
+        const frame = { flags, payload: flags ? gzipSync(raw) : raw }
+        expect(queuedExecAbortId(frame)).toBe(7)
+        expect(heldControlFrame(decodeServerFrame(frame))).toEqual({ kind: "exec-control", control: { abort: { id: 7 } } })
+      }
+    }
+    for (const extra of [ld(8, [0x38, 2]), [...timing, ...timing], [...timing, ...ld(1, [])]]) {
+      const frame = { flags: 0, payload: Uint8Array.from([...abort, ...extra]) }
+      expect(queuedExecAbortId(frame)).toBeUndefined()
+      expect(heldControlFrame(decodeServerFrame(frame))).toBeUndefined()
+    }
   })
 
   it("takes the held reader's own decision without reading the frame", () => {

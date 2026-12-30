@@ -711,10 +711,18 @@ recognize matching completions too. Follow-ups retain
 checkpoints received while opening the new Run. Two resumed attempts that stream without saving a
 checkpoint end the turn.
 History recovery keeps completed results from earlier resumed Runs too.
-Completed inline catalog lookups do not block it; unfinished, spilled, malformed,
-and unknown server-side work still do. For sleep/wake diagnostics, set
+Completed inline catalog lookups, validated timing fields and model usage updates
+do not block it. Unfinished, spilled, malformed and unknown server-side work still do.
+If recovery stops, check the tool results in the turn before continuing. A message
+the provider could not verify may have arrived several tool calls before the disconnect.
+
+For connection and sleep/wake diagnostics, set
 `CURSOR_PROVIDER_RECOVERY_DEBUG=1` before starting the daemon. This records recovery
-metadata without prompts or tool payloads. By default, full and recovery-only logs share the
+metadata without prompts or tool payloads. `recovery: h2 terminal` records the events
+the runtime reported. An abort alone can produce `ERR_HTTP2_STREAM_CANCEL`; only a
+reported reset supplies a numeric `rst`. Compare `turnBarrier` on the interruption
+with the first unknown field layout logged for that attempt.
+By default, full and recovery-only logs share the
 [recycling policy](cache-log-runbook.md#log-recycling-design): on the first write
 and hourly thereafter, a file above 50 MiB is compacted in place to roughly its
 newest 25 MiB of complete lines.
